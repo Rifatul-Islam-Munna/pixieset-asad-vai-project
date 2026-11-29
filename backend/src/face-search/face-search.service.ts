@@ -8,7 +8,8 @@ import { Model } from 'mongoose';
 import { Collection, CollectionDocument } from 'src/collections/entities/collection.entity';
 import { CollectionImage, CollectionImageDocument } from 'src/collections/entities/collection-image.entity';
 import { User, UserDocument } from 'src/user/entities/user.entity';
-import { backgroundWorkerEnabled } from 'src/lib/runtime-role';
+import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
+import { BoundedTtlCache } from 'src/lib/bounded-ttl-cache';
 import { ImagorService, type ImagorWatermark } from 'src/lib/imagor.service';
 import { FaceIdentity, FaceIdentityDocument } from './entities/face-identity.entity';
 import { FacePerson, FacePersonDocument } from './entities/face-person.entity';
@@ -73,11 +74,10 @@ export class FaceSearchService implements OnModuleInit {
   private readonly reindexingCollections = new Set<string>();
   private readonly backfillingUsers = new Set<string>();
   private readonly backfilledUsers = new Set<string>();
-  private readonly identityCache = new Map<string, { expiresAt: number; items: any[] }>();
-  private readonly faceSidebarCache = new Map<
-    string,
-    { expiresAt: number; payload: Record<string, any> }
-  >();
+  // Identity values contain 512-number vectors. A TTL alone does not release
+  // inactive users, and a key limit alone does not bound large owners.
+  private readonly identityCache = new BoundedTtlCache<any[]>(16, 4096);
+  private readonly faceSidebarCache = new BoundedTtlCache<Record<string, any>>(64, 4096);
   private faceIndexTail: Promise<void> = Promise.resolve();
   private nextFaceIndexAt = 0;
   private readinessRefresh?: Promise<boolean>;
@@ -102,12 +102,20 @@ export class FaceSearchService implements OnModuleInit {
     await this.refreshReadiness();
   }
 
-  @Interval(250)
+  @Interval(5_000)
+  pruneFaceCaches() {
+    // Run on every API instance, even when its background worker is disabled.
+    this.identityCache.prune();
+    this.faceSidebarCache.prune();
+  }
+
+  @Interval(1_000)
   async processBackgroundFaceIndexTick() {
     if (
       !backgroundWorkerEnabled() ||
       this.backgroundSweepRunning ||
-      Date.now() < this.nextBackgroundSweepAt
+      Date.now() < this.nextBackgroundSweepAt ||
+      !tryAcquireBackgroundWork()
     )
       return;
     this.backgroundSweepRunning = true;
@@ -215,7 +223,9 @@ export class FaceSearchService implements OnModuleInit {
         `Background face index tick failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
+      this.nextBackgroundSweepAt = Math.max(this.nextBackgroundSweepAt, Date.now() + 5_000);
       this.backgroundSweepRunning = false;
+      releaseBackgroundWork();
     }
   }
 
@@ -447,15 +457,15 @@ export class FaceSearchService implements OnModuleInit {
         current.images += Math.max(0, Number(person.imageCount || 0));
         totals.set(key, current);
       }
-      await Promise.all([...totals.entries()].map(([identityKey, totalsForPerson]) =>
-        this.faceIdentityModel.updateOne(
+      for (const [identityKey, totalsForPerson] of totals) {
+        await this.faceIdentityModel.updateOne(
           { userId: String(owner.userId), identityKey },
           {
             $pull: { collectionIds: collectionId },
             $inc: { faceCount: -totalsForPerson.faces, imageCount: -totalsForPerson.images },
           },
-        ),
-      ));
+        );
+      }
       this.identityCache.delete(String(owner.userId));
     }
   }
@@ -664,7 +674,8 @@ export class FaceSearchService implements OnModuleInit {
     // Migrate older per-collection people before matching a new upload, so
     // existing identities are reusable even if the owner never opened Settings.
     await this.backfillLegacyFacePersons(userId);
-    const persons = await this.facePersonModel.find({ collectionId }).lean();
+    const persons = await this.facePersonModel.find({ collectionId })
+      .select('personKey identityKey centroid faceCount imageCount representativeBox').lean();
     const working = persons.map((person) => ({
       personKey: person.personKey,
       identityKey: person.identityKey,
@@ -811,7 +822,7 @@ export class FaceSearchService implements OnModuleInit {
       assigned.push({ ...face, personId: personKey, identityKey });
     }
 
-    this.identityCache.set(userId, { expiresAt: Date.now() + 60_000, items: globalPeople });
+    this.identityCache.set(userId, globalPeople, 60_000, globalPeople.length);
     return assigned;
   }
 
@@ -911,9 +922,10 @@ export class FaceSearchService implements OnModuleInit {
 
   private async loadUserIdentities(userId: string) {
     const cached = this.identityCache.get(userId);
-    if (cached && cached.expiresAt > Date.now()) return cached.items;
-    const items = await this.faceIdentityModel.find({ userId }).lean();
-    this.identityCache.set(userId, { expiresAt: Date.now() + 60_000, items });
+    if (cached) return cached;
+    const items = await this.faceIdentityModel.find({ userId })
+      .select('identityKey name centroid faceCount imageCount representativeBox collectionIds').lean();
+    this.identityCache.set(userId, items, 60_000, items.length);
     return items;
   }
 
@@ -930,7 +942,7 @@ export class FaceSearchService implements OnModuleInit {
       const legacy = await this.facePersonModel.find({
         collectionId: { $in: collectionIds },
         $or: [{ identityKey: { $exists: false } }, { identityKey: '' }],
-      }).lean();
+      }).select('collectionId personKey centroid faceCount imageCount representativeImageId representativeFaceId representativeUrl representativeBox').lean();
       if (!legacy.length) {
         this.backfilledUsers.add(userId);
         return;
@@ -1072,10 +1084,7 @@ export class FaceSearchService implements OnModuleInit {
     collectionId: string,
     payload: Record<string, any>,
   ) {
-    this.faceSidebarCache.set(collectionId, {
-      expiresAt: Date.now() + 5_000,
-      payload,
-    });
+    this.faceSidebarCache.set(collectionId, payload, 5_000, payload.faces?.length ?? 1);
     return payload;
   }
 
@@ -1089,7 +1098,7 @@ export class FaceSearchService implements OnModuleInit {
     ).catch(() => undefined);
 
     const cached = this.faceSidebarCache.get(collectionId);
-    if (cached && cached.expiresAt > Date.now()) return cached.payload;
+    if (cached) return cached;
 
     const progress = await this.collectionFaceIndexProgress(collectionId);
     if (!(await this.ensureReady()) || !this.qdrant) {
@@ -1614,13 +1623,23 @@ export class FaceSearchService implements OnModuleInit {
 
   private unambiguousMatch<T extends { centroid: number[] }>(candidates: T[], vector: number[], threshold: number): T | undefined {
     const gap = this.configNumber('FACE_MATCH_MARGIN', 0.06, 0, 0.3);
-    const ranked = candidates.filter(candidate => candidate.centroid.length === vector.length)
-      .map(candidate => ({ candidate, score: this.cosine(vector, candidate.centroid) }))
-      .filter(entry => Number.isFinite(entry.score))
-      .sort((a,b) => b.score - a.score);
-    const best = ranked[0];
-    if (!best || best.score < threshold || (ranked[1] && best.score - ranked[1].score < gap)) return undefined;
-    return best.candidate;
+    let best: T | undefined;
+    let bestScore = -Infinity;
+    let secondScore = -Infinity;
+    for (const candidate of candidates) {
+      if (candidate.centroid.length !== vector.length) continue;
+      const score = this.cosine(vector, candidate.centroid);
+      if (!Number.isFinite(score)) continue;
+      if (score > bestScore) {
+        secondScore = bestScore;
+        bestScore = score;
+        best = candidate;
+      } else if (score > secondScore) {
+        secondScore = score;
+      }
+    }
+    if (!best || bestScore < threshold || bestScore - secondScore < gap) return undefined;
+    return best;
   }
 
   private conflictMergeSimilarity() {
@@ -1639,12 +1658,12 @@ export class FaceSearchService implements OnModuleInit {
     if (priority) {
       return this.configNumber(
         'FACE_ACTIVE_BACKGROUND_GAP_MS',
-        50,
-        0,
         5000,
+        1000,
+        30000,
       );
     }
-    return this.configNumber('FACE_BACKGROUND_GAP_MS', 150, 0, 30000);
+    return this.configNumber('FACE_BACKGROUND_GAP_MS', 5000, 1000, 30000);
   }
 
   private faceIndexImageUrl(image: IndexedImage) {
@@ -1935,7 +1954,26 @@ export class FaceSearchService implements OnModuleInit {
     try {
       const response = await fetch(url, { signal: controller.signal });
       if (!response.ok) return null;
-      return Buffer.from(await response.arrayBuffer());
+      const maxBytes = 16 * 1024 * 1024;
+      if (!response.body) return null;
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > maxBytes) {
+            await reader.cancel();
+            throw new Error('Face image exceeds 16 MiB download limit');
+          }
+          chunks.push(value);
+        }
+        return Buffer.concat(chunks, size);
+      } finally {
+        reader.releaseLock();
+      }
     } finally {
       clearTimeout(timeout);
     }

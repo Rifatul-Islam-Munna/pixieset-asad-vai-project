@@ -233,7 +233,7 @@ describe('Face-search accuracy safeguards', () => {
   it('never groups two different face positions in one photo under the same person or global identity', async () => {
     const { internals, facePersonModel } = setup();
     const person = { personKey: 'existing-person', identityKey: 'existing-identity', centroid: basis(), faceCount: 2, imageCount: 2, representativeBox: box };
-    facePersonModel.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([person]) });
+    facePersonModel.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([person]) });
     jest.spyOn(internals, 'backfillLegacyFacePersons').mockResolvedValue(undefined);
     jest.spyOn(internals, 'loadUserIdentities').mockResolvedValue([{ ...person, collectionIds: [galleryId] }]);
     const assigned = await internals.assignPersonIds('owner-a', galleryId, 'group-photo', 'https://example.test/group.jpg', [
@@ -245,6 +245,32 @@ describe('Face-search accuracy safeguards', () => {
     expect(assigned[0].identityKey).toBe('existing-identity');
     expect(assigned[1].personId).not.toBe(assigned[0].personId);
     expect(assigned[1].identityKey).not.toBe(assigned[0].identityKey);
+  });
+
+  it('expires inactive vector and sidebar caches even without another request', () => {
+    jest.useFakeTimers();
+    try {
+      const { service, internals } = setup();
+      internals.identityCache.set('inactive-owner', [{ centroid: basis() }], 60_000, 1);
+      internals.cacheFaceSidebar(galleryId, { faces: [{ id: 'face' }] });
+      const identityDelete = jest.spyOn(internals.identityCache, 'delete');
+      const sidebarDelete = jest.spyOn(internals.faceSidebarCache, 'delete');
+      jest.advanceTimersByTime(60_001);
+      service.pruneFaceCaches();
+      expect(identityDelete).toHaveBeenCalledWith('inactive-owner');
+      expect(sidebarDelete).toHaveBeenCalledWith(galleryId);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns complete identities for oversized owners without retaining their vectors', async () => {
+    const { internals, faceIdentityModel } = setup();
+    const identities = Array.from({ length: 4097 }, () => ({ centroid: basis() }));
+    const query = { select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(identities) };
+    Object.assign(faceIdentityModel, { find: jest.fn().mockReturnValue(query) });
+    expect(await internals.loadUserIdentities('large-owner')).toBe(identities);
+    expect(internals.identityCache.get('large-owner')).toBeUndefined();
   });
 
   it('rejects a multi-face search upload rather than returning a union of different people', async () => {

@@ -9,7 +9,7 @@ import { Model, Types } from 'mongoose';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { MinioService } from 'src/lib/minio.service';
-import { backgroundWorkerEnabled } from 'src/lib/runtime-role';
+import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
 import { User, UserDocument } from 'src/user/entities/user.entity';
 import { Plan, PlanDocument } from 'src/admin/entities/plan.entity';
 import {
@@ -311,7 +311,8 @@ export class ImageMetadataAiService implements OnModuleInit {
     if (
       this.processing ||
       !this.apiKey() ||
-      Date.now() < this.idleUntil
+      Date.now() < this.idleUntil ||
+      !tryAcquireBackgroundWork()
     )
       return;
     this.processing = true;
@@ -334,6 +335,7 @@ export class ImageMetadataAiService implements OnModuleInit {
     } finally {
       if (locked) await this.releaseLock(processed).catch(() => undefined);
       this.processing = false;
+      releaseBackgroundWork();
     }
   }
 

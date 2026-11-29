@@ -20,7 +20,7 @@ import * as exifr from 'exifr';
 import { setTimeout as delay } from 'timers/promises';
 import { readLimitedBody } from 'src/lib/read-limited-body';
 import { MinioService } from 'src/lib/minio.service';
-import { backgroundWorkerEnabled } from 'src/lib/runtime-role';
+import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
 import {
   ImagorService,
   type ImagorWatermark,
@@ -2979,22 +2979,7 @@ export class CollectionsService implements OnModuleInit {
     await this.imageMetadataAiService.enqueueMany(uploaded).catch((error) => {
       console.warn('Could not queue AI image metadata:', error?.message ?? error);
     });
-    // Keep only the tiny fields face indexing needs so large upload batches are not
-    // retained in memory while waiting for the low-priority background lane.
-    const faceQueue: FaceIndexQueueImage[] = uploaded.map((image) => ({
-      _id: image._id,
-      userId: image.userId,
-      collectionId: image.collectionId,
-      url: image.url,
-      thumbnailUrl: image.thumbnailUrl,
-      originalObjectKey: image.originalObjectKey,
-      metadata: image.metadata,
-      width: image.width,
-      height: image.height,
-    }));
-    setTimeout(() => {
-      void this.indexFacesInBackground(faceQueue);
-    }, this.backgroundFaceStartDelayMs());
+    // Pending face indexing is discovered from MongoDB by the background sweep.
     if (collection.status === 'published' && uploaded.length) {
       await this.queueUpdatedCollection(
         collection,
@@ -3493,7 +3478,7 @@ export class CollectionsService implements OnModuleInit {
   @Interval(2000)
   async processDirectImageQueueTick() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.directImageWorkerRunning) return;
+    if (this.directImageWorkerRunning || !tryAcquireBackgroundWork()) return;
     this.directImageWorkerRunning = true;
     try {
       const now = Date.now();
@@ -3502,7 +3487,7 @@ export class CollectionsService implements OnModuleInit {
           this.lastDirectUploadDiscoveryAt = now;
           await this.discoverCompletedDirectUploads();
         }
-        await this.reconcileLegacyImagorJobsOnce();
+        else await this.reconcileLegacyImagorJobsOnce();
         if (now - this.lastDirectImageRecoveryAt >= 60_000) {
           this.lastDirectImageRecoveryAt = now;
           await this.imageProcessingJobModel.deleteMany({
@@ -3541,14 +3526,10 @@ export class CollectionsService implements OnModuleInit {
         });
       }
 
-      const workerCount = this.directImageWorkerConcurrency();
-      await Promise.all(
-        Array.from({ length: workerCount }, () =>
-          this.processNextDirectImageJob(),
-        ),
-      );
+      await this.processNextDirectImageJob();
     } finally {
       this.directImageWorkerRunning = false;
+      releaseBackgroundWork();
     }
   }
 
@@ -3563,11 +3544,11 @@ export class CollectionsService implements OnModuleInit {
         ],
       })
       .sort({ createdAt: 1 })
-      .limit(80)
+      .limit(1)
       .lean();
     if (!jobs.length) return;
 
-    await this.mapWithConcurrency(jobs, 12, async (job) => {
+    await this.mapWithConcurrency(jobs, 1, async (job) => {
       const collection = await this.collectionModel
         .findOne({ _id: job.collectionId, userId: job.userId })
         .select('sets')
@@ -3684,11 +3665,11 @@ export class CollectionsService implements OnModuleInit {
         status: { $in: ['queued', 'processing', 'failed'] },
       })
       .sort({ createdAt: 1 })
-      .limit(120)
+      .limit(1)
       .lean();
     if (!jobs.length) return;
 
-    await this.mapWithConcurrency(jobs, 20, async (job) => {
+    await this.mapWithConcurrency(jobs, 1, async (job) => {
       try {
         const collection = await this.collectionModel
           .findOne({ _id: job.collectionId, userId: job.userId })
@@ -3820,20 +3801,7 @@ export class CollectionsService implements OnModuleInit {
     await this.imageMetadataAiService.enqueueMany([image]).catch((error) => {
       console.warn('Could not queue AI image metadata:', error?.message ?? error);
     });
-    const faceQueue: FaceIndexQueueImage[] = [{
-      _id: image._id,
-      userId: image.userId,
-      collectionId: image.collectionId,
-      url: image.url,
-      thumbnailUrl: image.thumbnailUrl,
-      originalObjectKey: image.originalObjectKey,
-      metadata: image.metadata,
-      width: image.width,
-      height: image.height,
-    }];
-    setTimeout(() => {
-      void this.indexFacesInBackground(faceQueue);
-    }, this.backgroundFaceStartDelayMs());
+    // The database-backed face sweep picks up this image; no timer retains it.
   }
 
   private async saveDirectImageForImagor(
@@ -4973,7 +4941,7 @@ export class CollectionsService implements OnModuleInit {
   @Interval(2000)
   async processImageDeleteQueueTick() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.imageDeleteWorkerRunning) return;
+    if (this.imageDeleteWorkerRunning || !tryAcquireBackgroundWork()) return;
     this.imageDeleteWorkerRunning = true;
     try {
       const now = Date.now();
@@ -5008,14 +4976,10 @@ export class CollectionsService implements OnModuleInit {
         });
       }
 
-      await Promise.all(
-        Array.from(
-          { length: this.imageDeleteWorkerConcurrency() },
-          () => this.processNextImageDeleteJob(),
-        ),
-      );
+      await this.processNextImageDeleteJob();
     } finally {
       this.imageDeleteWorkerRunning = false;
+      releaseBackgroundWork();
     }
   }
 

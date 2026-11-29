@@ -1,3 +1,14 @@
+// A non-queuing process-wide lane: pending work stays in MongoDB.
+let backgroundBusy = false;
+export function tryAcquireBackgroundWork(): boolean {
+  if (backgroundBusy) return false;
+  backgroundBusy = true;
+  return true;
+}
+export function releaseBackgroundWork(): void {
+  backgroundBusy = false;
+}
+
 export function backgroundWorkerEnabled() {
   const explicit = String(process.env.APP_BACKGROUND_WORKER ?? '').trim();
   if (explicit) {

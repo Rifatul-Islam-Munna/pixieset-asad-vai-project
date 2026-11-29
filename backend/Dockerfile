@@ -45,6 +45,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
+ENV UV_THREADPOOL_SIZE=2 MALLOC_ARENA_MAX=2
+
 # Fonts are required by Sharp/librsvg for text watermarks.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
