@@ -40,6 +40,6 @@ import {StudioSiteDocumentsController} from './studio-site-documents.controller'
     StudioPaymentLinksController, PublicStudioPaymentLinksController,
     StudioSiteDocumentsController,StudioController, PublicStudioController],
   providers: [StudioService, StudioCalendarService, StudioProjectService, StudioPaymentsService,
-    StudioPaymentLinksService, MinioService],
+    StudioPaymentLinksService],
 })
 export class StudioModule {}

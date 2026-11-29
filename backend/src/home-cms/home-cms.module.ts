@@ -8,6 +8,6 @@ import { MinioService } from 'src/lib/minio.service';
 @Module({
   imports: [MongooseModule.forFeature([{ name: HomeCms.name, schema: HomeCmsSchema }])],
   controllers: [HomeCmsController],
-  providers: [HomeCmsService, MinioService],
+  providers: [HomeCmsService],
 })
 export class HomeCmsModule {}

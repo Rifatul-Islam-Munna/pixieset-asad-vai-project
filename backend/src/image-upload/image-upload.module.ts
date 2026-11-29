@@ -5,6 +5,6 @@ import { MinioService } from 'src/lib/minio.service';
 
 @Module({
   controllers: [ImageUploadController],
-  providers: [ImageUploadService, MinioService],
+  providers: [ImageUploadService],
 })
 export class ImageUploadModule {}

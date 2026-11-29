@@ -18,6 +18,6 @@ import { UserService } from './user.service';
     ]),
   ],
   controllers: [UserController],
-  providers: [UserService, MinioService],
+  providers: [UserService],
 })
 export class UserModule {}

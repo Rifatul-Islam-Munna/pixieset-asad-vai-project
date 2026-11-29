@@ -370,15 +370,19 @@ export class MinioService implements OnModuleInit {
     }));
     if (!created.UploadId) throw new HttpException('Could not start multipart upload', HttpStatus.INTERNAL_SERVER_ERROR);
     const partCount = Math.ceil(size / partSize);
-    const parts = await Promise.all(Array.from({ length: partCount }, async (_, index) => ({
-      partNumber: index + 1,
-      url: await getSignedUrl(this.s3!, new UploadPartCommand({
-        Bucket: bucket,
-        Key: objectKey,
-        UploadId: created.UploadId,
-        PartNumber: index + 1,
-      }), { expiresIn: 60 * 60 }),
-    })));
+    const parts: { partNumber: number; url: string }[] = [];
+    // Keep multipart URL signing bounded without changing part sizes or URLs.
+    for (let offset = 0; offset < partCount; offset += 8) {
+      parts.push(...await Promise.all(Array.from({ length: Math.min(8, partCount - offset) }, async (_, index) => ({
+        partNumber: offset + index + 1,
+        url: await getSignedUrl(this.s3!, new UploadPartCommand({
+          Bucket: bucket,
+          Key: objectKey,
+          UploadId: created.UploadId,
+          PartNumber: offset + index + 1,
+        }), { expiresIn: 60 * 60 }),
+      }))));
+    }
     return { objectKey, strategy: 'multipart' as const, uploadId: created.UploadId, partSize, parts, expiresInSeconds: 60 * 60 };
   }
 

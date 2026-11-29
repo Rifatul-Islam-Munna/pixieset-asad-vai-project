@@ -72,7 +72,7 @@ import { MinioService } from 'src/lib/minio.service';
     StorePaymentVerifyService,
     StoreDefaultProductService,
     PrintLabNotificationService,
-    MinioService,
+
   ],
   exports: [StoreDefaultProductService, PrintLabNotificationService],
 })

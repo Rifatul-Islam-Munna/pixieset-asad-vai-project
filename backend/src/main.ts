@@ -7,6 +7,7 @@ import { cwd } from 'process';
 import compression from 'compression';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
+import { startRuntimeDiagnostics } from './lib/runtime-role';
 
 function allowedOrigin(origin?: string) {
   if (!origin) return true;
@@ -48,5 +49,6 @@ async function bootstrap() {
   app.use(urlencoded({ extended: true, limit: '20mb' }));
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
   await app.listen(process.env.PORT ?? 4000);
+  startRuntimeDiagnostics();
 }
 bootstrap();

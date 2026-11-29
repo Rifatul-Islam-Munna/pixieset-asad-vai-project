@@ -8,6 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Interval } from '@nestjs/schedule';
 import { Model, Types } from 'mongoose';
 import { MinioService } from 'src/lib/minio.service';
+
 import { BrandingEmailService } from 'src/mail/branding-email.service';
 import { DashboardSetting, DashboardSettingDocument, DashboardSettingType } from 'src/settings/entities/dashboard-setting.entity';
 import { User, UserDocument } from 'src/user/entities/user.entity';
@@ -354,6 +355,7 @@ export class CollectionDownloadDeliveryService {
       this.logger.error(`Download email queue failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.processing = false;
+
     }
   }
 

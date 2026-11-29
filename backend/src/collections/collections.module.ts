@@ -118,8 +118,7 @@ import {
   providers: [
     CollectionsService,
     CollectionDownloadDeliveryService,
-    MinioService,
-    ImagorService,
+
   ],
 })
 export class CollectionsModule {}

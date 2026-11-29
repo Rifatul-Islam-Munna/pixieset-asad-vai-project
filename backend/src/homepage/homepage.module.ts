@@ -27,8 +27,7 @@ import { ImagorService } from 'src/lib/imagor.service';
   controllers: [HomepageController, PublicHomepageController],
   providers: [
     HomepageService,
-    MinioService,
-    ImagorService,
+
   ],
   exports: [HomepageService],
 })

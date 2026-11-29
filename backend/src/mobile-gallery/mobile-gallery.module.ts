@@ -21,6 +21,6 @@ import { MobileGalleryService } from './mobile-gallery.service';
     ]),
   ],
   controllers: [MobileGalleryController, PublicMobileGalleryController],
-  providers: [MobileGalleryService, MobileGalleryMailService, MinioService],
+  providers: [MobileGalleryService, MobileGalleryMailService],
 })
 export class MobileGalleryModule {}

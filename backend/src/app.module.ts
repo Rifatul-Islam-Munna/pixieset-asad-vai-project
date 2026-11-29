@@ -1,5 +1,6 @@
 ﻿import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
+import { StorageModule } from './lib/storage.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ImageUploadModule } from './image-upload/image-upload.module';
@@ -27,6 +28,7 @@ import { DynamicPageModule } from './dynamic-pages/dynamic-page.module';
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
+    StorageModule,
     MailModule,
     JwtModule.registerAsync({
       global: true,

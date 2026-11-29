@@ -5,6 +5,12 @@ import { Interval } from '@nestjs/schedule';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { generateText, Output } from 'ai';
 import { randomUUID } from 'crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { Model, Types } from 'mongoose';
 import sharp from 'sharp';
 import { z } from 'zod';
@@ -312,7 +318,7 @@ export class ImageMetadataAiService implements OnModuleInit {
       this.processing ||
       !this.apiKey() ||
       Date.now() < this.idleUntil ||
-      !tryAcquireBackgroundWork()
+      !tryAcquireBackgroundWork('image-metadata')
     )
       return;
     this.processing = true;
@@ -559,31 +565,53 @@ export class ImageMetadataAiService implements OnModuleInit {
       source.contentLength <= DIRECT_AI_IMAGE_MAX_BYTES
     ) {
       const chunks: Buffer[] = [];
-      for await (const chunk of source.body) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      let received = 0;
+      const deadline = setTimeout(() => source.body.destroy(new Error('AI image download timed out')), 30_000);
+      try {
+        for await (const chunk of source.body) {
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          received += bytes.length;
+          if (received > DIRECT_AI_IMAGE_MAX_BYTES) throw new Error('AI preview exceeds its byte budget');
+          chunks.push(bytes);
+        }
+      } finally {
+        clearTimeout(deadline);
+        source.body.destroy();
       }
-      const buffer = Buffer.concat(chunks);
+      const buffer = Buffer.concat(chunks, received);
       if (!buffer.length) throw new Error('Image preview is empty');
       return { buffer, mediaType: directMediaType };
     }
 
-    const transformer = sharp({ sequentialRead: true })
-      .rotate()
-      .resize({
-        width: 512,
-        height: 512,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .jpeg({ quality: 62, mozjpeg: true });
-    source.body.pipe(transformer);
-    const chunks: Buffer[] = [];
-    for await (const chunk of transformer) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    // Sharp buffers streamed input before decoding. Spool large images to a
+    // private temporary file instead, and always remove it after the job.
+    const maxBytes = 150 * 1024 * 1024;
+    let directory: string | undefined;
+    try {
+      if (source.contentLength > maxBytes) throw new Error('AI source exceeds 150 MiB');
+      directory = await mkdtemp(join(tmpdir(), 'gallery-ai-'));
+      const path = join(directory, 'source');
+      let received = 0;
+      const limit = new Transform({
+        transform(chunk, _encoding, callback) {
+          received += chunk.length;
+          if (received > maxBytes) callback(new Error('AI source exceeds 150 MiB'));
+          else callback(null, chunk);
+        },
+      });
+      await pipeline(source.body, limit, createWriteStream(path), { signal: AbortSignal.timeout(120_000) });
+      const buffer = await sharp(path, { sequentialRead: true })
+        .rotate()
+        .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 62, mozjpeg: true })
+        .timeout({ seconds: 120 })
+        .toBuffer();
+      if (!buffer.length) throw new Error('Image preview is empty');
+      return { buffer, mediaType: 'image/jpeg' };
+    } finally {
+      source.body.destroy();
+      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     }
-    const buffer = Buffer.concat(chunks);
-    if (!buffer.length) throw new Error('Image preview is empty');
-    return { buffer, mediaType: 'image/jpeg' };
   }
 
   private async generateSummary(

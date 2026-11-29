@@ -19,6 +19,7 @@ import sharp, { type Metadata, type Sharp } from 'sharp';
 import * as exifr from 'exifr';
 import { setTimeout as delay } from 'timers/promises';
 import { readLimitedBody } from 'src/lib/read-limited-body';
+import { AsyncTaskPool } from 'src/lib/async-task-pool';
 import { MinioService } from 'src/lib/minio.service';
 import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
 import {
@@ -185,6 +186,8 @@ export class CollectionsService implements OnModuleInit {
   private previewWorkerRunning = false;
   private directImageWorkerRunning = false;
   private readonly directImagorSaveLocks = new Map<string, Promise<any>>();
+  // Metadata/signing calls are lightweight I/O, independent of the heavy background lane.
+  private readonly directUploadIo = new AsyncTaskPool(16);
   private lastDirectImageRecoveryAt = 0;
   private lastDirectUploadDiscoveryAt = 0;
   private imageDeleteWorkerRunning = false;
@@ -211,7 +214,7 @@ export class CollectionsService implements OnModuleInit {
       memory: Math.max(
         0,
         Math.min(
-          128,
+          8,
           Number.isFinite(cacheMemoryMb) ? Math.floor(cacheMemoryMb) : 0,
         ),
       ),
@@ -3025,13 +3028,11 @@ export class CollectionsService implements OnModuleInit {
     );
     await this.ensureVideoPlanAvailable(userId, files);
 
-    const tickets = await Promise.all(
-      files.map((file) =>
-        this.minioService.createDirectUpload(userId, file, {
-          privateImage: true,
-          scope: uploadScope,
-        }),
-      ),
+    const tickets = await this.mapDirectUploadIo(files, 12, (file) =>
+      this.minioService.createDirectUpload(userId, file, {
+        privateImage: true,
+        scope: uploadScope,
+      }),
     );
 
     const durableUploadJobs = files.map((input, index) => ({
@@ -3106,9 +3107,9 @@ export class CollectionsService implements OnModuleInit {
     const resolvedSetId = activeSet?.id || 'highlights';
     const uploadScope = `collections/${collectionId}/sets/${resolvedSetId}`;
 
-    const verified = await this.mapWithConcurrency(
+    const verified = await this.mapDirectUploadIo(
       files,
-      24,
+      12,
       async (file) => {
         let verified:
           | Awaited<ReturnType<MinioService['verifyDirectUpload']>>
@@ -3226,9 +3227,9 @@ export class CollectionsService implements OnModuleInit {
         .lean();
       const startOrder = Math.max(0, Number(lastImage?.order ?? 0));
 
-      savedImages = await this.mapWithConcurrency(
+      savedImages = await this.mapDirectUploadIo(
         imageDirectFiles,
-        16,
+        8,
         async (file, index) => {
           const jobLike = {
             userId,
@@ -3478,7 +3479,7 @@ export class CollectionsService implements OnModuleInit {
   @Interval(2000)
   async processDirectImageQueueTick() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.directImageWorkerRunning || !tryAcquireBackgroundWork()) return;
+    if (this.directImageWorkerRunning || !tryAcquireBackgroundWork('image-recovery')) return;
     this.directImageWorkerRunning = true;
     try {
       const now = Date.now();
@@ -4941,7 +4942,7 @@ export class CollectionsService implements OnModuleInit {
   @Interval(2000)
   async processImageDeleteQueueTick() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.imageDeleteWorkerRunning || !tryAcquireBackgroundWork()) return;
+    if (this.imageDeleteWorkerRunning || !tryAcquireBackgroundWork('image-delete')) return;
     this.imageDeleteWorkerRunning = true;
     try {
       const now = Date.now();
@@ -6465,14 +6466,7 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private imageProcessingConcurrency() {
-    const configured = Number(
-      this.configService.get<string>('IMAGE_UPLOAD_PROCESSING_CONCURRENCY') ??
-        2,
-    );
-    return Math.max(
-      1,
-      Math.min(4, Number.isFinite(configured) ? Math.floor(configured) : 2),
-    );
+    return 1;
   }
 
   private assertImageFiles(files: Express.Multer.File[]) {
@@ -6486,6 +6480,16 @@ export class CollectionsService implements OnModuleInit {
       throw new BadRequestException(
         `${invalid.originalname || 'File'} is not supported by this upload endpoint`,
       );
+  }
+
+  private mapDirectUploadIo<T, R>(
+    items: T[],
+    concurrency: number,
+    mapper: (item: T, index: number) => Promise<R>,
+  ): Promise<R[]> {
+    return this.mapWithConcurrency(items, concurrency, (item, index) =>
+      this.directUploadIo.run(() => mapper(item, index)),
+    );
   }
 
   private async mapWithConcurrency<T, R>(

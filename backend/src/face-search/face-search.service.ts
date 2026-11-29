@@ -10,6 +10,7 @@ import { CollectionImage, CollectionImageDocument } from 'src/collections/entiti
 import { User, UserDocument } from 'src/user/entities/user.entity';
 import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
 import { BoundedTtlCache } from 'src/lib/bounded-ttl-cache';
+import { AsyncTaskPool } from 'src/lib/async-task-pool';
 import { ImagorService, type ImagorWatermark } from 'src/lib/imagor.service';
 import { FaceIdentity, FaceIdentityDocument } from './entities/face-identity.entity';
 import { FacePerson, FacePersonDocument } from './entities/face-person.entity';
@@ -45,6 +46,9 @@ type DetectedFace = {
   box: { x: number; y: number; width: number; height: number };
 };
 type AssignedFace = DetectedFace & { personId: string; identityKey: string };
+type IdentityCandidate = { identityKey: string; centroid: number[]; faceCount: number; representativeArea: number };
+type PersonCandidate = IdentityCandidate & { personKey: string };
+const IDENTITY_CACHE_LIMIT = 1024;
 type FaceGroup = {
   representative: FacePoint;
   points: FacePoint[];
@@ -73,11 +77,13 @@ export class FaceSearchService implements OnModuleInit {
   private ready = false;
   private readonly reindexingCollections = new Set<string>();
   private readonly backfillingUsers = new Set<string>();
-  private readonly backfilledUsers = new Set<string>();
+  private readonly backfilledUsers = new BoundedTtlCache<boolean>(128, 128);
   // Identity values contain 512-number vectors. A TTL alone does not release
   // inactive users, and a key limit alone does not bound large owners.
-  private readonly identityCache = new BoundedTtlCache<any[]>(16, 4096);
+  private readonly identityCache = new BoundedTtlCache<IdentityCandidate[]>(8, 2048);
   private readonly faceSidebarCache = new BoundedTtlCache<Record<string, any>>(64, 4096);
+  // Exact searches can return many vector pages; keep simultaneous heavy reads bounded.
+  private readonly faceQueryPool = new AsyncTaskPool(2);
   private faceIndexTail: Promise<void> = Promise.resolve();
   private nextFaceIndexAt = 0;
   private readinessRefresh?: Promise<boolean>;
@@ -106,6 +112,7 @@ export class FaceSearchService implements OnModuleInit {
   pruneFaceCaches() {
     // Run on every API instance, even when its background worker is disabled.
     this.identityCache.prune();
+    this.backfilledUsers.prune();
     this.faceSidebarCache.prune();
   }
 
@@ -115,7 +122,7 @@ export class FaceSearchService implements OnModuleInit {
       !backgroundWorkerEnabled() ||
       this.backgroundSweepRunning ||
       Date.now() < this.nextBackgroundSweepAt ||
-      !tryAcquireBackgroundWork()
+      !tryAcquireBackgroundWork('face-index')
     )
       return;
     this.backgroundSweepRunning = true;
@@ -674,42 +681,29 @@ export class FaceSearchService implements OnModuleInit {
     // Migrate older per-collection people before matching a new upload, so
     // existing identities are reusable even if the owner never opened Settings.
     await this.backfillLegacyFacePersons(userId);
-    const persons = await this.facePersonModel.find({ collectionId })
-      .select('personKey identityKey centroid faceCount imageCount representativeBox').lean();
-    const working = persons.map((person) => ({
-      personKey: person.personKey,
-      identityKey: person.identityKey,
-      centroid: this.normalizeVector(person.centroid) ?? person.centroid,
-      faceCount: Number(person.faceCount || 0),
-      imageCount: Number(person.imageCount || 0),
-      representativeArea: this.boxArea(person.representativeBox),
-    }));
-    const globalPeople = (await this.loadUserIdentities(userId)).map((identity) => ({
-      identityKey: String(identity.identityKey),
-      name: String(identity.name ?? ''),
-      centroid: this.normalizeVector(identity.centroid) ?? identity.centroid,
-      faceCount: Number(identity.faceCount || 0),
-      imageCount: Number(identity.imageCount || 0),
-      representativeArea: Number(identity.representativeArea ?? this.boxArea(identity.representativeBox)),
-      collectionIds: [...(identity.collectionIds ?? [])].map(String),
-    }));
+    const vectors = faces.map(face => this.normalizeVector(face.vector));
+    // Each earlier face can exclude at most one candidate. Keeping only N+1
+    // ranked candidates per face preserves exact matching and the runner-up
+    // margin without retaining every vector in a large gallery or account.
+    const working = await this.rankCandidates(this.loadCollectionPeople(collectionId), vectors);
+    const globalPeople = await this.rankCandidates(this.loadUserIdentities(userId), vectors);
     const minSimilarity = this.personSimilarity();
     const usedPersonIds = new Set<string>();
     const usedIdentityKeys = new Set<string>();
     const assigned: AssignedFace[] = [];
 
     for (const [index, face] of faces.entries()) {
-      const vector = this.normalizeVector(face.vector);
+      const vector = vectors[index];
       if (!vector) continue;
 
       const match = this.unambiguousMatch(
-        working.filter(person => !usedPersonIds.has(person.personKey)),
+        working[index].filter(person => !usedPersonIds.has(person.personKey)),
         vector, minSimilarity,
       );
 
       const personKey = match?.personKey ?? this.newPersonKey(collectionId, imageId, index);
       const globalMatch = this.unambiguousMatch(
-        globalPeople.filter(person => !usedIdentityKeys.has(person.identityKey)),
+        globalPeople[index].filter(person => !usedIdentityKeys.has(person.identityKey)),
         vector, this.globalPersonSimilarity(),
       );
       const identityKey = globalMatch?.identityKey ?? this.newIdentityKey(userId, personKey);
@@ -721,23 +715,6 @@ export class FaceSearchService implements OnModuleInit {
         ? this.normalizeVector(match.centroid.map((value, vectorIndex) =>
           ((value * match.faceCount) + vector[vectorIndex]) / nextFaceCount)) ?? vector
         : vector;
-
-      if (match) {
-        match.centroid = nextCentroid;
-        match.faceCount = nextFaceCount;
-        match.identityKey = identityKey;
-        if (!usedPersonIds.has(personKey)) match.imageCount += 1;
-        if (area > match.representativeArea) match.representativeArea = area;
-      } else {
-        working.push({
-          personKey,
-          identityKey,
-          centroid: nextCentroid,
-          faceCount: 1,
-          imageCount: 1,
-          representativeArea: area,
-        });
-      }
 
       await this.facePersonModel.updateOne(
         { collectionId, personKey },
@@ -799,30 +776,16 @@ export class FaceSearchService implements OnModuleInit {
         { upsert: true },
       );
 
-      if (globalMatch) {
-        globalMatch.centroid = globalCentroid;
-        globalMatch.faceCount = globalFaceCount;
-        if (!usedIdentityKeys.has(identityKey)) globalMatch.imageCount += 1;
-        if (!globalMatch.collectionIds.includes(collectionId)) globalMatch.collectionIds.push(collectionId);
-        if (area > globalMatch.representativeArea) globalMatch.representativeArea = area;
-      } else {
-        globalPeople.push({
-          identityKey,
-          name: '',
-          centroid: globalCentroid,
-          faceCount: 1,
-          imageCount: 1,
-          representativeArea: area,
-          collectionIds: [collectionId],
-        });
-      }
+      this.updateCachedIdentity(userId, {
+        identityKey, centroid: globalCentroid, faceCount: globalFaceCount,
+        representativeArea: Math.max(area, globalRepresentativeArea),
+      });
 
       usedPersonIds.add(personKey);
       usedIdentityKeys.add(identityKey);
       assigned.push({ ...face, personId: personKey, identityKey });
     }
 
-    this.identityCache.set(userId, globalPeople, 60_000, globalPeople.length);
     return assigned;
   }
 
@@ -920,51 +883,105 @@ export class FaceSearchService implements OnModuleInit {
     return { identityKey: identity.identityKey, name: identity.name ?? '' };
   }
 
-  private async loadUserIdentities(userId: string) {
+  private identityCandidate(identity: any): IdentityCandidate {
+    return {
+      identityKey: String(identity.identityKey ?? ''),
+      centroid: this.normalizeVector(identity.centroid) ?? identity.centroid,
+      faceCount: Number(identity.faceCount || 0),
+      representativeArea: Number(identity.representativeArea ?? this.boxArea(identity.representativeBox)),
+    };
+  }
+
+  private async *loadCollectionPeople(collectionId: string): AsyncGenerator<PersonCandidate> {
+    const cursor = this.facePersonModel.find({ collectionId })
+      .select('personKey identityKey centroid faceCount representativeBox').lean().cursor({ batchSize: 64 });
+    try {
+      for await (const person of cursor) {
+        yield { ...this.identityCandidate(person), personKey: String(person.personKey) };
+      }
+    } finally {
+      await cursor.close();
+    }
+  }
+
+  private async *loadUserIdentities(userId: string): AsyncGenerator<IdentityCandidate> {
     const cached = this.identityCache.get(userId);
-    if (cached) return cached;
-    const items = await this.faceIdentityModel.find({ userId })
-      .select('identityKey name centroid faceCount imageCount representativeBox collectionIds').lean();
-    this.identityCache.set(userId, items, 60_000, items.length);
-    return items;
+    if (cached) { yield* cached; return; }
+    const retained: IdentityCandidate[] = [];
+    let oversized = false;
+    const cursor = this.faceIdentityModel.find({ userId })
+      .select('identityKey centroid faceCount representativeBox').lean().cursor({ batchSize: 64 });
+    try {
+      for await (const identity of cursor) {
+        const candidate = this.identityCandidate(identity);
+        if (!oversized) {
+          if (retained.length < IDENTITY_CACHE_LIMIT) retained.push(candidate);
+          else { retained.length = 0; oversized = true; }
+        }
+        yield candidate;
+      }
+      if (!oversized) this.identityCache.set(userId, retained, 60_000, retained.length);
+    } finally {
+      await cursor.close();
+    }
+  }
+
+  private updateCachedIdentity(userId: string, candidate: IdentityCandidate) {
+    const cached = this.identityCache.get(userId);
+    if (!cached) return;
+    const index = cached.findIndex(item => item.identityKey === candidate.identityKey);
+    if (index >= 0) cached[index] = candidate;
+    else if (cached.length < IDENTITY_CACHE_LIMIT) cached.push(candidate);
+    else { this.identityCache.delete(userId); return; }
+    this.identityCache.set(userId, cached, 60_000, cached.length);
+  }
+
+  private async rankCandidates<T extends { centroid: number[] }>(
+    source: AsyncIterable<T> | Iterable<T>, vectors: (number[] | undefined)[],
+  ): Promise<T[][]> {
+    const ranked: { candidate: T; score: number }[][] = vectors.map(() => []);
+    const limit = vectors.length + 1;
+    let processed = 0;
+    for await (const candidate of source) {
+      for (let index = 0; index < vectors.length; index++) {
+        const vector = vectors[index];
+        if (!vector || candidate.centroid?.length !== vector.length) continue;
+        const score = this.cosine(vector, candidate.centroid);
+        if (!Number.isFinite(score)) continue;
+        const list = ranked[index];
+        if (list.length === limit && score <= list[list.length - 1].score) continue;
+        const position = list.findIndex(item => score > item.score);
+        list.splice(position === -1 ? list.length : position, 0, { candidate, score });
+        if (list.length > limit) list.pop();
+      }
+      // A giant gallery must not monopolize the HTTP event loop.
+      if (++processed % 64 === 0) await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return ranked.map(list => list.map(item => item.candidate));
   }
 
   private async backfillLegacyFacePersons(userId: string) {
-    if (this.backfilledUsers.has(userId) || this.backfillingUsers.has(userId)) return;
+    if (this.backfilledUsers.get(userId) || this.backfillingUsers.has(userId)) return;
     this.backfillingUsers.add(userId);
     try {
       const collections = await this.collectionModel.find({ userId }).select('_id').lean();
       const collectionIds = collections.map((item) => item._id.toString());
       if (!collectionIds.length) {
-        this.backfilledUsers.add(userId);
+        this.backfilledUsers.set(userId, true, 600_000);
         return;
       }
-      const legacy = await this.facePersonModel.find({
+      const legacy = this.facePersonModel.find({
         collectionId: { $in: collectionIds },
         $or: [{ identityKey: { $exists: false } }, { identityKey: '' }],
-      }).select('collectionId personKey centroid faceCount imageCount representativeImageId representativeFaceId representativeUrl representativeBox').lean();
-      if (!legacy.length) {
-        this.backfilledUsers.add(userId);
-        return;
-      }
-
-      const globals = (await this.loadUserIdentities(userId)).map((identity) => ({
-        identityKey: String(identity.identityKey),
-        centroid: this.normalizeVector(identity.centroid) ?? identity.centroid,
-        faceCount: Number(identity.faceCount || 0),
-        imageCount: Number(identity.imageCount || 0),
-        representativeArea: Number(identity.representativeArea ?? this.boxArea(identity.representativeBox)),
-        collectionIds: [...(identity.collectionIds ?? [])].map(String),
-      }));
-
-      for (const person of legacy) {
+      }).select('collectionId personKey centroid faceCount imageCount representativeImageId representativeFaceId representativeUrl representativeBox').lean().cursor({ batchSize: 32 });
+      try {
+      for await (const person of legacy) {
         const vector = this.normalizeVector(person.centroid);
         if (!vector) continue;
         const collectionId = String(person.collectionId);
-        const match = globals
-          .map((identity) => ({ identity, score: this.cosine(vector, identity.centroid) }))
-          .filter(({ score }) => score >= this.globalPersonSimilarity())
-          .sort((left, right) => right.score - left.score)[0]?.identity;
+        const [candidates] = await this.rankCandidates(this.loadUserIdentities(userId), [vector]);
+        const best = candidates[0];
+        const match = best && this.cosine(vector, best.centroid) >= this.globalPersonSimilarity() ? best : undefined;
         const identityKey = match?.identityKey ?? this.newIdentityKey(userId, person.personKey);
         const faceWeight = Math.max(1, Number(person.faceCount || 1));
         const imageWeight = Math.max(1, Number(person.imageCount || 1));
@@ -1000,19 +1017,17 @@ export class FaceSearchService implements OnModuleInit {
           { $set: { userId, identityKey } },
         );
 
-        if (match) {
-          match.centroid = centroid;
-          match.faceCount = nextFaceCount;
-          match.imageCount += imageWeight;
-          if (!match.collectionIds.includes(collectionId)) match.collectionIds.push(collectionId);
-          if (area > match.representativeArea) match.representativeArea = area;
-        } else {
-          globals.push({ identityKey, centroid, faceCount: faceWeight, imageCount: imageWeight,
-            representativeArea: area, collectionIds: [collectionId] });
-        }
+        this.updateCachedIdentity(userId, {
+          identityKey, centroid, faceCount: nextFaceCount,
+          representativeArea: Math.max(area, match?.representativeArea ?? 0),
+        });
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      } finally {
+        await legacy.close();
       }
       this.identityCache.delete(userId);
-      this.backfilledUsers.add(userId);
+      this.backfilledUsers.set(userId, true, 600_000);
     } finally {
       this.backfillingUsers.delete(userId);
     }
@@ -1387,7 +1402,13 @@ export class FaceSearchService implements OnModuleInit {
     return this.faceThreshold('FACE_MATCH_SIMILARITY', 'FACE_MATCH_DISTANCE', 0.60);
   }
 
-  private async searchByVectors(
+  private searchByVectors(
+    collectionId: string, vectors: number[][], collection?: any, selectedImageId?: string,
+  ) {
+    return this.faceQueryPool.run(() => this.searchByVectorsNow(collectionId, vectors, collection, selectedImageId));
+  }
+
+  private async searchByVectorsNow(
     collectionId: string, vectors: number[][], collection?: any, selectedImageId?: string,
   ) {
     if (!this.qdrant) throw new BadRequestException('Face search is not ready');

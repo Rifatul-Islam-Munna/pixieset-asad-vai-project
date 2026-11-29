@@ -30,7 +30,7 @@ import { ImageMetadataAiService } from './image-metadata-ai.service';
       },
     ]),
   ],
-  providers: [ImageMetadataAiService, MinioService],
+  providers: [ImageMetadataAiService],
   exports: [ImageMetadataAiService],
 })
 export class ImageMetadataAiModule {}

@@ -20,7 +20,7 @@ import { ImagorService } from 'src/lib/imagor.service';
     ]),
   ],
   controllers: [FaceSearchController, FaceIdentityController],
-  providers: [FaceSearchService, ImagorService],
+  providers: [FaceSearchService],
   exports: [FaceSearchService],
 })
 export class FaceSearchModule {}

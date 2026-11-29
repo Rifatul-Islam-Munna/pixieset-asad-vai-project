@@ -21,6 +21,6 @@ import { CollectionImage, CollectionImageSchema } from 'src/collections/entities
     ]),
   ],
   controllers: [SettingsController],
-  providers: [SettingsService, ImagorService],
+  providers: [SettingsService],
 })
 export class SettingsModule {}

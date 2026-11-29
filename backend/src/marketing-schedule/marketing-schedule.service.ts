@@ -4,7 +4,7 @@ import { Interval } from '@nestjs/schedule';
 import { Model, Types } from 'mongoose';
 import { CollectionEmailRegistration, CollectionEmailRegistrationDocument } from 'src/collections/entities/collection-email-registration.entity';
 import { BrandingEmailService, type BrandingEmailPosition } from 'src/mail/branding-email.service';
-import { backgroundWorkerEnabled } from 'src/lib/runtime-role';
+import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
 
 const EMAIL_BLOCK_IDS = ['branding', 'eyebrow', 'title', 'image', 'message', 'button', 'footer'];
 import { MailService } from 'src/mail/mail.service';
@@ -221,11 +221,11 @@ export class MarketingScheduleService implements OnModuleInit {
   @Interval(15000)
   async processDueSchedules() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.processing) return;
+    if (this.processing || !tryAcquireBackgroundWork('marketing')) return;
     this.processing = true;
     try {
       await this.enqueueAutomationSchedules();
-      const due = await this.scheduleModel.find({ status: 'scheduled', scheduledAt: { $lte: new Date() } }).select('_id').sort({ scheduledAt: 1 }).limit(20).lean();
+      const due = await this.scheduleModel.find({ status: 'scheduled', scheduledAt: { $lte: new Date() } }).select('_id').sort({ scheduledAt: 1 }).limit(1).lean();
       for (const item of due) {
         const claimed = await this.scheduleModel.findOneAndUpdate(
           { _id: item._id, status: 'scheduled' },
@@ -237,6 +237,7 @@ export class MarketingScheduleService implements OnModuleInit {
       }
     } finally {
       this.processing = false;
+      releaseBackgroundWork();
     }
   }
 

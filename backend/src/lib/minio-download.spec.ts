@@ -63,3 +63,43 @@ describe('direct browser photo downloads', () => {
     service.s3.destroy();
   });
 });
+
+
+describe('direct R2 upload signing compatibility', () => {
+  it('preserves the private single-upload URL and one-hour lifetime', async () => {
+    const service = storage();
+    try {
+      const ticket = await service.createDirectUpload('owner', { name: 'photo.jpg', type: 'image/jpeg', size: 1024 }, { privateImage: true, scope: 'collections/gallery/sets/highlights' });
+      const url = new URL(ticket.uploadUrl);
+      expect(ticket.strategy).toBe('single');
+      expect(ticket.expiresInSeconds).toBe(3600);
+      expect(ticket.objectKey).toMatch(/^private-direct\/owner\/collections\/gallery\/sets\/highlights\/.*\.jpg$/);
+      expect(url.pathname).toBe('/private/' + ticket.objectKey);
+      expect(url.searchParams.get('X-Amz-Expires')).toBe('3600');
+      expect(url.searchParams.has('X-Amz-Signature')).toBe(true);
+    } finally { service.s3.destroy(); }
+  });
+
+  it('signs every multipart part in order across signing batches without changing sizes or expiry', async () => {
+    const service = storage();
+    const send = jest.spyOn(service.s3, 'send').mockResolvedValue({ UploadId: 'test-multipart-id' });
+    try {
+      const ticket = await service.createDirectUpload('owner', { name: 'large.jpg', type: 'image/jpeg', size: 130 * 1024 * 1024 }, { privateImage: true });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(ticket.strategy).toBe('multipart');
+      expect(ticket.partSize).toBe(8 * 1024 * 1024);
+      expect(ticket.parts).toHaveLength(17);
+      expect(ticket.uploadId).toBe('test-multipart-id');
+      for (let index = 0; index < ticket.parts.length; index++) {
+        const part = ticket.parts[index];
+        const url = new URL(part.url);
+        expect(part.partNumber).toBe(index + 1);
+        expect(url.pathname).toBe('/private/' + ticket.objectKey);
+        expect(url.searchParams.get('partNumber')).toBe(String(index + 1));
+        expect(url.searchParams.get('uploadId')).toBe(ticket.uploadId);
+        expect(url.searchParams.get('X-Amz-Expires')).toBe('3600');
+        expect(url.searchParams.has('X-Amz-Signature')).toBe(true);
+      }
+    } finally { service.s3.destroy(); }
+  });
+});

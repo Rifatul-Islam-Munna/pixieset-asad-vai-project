@@ -9,8 +9,8 @@ const safeHeapMb = Math.max(128, Math.floor(memoryMb * 0.6));
 const configuredHeapMb = Number(process.env.BACKEND_MAX_OLD_SPACE_SIZE_MB);
 const heapMb = Number.isInteger(configuredHeapMb) && configuredHeapMb >= 128
   ? Math.min(configuredHeapMb, safeHeapMb)
-  : Math.min(4096, safeHeapMb);
-const restartMb = Math.min(Math.floor(memoryMb * 0.85), heapMb + 1024);
+  : Math.min(1024, safeHeapMb);
+const restartMb = Math.min(Math.floor(memoryMb * 0.85), heapMb + 640);
 
 module.exports = {
   apps: [
@@ -29,6 +29,7 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         MALLOC_ARENA_MAX: "2",
+        UV_THREADPOOL_SIZE: "2",
       },
     },
   ],

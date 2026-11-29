@@ -29,12 +29,12 @@ test('container limits govern heap and RSS instead of host RAM', () => {
     assert.ok(restart <= limit * 0.85);
     assert.equal(app.instances, 1);
   }
-  assert.ok(Number(config(4096).node_args.split('=')[1]) > 768);
+  assert.equal(Number(config(4096).node_args.split('=')[1]), 1024);
 });
 
 test('unlimited containers use host RAM with a bounded default heap', () => {
-  assert.equal(config(0).node_args, '--max-old-space-size=4096');
-  assert.equal(config(0).max_memory_restart, '5120M');
+  assert.equal(config(0).node_args, '--max-old-space-size=1024');
+  assert.equal(config(0).max_memory_restart, '1664M');
   assert.equal(config(8192, {}, 1024).node_args, '--max-old-space-size=614');
 });
 
@@ -44,6 +44,6 @@ test('explicit heap is respected within the container budget', () => {
   assert.equal(config(4096, env).max_memory_restart, '3000M');
   assert.equal(config(1024, env).node_args, '--max-old-space-size=614');
   for (const invalid of ['', 'garbage', 'Infinity', '-1', '0', '1.5']) {
-    assert.equal(config(4096, { BACKEND_MAX_OLD_SPACE_SIZE_MB: invalid }).node_args, '--max-old-space-size=2457');
+    assert.equal(config(4096, { BACKEND_MAX_OLD_SPACE_SIZE_MB: invalid }).node_args, '--max-old-space-size=1024');
   }
 });

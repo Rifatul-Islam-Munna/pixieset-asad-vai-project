@@ -48,7 +48,7 @@ describe('store order print-lab lifecycle integration', () => {
     const orderModel: any = { findOne: jest.fn(async () => order), find: jest.fn(() => ({ sort: () => ({ lean: async () => [order] }) })) };
     const stripe: any = { retrieveCheckoutSession: jest.fn(async () => ({ id: 'session-1', payment_status: 'paid', status: 'complete', currency: 'eur', payment_intent: 'pi-1', metadata: {} })) };
     const notification: any = { notify: jest.fn(async () => { throw new Error('smtp down'); }) };
-    const service = new StorePaymentVerifyService({} as any, stripe, orderModel, { updateOne: jest.fn() } as any, { updateOne: jest.fn() } as any, {} as any, { exists: jest.fn() } as any, notification);
+    const service = new StorePaymentVerifyService({} as any, stripe, {} as any, orderModel, { updateOne: jest.fn() } as any, { updateOne: jest.fn() } as any, {} as any, { exists: jest.fn() } as any, notification);
 
     const first = await service.checkoutSession('session-1');
     const second = await service.checkoutSession('session-1');
@@ -70,7 +70,7 @@ describe('store order print-lab lifecycle integration', () => {
     const orderModel: any = { findOne: jest.fn(async () => order), find: jest.fn(() => ({ sort: () => ({ lean: async () => [order] }) })) };
     const stripe: any = { retrieveOrderIntent: jest.fn(async () => ({ id: 'pi-public', status: 'succeeded', amount: 3000, currency: 'eur' })) };
     const notification: any = { notify: jest.fn(async () => undefined) };
-    const service = new StorePaymentVerifyService(catalog, stripe, orderModel, { updateOne: jest.fn() } as any, { updateOne: jest.fn() } as any, {} as any, { exists: jest.fn(async () => false) } as any, notification);
+    const service = new StorePaymentVerifyService(catalog, stripe, {} as any, orderModel, { updateOne: jest.fn() } as any, { updateOne: jest.fn() } as any, {} as any, { exists: jest.fn(async () => false) } as any, notification);
 
     await service.verifyPublicIntent('gallery', 'pi-public');
     await service.verifyPublicIntent('gallery', 'pi-public');

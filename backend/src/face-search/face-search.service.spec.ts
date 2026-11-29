@@ -13,6 +13,10 @@ const hit = (imageId: string, score: number, collectionId = galleryId) => ({
   id: imageId + '-face', score, vector: unitWithScore(score), payload: { collectionId, imageId, box },
 });
 
+function mockCursor<T>(items: Iterable<T>) {
+  return { async *[Symbol.asyncIterator]() { yield* items; }, close: jest.fn().mockResolvedValue(undefined) };
+}
+
 function setup(settings: Record<string, string> = {}) {
   const config = { get: jest.fn((key: string) => settings[key]) };
   const imageModel = {
@@ -222,6 +226,41 @@ describe('Face-search accuracy safeguards', () => {
     expect(result.truncated).toBe(true);
   });
 
+  it('preserves the exact best match and runner-up margin when streaming candidates', async () => {
+    const { internals } = setup();
+    const candidates = Array.from({ length: 260 }, (_, index) => ({
+      id: index, centroid: unitWithScore((index + 1) / 261),
+    }));
+    const vectors = [basis(), basis(0, 1), basis(.6, .8), basis()];
+    const ranked = await internals.rankCandidates(mockCursor(candidates), vectors);
+    for (let index = 0; index < vectors.length; index++) {
+      const excluded = new Set(ranked[index].slice(0, index).map(candidate => candidate.id));
+      const full = candidates.filter(candidate => !excluded.has(candidate.id));
+      const bounded = ranked[index].filter(candidate => !excluded.has(candidate.id));
+      expect(internals.unambiguousMatch(bounded, vectors[index], .58))
+        .toBe(internals.unambiguousMatch(full, vectors[index], .58));
+      expect(ranked[index].length).toBeLessThanOrEqual(vectors.length + 1);
+    }
+  });
+
+  it('limits simultaneous exact searches without dropping results', async () => {
+    const { internals, qdrant } = setup();
+    let active = 0;
+    let peak = 0;
+    qdrant.search.mockImplementation(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        await new Promise(resolve => setImmediate(resolve));
+        return [hit('same-photo', .8)];
+      } finally { active--; }
+    });
+    const results = await Promise.all(Array.from({ length: 12 }, () =>
+      internals.searchByVectors(galleryId, [basis()], { _id: galleryId })));
+    expect(peak).toBe(2);
+    expect(results.every(result => result.count === 1 && result.images[0]._id === 'same-photo')).toBe(true);
+  });
+
   it('does not assign an ambiguous face to an existing person group', () => {
     const { internals } = setup();
     expect(internals.unambiguousMatch([{ centroid: unitWithScore(.8) }, { centroid: unitWithScore(.77) }], basis(), .58)).toBeUndefined();
@@ -233,9 +272,9 @@ describe('Face-search accuracy safeguards', () => {
   it('never groups two different face positions in one photo under the same person or global identity', async () => {
     const { internals, facePersonModel } = setup();
     const person = { personKey: 'existing-person', identityKey: 'existing-identity', centroid: basis(), faceCount: 2, imageCount: 2, representativeBox: box };
-    facePersonModel.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([person]) });
+    facePersonModel.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), cursor: jest.fn().mockReturnValue(mockCursor([person])) });
     jest.spyOn(internals, 'backfillLegacyFacePersons').mockResolvedValue(undefined);
-    jest.spyOn(internals, 'loadUserIdentities').mockResolvedValue([{ ...person, collectionIds: [galleryId] }]);
+    jest.spyOn(internals, 'loadUserIdentities').mockReturnValue(mockCursor([{ ...person, representativeArea: 225 }]));
     const assigned = await internals.assignPersonIds('owner-a', galleryId, 'group-photo', 'https://example.test/group.jpg', [
       { vector: basis(), box },
       { vector: basis(), box: { ...box, x: 50 } },
@@ -266,10 +305,16 @@ describe('Face-search accuracy safeguards', () => {
 
   it('returns complete identities for oversized owners without retaining their vectors', async () => {
     const { internals, faceIdentityModel } = setup();
-    const identities = Array.from({ length: 4097 }, () => ({ centroid: basis() }));
-    const query = { select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(identities) };
+    const cursor = mockCursor(Array.from({ length: 4097 }, (_, index) => ({ identityKey: String(index), centroid: basis() })));
+    const query = { select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), cursor: jest.fn().mockReturnValue(cursor) };
     Object.assign(faceIdentityModel, { find: jest.fn().mockReturnValue(query) });
-    expect(await internals.loadUserIdentities('large-owner')).toBe(identities);
+    let count = 0;
+    for await (const candidate of internals.loadUserIdentities('large-owner')) {
+      expect(candidate.identityKey).toBe(String(count++));
+    }
+    expect(count).toBe(4097);
+    expect(query.cursor).toHaveBeenCalledWith({ batchSize: 64 });
+    expect(cursor.close).toHaveBeenCalledTimes(1);
     expect(internals.identityCache.get('large-owner')).toBeUndefined();
   });
 
