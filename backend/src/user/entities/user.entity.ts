@@ -85,6 +85,18 @@ export class User {
   @Prop({ default: 0 })
   loginAttempts?: number;
 
+  @Prop({ select: false })
+  passwordResetOtpHash?: string;
+
+  @Prop({ select: false })
+  passwordResetOtpExpiresAt?: Date;
+
+  @Prop({ default: 0, select: false })
+  passwordResetOtpAttempts?: number;
+
+  @Prop({ select: false })
+  passwordResetRequestedAt?: Date;
+
   @Prop({ trim: true })
   lastLoginIp?: string;
 

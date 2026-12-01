@@ -1,11 +1,18 @@
 import { Body, Controller, Delete, Get, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { AuthGuard, type ExpressRequest } from 'src/lib/auth.guard';
 import { CreateUserDto } from './dto/create-user.dto';
 import { FindOneTokenDto, LoginDto, OtpstringDto } from './dto/update-user.dto';
 import { UserService } from './user.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { ForgotPasswordDto, MagicLoginDto, PinLoginDto } from './dto/passwordless-login.dto';
+import {
+  CompletePasswordResetDto,
+  ForgotPasswordDto,
+  MagicLoginDto,
+  PinLoginDto,
+  VerifyPasswordResetOtpDto,
+} from './dto/passwordless-login.dto';
 
 @Controller('user')
 export class UserController {
@@ -34,6 +41,27 @@ export class UserController {
   @Post('forgot-password')
   forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.userService.requestPasswordlessAccess(dto.email);
+  }
+
+  @Post('password-reset/request')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  requestPasswordReset(@Body() dto: ForgotPasswordDto) {
+    return this.userService.requestPasswordResetOtp(dto.email);
+  }
+
+  @Post('password-reset/verify')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  verifyPasswordResetOtp(@Body() dto: VerifyPasswordResetOtpDto) {
+    return this.userService.verifyPasswordResetOtp(dto.email, dto.otp);
+  }
+
+  @Post('password-reset/complete')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  completePasswordReset(@Body() dto: CompletePasswordResetDto) {
+    return this.userService.applyCredentialReset(dto.email, dto.otp, dto.password);
   }
 
   @Post('login-with-link')

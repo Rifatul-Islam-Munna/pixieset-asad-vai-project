@@ -5,7 +5,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import bcrypt from 'bcrypt';
 import { OAuth2Client } from 'google-auth-library';
 import { Connection, Model } from 'mongoose';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { CollectionImage, CollectionImageDocument } from 'src/collections/entities/collection-image.entity';
 import { MobileGalleryImage, MobileGalleryImageDocument } from 'src/mobile-gallery/entities/mobile-gallery-image.entity';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -154,6 +154,107 @@ export class UserService implements OnModuleInit {
     const html = `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;padding:32px;line-height:1.65;color:#1f1f1f"><h2 style="margin:0 0 18px">Your secure login access</h2><p>Hello ${safeName},</p><p>You requested access to your account.</p><p>Your 6-digit login PIN is:</p><p style="font-size:28px;font-weight:700;letter-spacing:6px;margin:8px 0 22px">${pin}</p><p><a href="${safeLink}" style="display:inline-block;background:#6337d8;color:#fff;text-decoration:none;padding:12px 18px;border-radius:7px;font-weight:600">Log in directly</a></p><p style="margin-top:24px">This access is valid for 30 days, until ${escapeHtml(expiryText)}, and can only be used once.</p><p>If you did not request this email, you can ignore it.</p></div>`;
     await this.mailService.send({ to: user.email, subject: 'Your secure login access', text, html });
     return genericResponse;
+  }
+
+  async requestPasswordResetOtp(emailValue: string) {
+    const email = emailValue.trim().toLowerCase();
+    const response = { message: 'If an account exists for that email, a reset code has been sent.' };
+    const user = await this.userModel.findOne({ email }).select('+passwordResetRequestedAt');
+    if (!user?.email) return response;
+    const now = new Date();
+    const cooldown = new Date(now.getTime() - 60_000);
+    if (user.passwordResetRequestedAt && user.passwordResetRequestedAt > cooldown) return response;
+    const otp = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const hash = await bcrypt.hash(otp, 10);
+    const claimed = await this.userModel.findOneAndUpdate(
+      { _id: user._id, $or: [
+        { passwordResetRequestedAt: { $exists: false } },
+        { passwordResetRequestedAt: { $lte: cooldown } },
+      ] },
+      { $set: {
+        passwordResetOtpHash: hash,
+        passwordResetOtpExpiresAt: new Date(now.getTime() + 30 * 60_000),
+        passwordResetOtpAttempts: 0,
+        passwordResetRequestedAt: now,
+      } },
+      { returnDocument: 'after' },
+    ).select('email');
+    if (!claimed?.email) return response;
+    const brand = this.configService.get<string>('APP_NAME')?.trim() || 'Gallerista';
+    const sent = await this.mailService.send({
+      to: claimed.email,
+      subject: `Your ${brand} password reset code`,
+      text: ['You requested a password reset.', '', `Your 6-digit code is: ${otp}`, '', 'This code expires in 30 minutes and can only be used once.'].join(String.fromCharCode(10)),
+      html: `<p>Your one-time password reset code is:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px;color:#6337d8">${otp}</p><p>This code expires in 30 minutes.</p>`,
+    }).catch(() => ({ sent: false }));
+    if (!sent.sent) {
+      await this.userModel.updateOne(
+        { _id: claimed._id, passwordResetOtpHash: hash },
+        { $unset: { passwordResetOtpHash: '', passwordResetOtpExpiresAt: '', passwordResetRequestedAt: '' } },
+      );
+    }
+    return response;
+  }
+
+  async verifyPasswordResetOtp(emailValue: string, otp: string) {
+    const user = await this.userModel.findOne({ email: emailValue.trim().toLowerCase() }).select(
+      '+passwordResetOtpHash +passwordResetOtpExpiresAt +passwordResetOtpAttempts',
+    );
+    if (!user?.passwordResetOtpHash || !user.passwordResetOtpExpiresAt ||
+      user.passwordResetOtpExpiresAt.getTime() <= Date.now()) {
+      throw new HttpException('Code is invalid or expired. Request a new one.', HttpStatus.BAD_REQUEST);
+    }
+    if ((user.passwordResetOtpAttempts ?? 0) >= 5) {
+      throw new HttpException('Too many incorrect codes. Request a new one.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const valid = await bcrypt.compare(otp, user.passwordResetOtpHash);
+    if (!valid) {
+      await this.userModel.updateOne(
+        { _id: user._id, passwordResetOtpHash: user.passwordResetOtpHash, passwordResetOtpAttempts: { $lt: 5 } },
+        { $inc: { passwordResetOtpAttempts: 1 } },
+      );
+      throw new HttpException('Incorrect code. Check it and try again.', HttpStatus.BAD_REQUEST);
+    }
+    return { message: 'Code verified' };
+  }
+
+  async applyCredentialReset(emailValue: string, otp: string, newValue: string) {
+    const user = await this.userModel.findOne({ email: emailValue.trim().toLowerCase() }).select(
+      '+passwordResetOtpHash +passwordResetOtpExpiresAt +passwordResetOtpAttempts',
+    );
+    if (!user?.passwordResetOtpHash || !user.passwordResetOtpExpiresAt ||
+      user.passwordResetOtpExpiresAt.getTime() <= Date.now()) {
+      throw new HttpException('Code is invalid or expired. Request a new one.', HttpStatus.BAD_REQUEST);
+    }
+    if ((user.passwordResetOtpAttempts ?? 0) >= 5) {
+      throw new HttpException('Too many incorrect codes. Request a new one.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const valid = await bcrypt.compare(otp, user.passwordResetOtpHash);
+    if (!valid) {
+      await this.userModel.updateOne(
+        { _id: user._id, passwordResetOtpHash: user.passwordResetOtpHash, passwordResetOtpAttempts: { $lt: 5 } },
+        { $inc: { passwordResetOtpAttempts: 1 } },
+      );
+      throw new HttpException('Incorrect code. Check it and try again.', HttpStatus.BAD_REQUEST);
+    }
+    const result = await this.userModel.updateOne(
+      { _id: user._id, passwordResetOtpHash: user.passwordResetOtpHash, passwordResetOtpExpiresAt: { $gt: new Date() }, passwordResetOtpAttempts: { $lt: 5 } },
+      {
+        $set: { password: await bcrypt.hash(newValue, 10), passwordResetOtpAttempts: 0, loginAttempts: 0 },
+        $unset: {
+          passwordResetOtpHash: '',
+          passwordResetOtpExpiresAt: '',
+          passwordResetRequestedAt: '',
+          loginPinHash: '',
+          loginTokenHash: '',
+          loginExpiresAt: '',
+        },
+      },
+    );
+    if (!result.modifiedCount) {
+      throw new HttpException('Code is invalid or expired. Request a new one.', HttpStatus.BAD_REQUEST);
+    }
+    return { message: 'Password updated successfully. You can now log in.' };
   }
 
   async loginWithPin(loginValue: string, pin: string, context: LoginContext = {}) {

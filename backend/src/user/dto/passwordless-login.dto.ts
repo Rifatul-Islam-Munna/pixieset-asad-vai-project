@@ -22,3 +22,28 @@ export class ForgotPasswordDto {
   @MaxLength(240)
   email: string;
 }
+
+export class VerifyPasswordResetOtpDto {
+  @IsEmail()
+  @MaxLength(240)
+  email: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/)
+  otp: string;
+}
+
+export class CompletePasswordResetDto {
+  @IsEmail()
+  @MaxLength(240)
+  email: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/)
+  otp: string;
+
+  @IsString()
+  @MinLength(8)
+  @MaxLength(80)
+  password: string;
+}

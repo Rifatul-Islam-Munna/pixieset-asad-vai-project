@@ -4,7 +4,7 @@ import { getHomeCms } from "@/lib/home-cms-server";
 
 export const metadata: Metadata = {
   title: "Forgot password",
-  description: "Request secure login access by email.",
+  description: "Reset your password using a one-time email code.",
 };
 
 export default async function ForgotPasswordPage() {

@@ -858,7 +858,14 @@ function RecordsPage(props:RecordProps) {
               <td className="py-4 pr-5 font-semibold">{projects?
                 <Link href={BASE+"/projects/"+encodeURIComponent(item._id)} className="inline-block text-left text-[#30243b] hover:text-[#6337d8] hover:underline">{item.title}</Link>:
                 <button onClick={()=>choose(item)} className="text-left hover:text-[#6337d8]">{invoice?item.details?.number||item.title:item.title}</button>}
-                 {templates&&["collaborator-member","collaborator-external"].includes(item.type)&&item.details?.defaultFor===true&&item.status==="active"&&<span className="ml-2 inline-flex rounded bg-[#edf7ef] px-2 py-1 align-middle text-[10px] font-medium text-[#287044]">Default</span>}
+                 {templates&&["collaborator-member","collaborator-external"].includes(item.type)&&item.status==="active"&&(
+                   item.details?.defaultFor===true
+                     ? <span className="ml-2 inline-flex rounded bg-[#edf7ef] px-2 py-1 align-middle text-[10px] font-medium text-[#287044]">Default</span>
+                     : <button type="button" className="ml-2 inline-flex items-center rounded border border-[#e3d9fa] px-2 py-1 align-middle text-[10px] font-semibold text-[#6337d8] transition hover:bg-[#f5f0ff] disabled:opacity-50" disabled={loading}
+                         onClick={()=>void onUpdate("templates",item,{details:{...(item.details||{}),defaultFor:true}},"Default invitation updated")}>
+                         Make default
+                       </button>
+                 )}
                 {invoice&&<span className="ml-3 align-middle text-[10px] text-[#98939d]">{item.status==="sent"?"IN PROGRESS · SENT":item.status.toUpperCase()}</span>}</td>
               <td className="pr-5">{invoice?money(item.amount,item.currency):projects||kind==="documents"?<span className="inline-flex items-center gap-2"><span className="grid size-6 place-items-center rounded-full bg-[#f3edf8] text-[10px]">{initials(array(records,"contacts").find(x=>x._id===item.contactId)?.title||"Client")}</span>{array(records,"contacts").find(x=>x._id===item.contactId)?.title||item.email||"—"}</span>:
                 contacts?<span className={badge(item.status)}>{nice(item.status)}</span>:
