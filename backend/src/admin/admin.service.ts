@@ -749,6 +749,233 @@ export class AdminService implements OnModuleInit {
     return this.planPurchaseModel.find({ userId }).sort('-createdAt').lean();
   }
 
+  async adminPurchaseHistory(query: {
+    page?: string | number;
+    limit?: string | number;
+    search?: string;
+    type?: string;
+    status?: string;
+    provider?: string;
+  }) {
+    const page = Math.max(1, Math.min(1000, Math.floor(Number(query.page) || 1)));
+    const limit = Math.max(10, Math.min(100, Math.floor(Number(query.limit) || 25)));
+    const offset = (page - 1) * limit;
+    const type = String(query.type ?? 'all').trim().toLowerCase();
+    const status = String(query.status ?? 'all').trim().toLowerCase();
+    const provider = String(query.provider ?? 'all').trim().toLowerCase();
+    const search = String(query.search ?? '').trim().slice(0, 120);
+    const regex = search
+      ? new RegExp(search.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&'), 'i')
+      : undefined;
+
+    const matchingUsers = regex
+      ? await this.userModel.find({
+          $or: [{ name: regex }, { email: regex }, { phoneNumber: regex }],
+        }).select('_id').limit(1000).lean()
+      : [];
+    const matchingUserIds = matchingUsers.map((user) => String(user._id));
+
+    const planFilter: Record<string, any> = {};
+    const orderFilter: Record<string, any> = {};
+    if (type === 'store') orderFilter._id = { $exists: false };
+    if (type === 'plans') planFilter._id = { $exists: false };
+
+    if (status !== 'all') {
+      if (status === 'paid' || status === 'active') planFilter.status = status;
+      else planFilter._id = { $exists: false };
+
+      if (status === 'paid' || ['unpaid', 'refunded', 'not-required'].includes(status)) {
+        orderFilter.paymentStatus = status;
+      } else if (['pending', 'processing', 'fulfilled', 'shipped', 'delivered', 'cancelled'].includes(status)) {
+        orderFilter.status = status;
+      } else {
+        orderFilter._id = { $exists: false };
+      }
+    }
+
+    if (provider !== 'all') {
+      planFilter.paymentProvider = provider;
+      orderFilter.paymentProvider = provider;
+    }
+
+    if (regex) {
+      const userClause = matchingUserIds.length ? [{ userId: { $in: matchingUserIds } }] : [];
+      planFilter.$or = [
+        ...userClause,
+        { planName: regex },
+        { planId: regex },
+        { stripeSessionId: regex },
+        { paypalOrderId: regex },
+      ];
+      orderFilter.$or = [
+        ...userClause,
+        { orderNumber: regex },
+        { 'customer.name': regex },
+        { 'customer.email': regex },
+        { 'customer.phone': regex },
+        { 'customer.address.city': regex },
+        { 'customer.address.postalCode': regex },
+        { 'items.name': regex },
+        { stripePaymentIntentId: regex },
+        { stripeCheckoutSessionId: regex },
+        { paypalOrderId: regex },
+      ];
+    }
+
+    const fetchCount = Math.min(10_000, offset + limit);
+    const [
+      planCount,
+      orderCount,
+      planRows,
+      orderRows,
+      totalPlanCount,
+      totalOrderCount,
+      paidPlanRevenue,
+      paidOrderRevenue,
+    ] = await Promise.all([
+      type === 'store' ? Promise.resolve(0) : this.planPurchaseModel.countDocuments(planFilter),
+      type === 'plans' ? Promise.resolve(0) : this.orderModel.countDocuments(orderFilter),
+      type === 'store' ? Promise.resolve([]) : this.planPurchaseModel.find(planFilter).sort({ createdAt: -1, _id: -1 }).limit(fetchCount).lean(),
+      type === 'plans' ? Promise.resolve([]) : this.orderModel.find(orderFilter).sort({ createdAt: -1, _id: -1 }).limit(fetchCount).lean(),
+      this.planPurchaseModel.countDocuments({}),
+      this.orderModel.countDocuments({}),
+      this.planPurchaseModel.aggregate([
+        { $match: { status: 'paid', source: 'checkout' } },
+        { $group: { _id: null, total: { $sum: '$amount' } } },
+      ]),
+      this.orderModel.aggregate([
+        { $match: { paymentStatus: 'paid' } },
+        { $group: { _id: null, total: { $sum: '$total' } } },
+      ]),
+    ]);
+
+    const combined = [
+      ...planRows.map((purchase: any) => ({
+        id: String(purchase._id),
+        recordType: 'plan' as const,
+        userId: String(purchase.userId),
+        createdAt: purchase.createdAt,
+        amount: Number(purchase.amount ?? 0),
+        currency: 'EUR',
+        status: String(purchase.status ?? 'active'),
+        paymentStatus: String(purchase.status ?? 'active'),
+        paymentProvider: String(purchase.paymentProvider ?? purchase.source ?? 'unknown'),
+        source: String(purchase.source ?? ''),
+        details: {
+          productType: purchase.productType ?? 'client-gallery',
+          planId: purchase.planId,
+          planName: purchase.planName,
+          billingInterval: purchase.billingInterval,
+          expiresAt: purchase.expiresAt,
+          stripeSessionId: purchase.stripeSessionId,
+          paypalOrderId: purchase.paypalOrderId,
+        },
+      })),
+      ...orderRows.map((order: any) => ({
+        id: String(order._id),
+        recordType: 'store-order' as const,
+        userId: String(order.userId),
+        createdAt: order.createdAt,
+        amount: Number(order.total ?? 0),
+        currency: 'EUR',
+        status: String(order.status ?? 'pending'),
+        paymentStatus: String(order.paymentStatus ?? 'unpaid'),
+        paymentProvider: String(order.paymentProvider ?? 'unknown'),
+        source: String(order.checkoutSource ?? 'public-store'),
+        details: {
+          orderNumber: order.orderNumber,
+          collectionId: order.collectionId,
+          priceSheetId: order.priceSheetId,
+          customer: order.customer,
+          customerId: order.customerId,
+          professionalInfo: order.professionalInfo,
+          items: order.items ?? [],
+          subtotal: Number(order.subtotal ?? 0),
+          tax: Number(order.tax ?? 0),
+          shipping: Number(order.shipping ?? 0),
+          discount: Number(order.discount ?? 0),
+          shippingMethodId: order.shippingMethodId,
+          shippingMethodName: order.shippingMethodName,
+          shippingNote: order.shippingNote,
+          note: order.note,
+          couponId: order.couponId,
+          stripeAccountMode: order.stripeAccountMode,
+          activityLogIds: order.activityLogIds ?? [],
+          trackingNumber: order.trackingNumber,
+          trackingUrl: order.trackingUrl,
+          stripePaymentIntentId: order.stripePaymentIntentId,
+          stripeCheckoutSessionId: order.stripeCheckoutSessionId,
+          paypalOrderId: order.paypalOrderId,
+          paypalCaptureId: order.paypalCaptureId,
+          printLabNotificationStatus: order.printLabNotificationStatus,
+          ownerNotificationStatus: order.ownerNotificationStatus,
+        },
+      })),
+    ].sort((left, right) => {
+      const dateDifference = new Date(right.createdAt ?? 0).getTime() - new Date(left.createdAt ?? 0).getTime();
+      return dateDifference || right.id.localeCompare(left.id);
+    });
+
+    const pageItems = combined.slice(offset, offset + limit);
+    const userIds = [...new Set(pageItems.map((item) => item.userId).filter(Boolean))];
+    const users = userIds.length
+      ? await this.userModel.find({ _id: { $in: userIds } })
+          .select('name email phoneNumber role planName planId planExpiresAt studioPlanName studioPlanId studioPlanExpiresAt businessName username website businessAddress avatar storageUsedBytes storageLimitGb galleryLimit createdAt')
+          .lean()
+      : [];
+    const userMap = new Map(users.map((user: any) => [String(user._id), {
+      _id: String(user._id),
+      name: user.name ?? '',
+      email: user.email ?? '',
+      phoneNumber: user.phoneNumber ?? '',
+      role: user.role ?? 'user',
+      planName: user.planName ?? 'Free',
+      planId: user.planId ?? '',
+      studioPlanName: user.studioPlanName ?? '',
+      studioPlanId: user.studioPlanId ?? '',
+      planExpiresAt: user.planExpiresAt,
+      studioPlanExpiresAt: user.studioPlanExpiresAt,
+      businessName: user.businessName ?? '',
+      username: user.username ?? '',
+      website: user.website ?? '',
+      businessAddress: user.businessAddress ?? '',
+      avatar: user.avatar ?? '',
+      storageUsedBytes: Number(user.storageUsedBytes ?? 0),
+      storageLimitGb: Number(user.storageLimitGb ?? 0),
+      galleryLimit: Number(user.galleryLimit ?? 0),
+      createdAt: user.createdAt,
+    }]));
+
+    const total = planCount + orderCount;
+    return {
+      items: pageItems.map((item) => ({ ...item, user: userMap.get(item.userId) ?? null })),
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      stats: {
+        totalPlanPurchases: totalPlanCount,
+        totalStoreOrders: totalOrderCount,
+        totalRecords: totalPlanCount + totalOrderCount,
+        paidPlanRevenue: Number(paidPlanRevenue[0]?.total ?? 0),
+        paidStoreRevenue: Number(paidOrderRevenue[0]?.total ?? 0),
+        totalPaidRevenue: Number(paidPlanRevenue[0]?.total ?? 0) + Number(paidOrderRevenue[0]?.total ?? 0),
+      },
+    };
+  }
+
+  getMailTestStatus() {
+    return this.mailService.getSmtpStatus();
+  }
+
+  async sendMailTest(emailValue: string) {
+    const email = String(emailValue ?? '').trim().toLowerCase();
+    if (email.length > 240 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Enter a valid email address');
+    }
+    return this.mailService.sendTestEmail(email);
+  }
+
   async clearUserPlan(userId: string) {
     const freePlan = await this.freePlanSettings.get();
     await this.userModel.updateOne(

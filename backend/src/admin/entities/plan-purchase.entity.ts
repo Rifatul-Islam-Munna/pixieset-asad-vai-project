@@ -20,3 +20,7 @@ export class PlanPurchase {
 }
 
 export const PlanPurchaseSchema = SchemaFactory.createForClass(PlanPurchase);
+
+PlanPurchaseSchema.index({ createdAt: -1, _id: -1 });
+PlanPurchaseSchema.index({ status: 1, createdAt: -1 });
+PlanPurchaseSchema.index({ paymentProvider: 1, createdAt: -1 });

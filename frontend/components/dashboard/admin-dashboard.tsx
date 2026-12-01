@@ -4,7 +4,7 @@ import { promptAction } from "@/lib/app-dialog";
 import { useEffect, useMemo, useRef, useState, useTransition, type ComponentType, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { BarChart3, Check, Clock3, Copy, Edit3, Euro, ExternalLink, FileImage, FileText, Globe2, GripVertical, HardDrive, Images, Loader2, LogOut, Mail, Menu, MessageCircle, Newspaper, Package, PlusCircle, Search, Send, ShieldCheck, ShoppingBag, Trash2, Users, X } from "lucide-react";
+import { Check, Clock3, Copy, Edit3, Euro, ExternalLink, FileImage, Globe2, GripVertical, HardDrive, Images, Loader2, LogOut, Mail, Menu, PlusCircle, Search, Send, ShieldCheck, ShoppingBag, Trash2, Users, X } from "lucide-react";
 import { Bar, CartesianGrid, Cell, ComposedChart, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
 import {
@@ -43,9 +43,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { mergeHomeCms, type BrandLogo, type FeatureCard, type FooterLink, type GalleryTab, type HomeCmsData, type HomeContent, type HomeLanguage, type HomeMarqueeItem, type SeoMetaTag, type Testimonial } from "@/lib/home-cms";
+import { mergeHomeCms, type BrandLogo, type FeatureCard, type GalleryTab, type HomeCmsData, type HomeContent, type HomeLanguage, type HomeMarqueeItem, type SeoMetaTag } from "@/lib/home-cms";
 import { cn } from "@/lib/utils";
 import { SupportChat } from "@/components/dashboard/support-chat";
+import { AdminSidebar } from "@/components/dashboard/admin-sidebar";
 
 type UserForm = {
   id?: string;
@@ -592,16 +593,14 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
   return (
     <main className="min-h-screen overflow-x-hidden bg-[#f6f6f3] text-[#151515]">
       <div className="grid min-h-screen lg:grid-cols-[260px_1fr]">
-        <aside className="hidden border-r bg-white px-5 py-6 lg:block">
-          <Link href="/" className="inline-flex min-h-10 items-center" aria-label="Open website">
-            {homeCms.brand.logoUrl ? (
-              <img src={homeCms.brand.logoUrl} alt={homeCms.brand.brandText || "Brand logo"} className="max-h-9 w-auto max-w-[170px] object-contain" />
-            ) : (
-              <span className="text-base font-bold text-[#6337d8]">{homeCms.brand.brandText || "Gallerista"}</span>
-            )}
-          </Link>
-          <AdminNav tab={tab} setTab={setTab} />
-          <Button onClick={logout} variant="outline" className="mt-10 h-10 w-full rounded-none" disabled={pending}>
+        <aside className="hidden border-r border-[#eeeaf3] bg-white px-4 py-6 lg:sticky lg:top-0 lg:block lg:h-screen lg:overflow-y-auto">
+          <AdminSidebar
+            activeTab={tab}
+            onTabChange={setTab}
+            brandText={homeCms.brand.brandText || "Gallerista"}
+            brandLogo={homeCms.brand.logoUrl}
+          />
+          <Button onClick={logout} variant="outline" className="mt-6 h-10 w-full rounded-xl" disabled={pending}>
             <LogOut className="size-4" />
             Logout
           </Button>
@@ -624,20 +623,18 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
           {adminMenuOpen && (
             <div className="fixed inset-0 z-50 bg-black/50 lg:hidden">
               <aside className="h-full w-[88vw] max-w-[320px] overflow-y-auto bg-white px-5 py-6 shadow-[20px_0_60px_rgba(0,0,0,0.25)]">
-                <div className="flex items-center justify-between">
-                  <Link href="/" className="inline-flex min-h-9 items-center" aria-label="Open website">
-                    {homeCms.brand.logoUrl ? (
-                      <img src={homeCms.brand.logoUrl} alt={homeCms.brand.brandText || "Brand logo"} className="max-h-8 w-auto max-w-[150px] object-contain" />
-                    ) : (
-                      <span className="font-bold text-[#6337d8]">{homeCms.brand.brandText || "Gallerista"}</span>
-                    )}
-                  </Link>
-                  <button className="flex size-10 items-center justify-center bg-[#f3f3f3]" onClick={() => setAdminMenuOpen(false)} aria-label="Close admin menu">
+                <div className="mb-5 flex items-center justify-end">
+                  <button className="flex size-9 items-center justify-center rounded-lg bg-[#f3f1f7]" onClick={() => setAdminMenuOpen(false)} aria-label="Close admin menu">
                     <X className="size-5" />
                   </button>
                 </div>
-                <AdminNav tab={tab} setTab={(next) => { setTab(next); setAdminMenuOpen(false); }} />
-                <Button onClick={logout} variant="outline" className="mt-10 h-10 w-full rounded-none" disabled={pending}>
+                <AdminSidebar
+                  activeTab={tab}
+                  onTabChange={(next) => { setTab(next); setAdminMenuOpen(false); }}
+                  brandText={homeCms.brand.brandText || "Gallerista"}
+                  brandLogo={homeCms.brand.logoUrl}
+                />
+                <Button onClick={logout} variant="outline" className="mt-6 h-10 w-full rounded-xl" disabled={pending}>
                   <LogOut className="size-4" />
                   Logout
                 </Button>
@@ -1008,45 +1005,6 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
         </AlertDialogContent>
       </AlertDialog>
     </main>
-  );
-}
-
-function navClass(active: boolean) {
-  return cn(
-    "flex h-11 items-center gap-3 px-3 text-left text-sm font-bold",
-    active ? "bg-[#6337d8] text-white" : "text-[#555] hover:bg-[#f3efff] hover:text-[#6337d8]",
-  );
-}
-
-function AdminNav({ tab, setTab }: { tab: AdminTab; setTab: (tab: AdminTab) => void }) {
-  const items: { id: AdminTab; label: string; icon: ComponentType<{ className?: string }> }[] = [
-    { id: "overview", label: "Dashboard", icon: BarChart3 },
-    { id: "users", label: "Users", icon: Users },
-    { id: "collections", label: "Collections", icon: Images },
-    { id: "plans", label: "Plans", icon: Package },
-    { id: "free-plan", label: "Free Plan", icon: HardDrive },
-    { id: "stripe", label: "Payments", icon: ShieldCheck },
-    { id: "vip-support", label: "VIP Support", icon: MessageCircle },
-    { id: "cms", label: "Homepage Editor", icon: FileImage },
-    { id: "seo", label: "SEO", icon: Search },
-    { id: "terms", label: "Terms of Service", icon: FileText },
-    { id: "privacy", label: "Privacy Policy", icon: ShieldCheck },
-  ];
-
-  return (
-    <nav className="mt-10 grid gap-2">
-      {items.map((item) => (
-        <button key={item.id} className={navClass(tab === item.id)} onClick={() => setTab(item.id)}>
-          <item.icon className="size-4" />
-          {item.label}
-        </button>
-      ))}
-      <div className="my-2 border-t" />
-      <Link href="/admin/cover-templates" className={navClass(false)}><FileImage className="size-4" />Cover Templates</Link>
-      <Link href="/admin/email-templates" className={navClass(false)}><Mail className="size-4" />Email Templates</Link>
-      <Link href="/admin/default-products" className={navClass(false)}><ShoppingBag className="size-4" />Default Products</Link>
-      <Link href="/admin/blogs" className={navClass(false)}><Newspaper className="size-4" />Blog Posts</Link>
-    </nav>
   );
 }
 

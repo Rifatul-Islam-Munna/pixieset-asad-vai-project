@@ -210,3 +210,5 @@ export const StoreOrderSchema = SchemaFactory.createForClass(StoreOrder);
 StoreOrderSchema.index({ userId: 1, createdAt: -1 });
 StoreOrderSchema.index({ userId: 1, customerId: 1 });
 StoreOrderSchema.index({ collectionId: 1, createdAt: -1 });
+StoreOrderSchema.index({ createdAt: -1, _id: -1 });
+StoreOrderSchema.index({ paymentStatus: 1, createdAt: -1 });

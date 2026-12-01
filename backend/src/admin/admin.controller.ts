@@ -191,4 +191,28 @@ export class AdminController {
   async testPayPalSettings() {
     return { data: await this.adminService.testPayPalSettings() };
   }
+
+  @Get('purchase-history')
+  async purchaseHistory(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('type') type?: string,
+    @Query('status') status?: string,
+    @Query('provider') provider?: string,
+  ) {
+    return {
+      data: await this.adminService.adminPurchaseHistory({ page, limit, search, type, status, provider }),
+    };
+  }
+
+  @Get('system-testing/mail')
+  async mailTestStatus() {
+    return { data: this.adminService.getMailTestStatus() };
+  }
+
+  @Post('system-testing/mail')
+  async sendMailTest(@Body('email') email: string) {
+    return { data: await this.adminService.sendMailTest(email) };
+  }
 }

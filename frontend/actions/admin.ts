@@ -380,6 +380,164 @@ export async function testAdminPayPalSettings() {
   });
 }
 
+export type AdminPurchaseLineItem = {
+  productId?: string;
+  collectionId?: string;
+  imageId?: string;
+  imageUrl?: string;
+  name?: string;
+  type?: string;
+  variantId?: string;
+  variantLabel?: string;
+  options?: Record<string, string>;
+  crop?: Record<string, unknown>;
+  quantity?: number;
+  unitPrice?: number;
+  total?: number;
+  fulfillmentStatus?: string;
+};
+
+export type AdminPurchaseDetails = {
+  productType?: string;
+  planId?: string;
+  planName?: string;
+  billingInterval?: string;
+  expiresAt?: string;
+  stripeSessionId?: string;
+  stripeCheckoutSessionId?: string;
+  stripePaymentIntentId?: string;
+  paypalOrderId?: string;
+  paypalCaptureId?: string;
+  orderNumber?: string;
+  collectionId?: string;
+  priceSheetId?: string;
+  customer?: {
+    name?: string;
+    email?: string;
+    phone?: string;
+    address?: Record<string, unknown>;
+  };
+  customerId?: string;
+  professionalInfo?: {
+    company?: string;
+    taxId?: string;
+    invoiceNote?: string;
+  };
+  items?: AdminPurchaseLineItem[];
+  subtotal?: number;
+  tax?: number;
+  shipping?: number;
+  discount?: number;
+  shippingMethodId?: string;
+  shippingMethodName?: string;
+  shippingNote?: string;
+  note?: string;
+  couponId?: string;
+  stripeAccountMode?: string;
+  activityLogIds?: string[];
+  trackingNumber?: string;
+  trackingUrl?: string;
+  printLabNotificationStatus?: string;
+  ownerNotificationStatus?: string;
+};
+
+export type AdminPurchaseRecord = {
+  id: string;
+  recordType: "plan" | "store-order";
+  userId: string;
+  createdAt?: string;
+  amount: number;
+  currency: string;
+  status: string;
+  paymentStatus: string;
+  paymentProvider: string;
+  source: string;
+  user: {
+    _id: string;
+    name: string;
+    email: string;
+    phoneNumber: string;
+    role: string;
+    planName: string;
+    planId: string;
+    studioPlanName: string;
+    studioPlanId: string;
+    planExpiresAt?: string;
+    studioPlanExpiresAt?: string;
+    businessName?: string;
+    username?: string;
+    website?: string;
+    businessAddress?: string;
+    avatar?: string;
+    storageUsedBytes?: number;
+    storageLimitGb?: number;
+    galleryLimit?: number;
+    createdAt?: string;
+  } | null;
+  details: AdminPurchaseDetails;
+};
+
+export type AdminPurchaseHistoryData = {
+  items: AdminPurchaseRecord[];
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  stats: {
+    totalPlanPurchases: number;
+    totalStoreOrders: number;
+    totalRecords: number;
+    paidPlanRevenue: number;
+    paidStoreRevenue: number;
+    totalPaidRevenue: number;
+  };
+};
+
+export async function getAdminPurchaseHistory(filters: {
+  page?: number;
+  limit?: number;
+  search?: string;
+  type?: string;
+  status?: string;
+  provider?: string;
+} = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && String(value).trim()) params.set(key, String(value));
+  }
+  return adminRequest<AdminPurchaseHistoryData>(`/admin/purchase-history?${params.toString()}`);
+}
+
+export type AdminMailTestStatus = {
+  configured: boolean;
+  host: string;
+  port: number | null;
+  secure: boolean;
+  startTls: boolean;
+  requireTls: boolean;
+  authenticationEnabled: boolean;
+  from: string;
+};
+
+export async function getAdminMailTestStatus() {
+  return adminRequest<AdminMailTestStatus>("/admin/system-testing/mail");
+}
+
+export async function sendAdminTestEmail(email: string) {
+  return adminRequest<{
+    sent: boolean;
+    skipped?: boolean;
+    reason?: string;
+    recipient: string;
+    testedAt: string;
+    messageId?: string;
+    smtp: AdminMailTestStatus;
+  }>("/admin/system-testing/mail", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
 export async function updateAdminFreePlanSettings(payload: AdminFreePlanSetting) {
   const data = await adminRequest<AdminFreePlanSetting>("/admin/free-plan", {
     method: "PATCH",

@@ -43,6 +43,30 @@ async function smtpFixture(rejectMail = false) {
 }
 
 describe('download email over SMTP', () => {
+  it('sends the admin SMTP test email through the real mail transport without exposing credentials', async () => {
+    const smtp = await smtpFixture();
+    try {
+      const status = smtp.mail.getSmtpStatus();
+      expect(status).toMatchObject({
+        configured: true,
+        host: '127.0.0.1',
+        port: expect.any(Number),
+        from: 'studio@test.dev',
+      });
+      expect(status).not.toHaveProperty('user');
+      expect(status).not.toHaveProperty('pass');
+
+      const result = await smtp.mail.sendTestEmail('admin@test.dev');
+      expect(result.sent).toBe(true);
+      expect(result.recipient).toBe('admin@test.dev');
+      expect(smtp.message()).toContain('admin@test.dev');
+      const plainPart = smtp.message().match(/Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/);
+      expect(plainPart).toBeDefined();
+      const decodedText = Buffer.from(plainPart![1].replace(/\s/g, ''), 'base64').toString('utf8');
+      expect(decodedText).toContain('SMTP configuration successfully delivered');
+    } finally { await smtp.close(); }
+  });
+
   it('delivers the exact download URL in both email text and clickable branded button', async () => {
     const smtp = await smtpFixture();
     const link = `https://api.test/public/collections/download-deliveries/${'a'.repeat(64)}`;

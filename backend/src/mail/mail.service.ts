@@ -74,6 +74,45 @@ export class MailService implements OnModuleInit {
     return Boolean(this.config);
   }
 
+  getSmtpStatus() {
+    const config = this.config;
+    return {
+      configured: Boolean(config),
+      host: config?.host ?? '',
+      port: config?.port ?? null,
+      secure: Boolean(config?.secure),
+      startTls: Boolean(config?.startTls),
+      requireTls: Boolean(config?.requireTls),
+      authenticationEnabled: Boolean(config?.user && config?.pass),
+      from: config?.from ?? '',
+    };
+  }
+
+  async sendTestEmail(to: string) {
+    const brand = await this.getWebsiteBranding();
+    const safeBrand = brand.brandText.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[character] || character);
+    const testedAt = new Date();
+    const result = await this.send({
+      to,
+      subject: `SMTP test email — ${brand.brandText}`,
+      text: [
+        `Your ${brand.brandText} SMTP configuration successfully delivered this test message.`,
+        '',
+        `Tested at: ${testedAt.toISOString()}`,
+        'This is an automated email test from the admin System Testing page.',
+      ].join(String.fromCharCode(10)),
+      html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:28px;color:#24212b;line-height:1.65"><h2 style="margin:0 0 16px">${safeBrand} email test</h2><p>Your SMTP configuration successfully delivered this test message.</p><p style="color:#777;font-size:13px">Tested at ${testedAt.toISOString()}</p><p style="color:#777;font-size:13px">This message was sent from the admin System Testing page.</p></div>`,
+    });
+    return {
+      ...result,
+      recipient: to,
+      testedAt: testedAt.toISOString(),
+      smtp: this.getSmtpStatus(),
+    };
+  }
+
   async getWebsiteBranding() {
     const fallbackBrand =
       this.configService.get<string>('APP_NAME')?.trim() || 'Gallerista';
