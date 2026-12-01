@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction, promptAction } from "@/lib/app-dialog";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
@@ -8,7 +9,7 @@ import { createPortal } from "react-dom";
 import {
   Archive, ArrowLeft, ArrowRight, BarChart3, Bell, CalendarDays, Check, ChevronDown,
   CircleDollarSign, ClipboardList, Copy, CreditCard, Ellipsis, ExternalLink, FileCheck2,
-  FilePenLine, FilePlus2, FileText, Folder, House, Inbox, LayoutGrid, List, Loader2,
+  FilePenLine, FilePlus2, FileText, Folder, Inbox, LayoutGrid, List, Loader2,
   Images, Mail, Menu, Plus, Search, Settings, ShieldCheck, SlidersHorizontal, Smartphone, SquareStack,
   Store, Tag, Trash2, Users, WalletCards, X,
 } from "lucide-react";
@@ -24,7 +25,7 @@ import { StudioSubscription } from "./studio-subscription";
 import { StudioBookingsPage } from "./studio-bookings";
 import { StudioFormDesigner } from "./studio-form-designer";
 import { StudioInvoiceDesigner } from "./studio-invoice-designer";
-import { StudioEmailComposer, StudioTemplateUseDialog } from "./studio-email";
+import { StudioEmailComposer } from "./studio-email";
 import { StudioProjectDetail } from "./studio-project-detail";
 import { StudioProjectCreate } from "./studio-project-create";
 import { StudioProjectSheet } from "./studio-project-sheet";
@@ -44,7 +45,8 @@ const SMALL_HEADING = "text-[10px] font-semibold uppercase tracking-[.13em] text
 const INK = "#25212d";
 type StudioNavItem = { label: string; page: string; icon: LucideIcon; children?: StudioNavItem[] };
 const nav: StudioNavItem[] = [
-  { label: "Home", page: "home", icon: House },
+  { label: "Calendar", page: "calendar", icon: CalendarDays },
+  { label: "Analytics", page: "analytics", icon: BarChart3 },
   { label: "Projects", page: "projects", icon: Folder },
   { label: "Contacts", page: "contacts", icon: Users, children: [
     { label: "Contacts", page: "contacts", icon: Users },
@@ -59,7 +61,7 @@ const nav: StudioNavItem[] = [
   { label: "Bookings", page: "session-types", icon: CalendarDays, children: [
     { label: "Session Types", page: "session-types", icon: ClipboardList },
     { label: "Sessions", page: "sessions", icon: FileCheck2 },
-    { label: "Calendar", page: "calendar", icon: CalendarDays },
+    { label: "Collaborations", page: "collaborations", icon: Users },
     { label: "Booking Site", page: "booking-site", icon: LayoutGrid },
   ] },
   { label: "Documents", page: "contracts", icon: FileText, children: [
@@ -128,9 +130,10 @@ function nice(value: string) {return value.split("-").map(x=>x.slice(0,1).toUppe
 function initials(value: string) {return value.split(" ").map(x=>x[0]).join("").slice(0,2).toUpperCase()||"CL";}
 function array(data: RecordMap, kind: StudioKind) {return data[kind]||[];}
 function recordKinds(page:string):StudioKind[] {
-  if(page==="home")return ["projects","invoices","messages","contacts"];
+  if(page==="analytics")return ["projects","invoices","messages","contacts"];
   if(page==="projects")return ["projects","contacts","settings"];
   if(page==="contacts")return ["contacts","projects"];
+  if(["calendar","sessions","collaborations"].includes(page))return ["contacts","projects"];
   if(page==="contact-forms")return ["forms"];
   if(page==="inbox")return ["messages","contacts","projects"];
   if(page==="invoices")return ["invoices","contacts","projects"];
@@ -152,16 +155,16 @@ const recordPage = (page: string): StudioKind | null => {
 };
 const typeForPage = (page:string) => page==="contracts"?"contract":page==="quotes"?"quote":page==="questionnaires"?"questionnaire":undefined;
 const titleForPage:Record<string,string> = {
-  "home":"Home","projects":"Projects","contacts":"Contacts","contact-forms":"Contact Forms",
+  "home":"Calendar","analytics":"Analytics","projects":"Projects","contacts":"Contacts","contact-forms":"Contact Forms",
   "inbox":"Inbox","invoices":"Invoices","payment-links":"Payment Links","transactions":"Transactions",
   "reports":"Reports","session-types":"Session Types","sessions":"Sessions","calendar":"Calendar",
   "booking-site":"Booking Site","discounts":"Discounts","contracts":"Contracts",
-  "questionnaires":"Questionnaires","quotes":"Quotes","templates":"Templates","settings":"Settings","subscription":"Subscription",
+  "questionnaires":"Questionnaires","quotes":"Quotes","collaborations":"Collaborations","templates":"Templates","settings":"Settings","subscription":"Subscription",
 };
 
 export function StudioManager({ page: requestedPage = "home", projectId, sessionTypeId }: { page?: string; projectId?: string; sessionTypeId?: string }) {
   const router=useRouter();
-  const page = allPages.includes(requestedPage) ? requestedPage : "home";
+  const page = requestedPage==="home" ? "calendar" : allPages.includes(requestedPage) ? requestedPage : "calendar";
   const [records, setRecords] = useState<RecordMap>({});
   const [overview,setOverview]=useState<StudioOverview|null>(null);
   const [bookings,setBookings]=useState<StudioBookings|null>(null);
@@ -176,14 +179,14 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
     client:StudioRecord|null;
     asTemplate:boolean;
   }|null>(null);
-  const [designer,setDesigner]=useState<{kind:"forms"|"invoices";initial:StudioRecord|null;defaults?:{contactId?:string;projectId?:string}}|null>(null);
+  const [designer,setDesigner]=useState<{kind:"forms"|"invoices";initial:StudioRecord|null;defaults?:{contactId?:string;projectId?:string};templateMode?:boolean}|null>(null);
   const [documentDesigner,setDocumentDesigner]=useState<{
     kind:"questionnaire"|"quote";initial:StudioRecord|null;
     defaults?:{contactId?:string;projectId?:string;email?:string};
     contextClient?:StudioRecord|null;
+    templateMode?:boolean;
   }|null>(null);
   const [emailComposer,setEmailComposer]=useState<{contactId?:string;email?:string;projectId?:string;template?:StudioRecord|null}|null>(null);
-  const [templateToUse,setTemplateToUse]=useState<StudioRecord|null>(null);
   const [paymentLinkDesigner,setPaymentLinkDesigner]=useState<StudioRecord|"new"|null>(null);
   const [projectPayments,setProjectPayments]=useState<StudioProjectPayment[]>([]);
   const [financialReport,setFinancialReport]=useState<StudioFinancialReport|null>(null);
@@ -198,44 +201,45 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
     setLoading(true);setError("");
     try {
       const kinds=recordKinds(page);
-      const wantsBooking=Boolean(sessionTypeId)||["home","session-types","sessions","calendar","booking-site"].includes(page);
+      const wantsBooking=Boolean(sessionTypeId)||Boolean(emailComposer)||["analytics","session-types","sessions","collaborations","calendar","booking-site","projects","invoices","contracts","questionnaires","quotes","templates"].includes(page);
       const [lists, home, booking, payments, financial] = await Promise.all([
         Promise.all(kinds.map(async (kind)=>[kind,(await studioList(kind,kind==="projects"?{archived:"all",limit:250}:{limit:250})).items] as const)),
-        page==="home"?studioOverview():Promise.resolve(null),
+        page==="analytics"?studioOverview():Promise.resolve(null),
         wantsBooking?studioBookingOverview():Promise.resolve(null),
         page==="projects"?studioProjectPayments():Promise.resolve([] as StudioProjectPayment[]),
-        ["home","reports"].includes(page)?studioFinancialReport():Promise.resolve(null),
+        ["analytics","reports"].includes(page)?studioFinancialReport():Promise.resolve(null),
       ]);
       setRecords(Object.fromEntries(lists) as RecordMap);
       setRevision(v=>v+1);
       if(page==="projects")setProjectPayments(payments);
-      if(["home","reports"].includes(page))setFinancialReport(financial);
-      if(page==="home")setOverview(home);
-      if(wantsBooking)setBookings(booking);
+      if(["analytics","reports"].includes(page))setFinancialReport(financial);
+      if(page==="analytics")setOverview(home);
+      setBookings(wantsBooking?booking:null);
     }catch(err){setError(err instanceof Error?err.message:"Studio Manager could not load");}
     finally{setLoading(false);}
-  },[page,sessionTypeId]);
+  },[page,sessionTypeId,emailComposer]);
   // Refresh server-owned records when the selected page or nested session editor route changes.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(()=>{void refresh();},[refresh]);
   // Clear page-specific state when the route changes.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(()=>{setSearch("");setTab("");setProjectView("board");setChosenRecord(null);setEditor(null);setDesigner(null);setContractDesigner(null);setDocumentDesigner(null);setEmailComposer(null);setTemplateToUse(null);},[page]);
+  useEffect(()=>{setSearch("");setTab("");setProjectView("board");setChosenRecord(null);setEditor(null);setDesigner(null);setContractDesigner(null);setDocumentDesigner(null);setEmailComposer(null);},[page]);
   const notify=(message:string)=>toast.success(message);
   const openEditor=(item:StudioRecord|null,kind:StudioKind,subtype?:string,
     defaults?:{contactId?:string;projectId?:string;email?:string},
     context?:{project?:StudioRecord|null;client?:StudioRecord|null})=>{
     if(kind==="payment-links"){setPaymentLinkDesigner(item||"new");return;}
-    if((kind==="documents"||kind==="templates")&&(subtype==="contract"||item?.type==="contract")){
+    const targetType=subtype||item?.type||"";
+    if((kind==="documents"||kind==="templates")&&targetType==="contract"){
       const project=context?.project||array(records,"projects").find(x=>x._id===(item?.projectId||defaults?.projectId))||null;
       const client=context?.client||array(records,"contacts").find(x=>x._id===(item?.contactId||defaults?.contactId||project?.contactId))||null;
       setContractDesigner({initial:item,project,client,asTemplate:kind==="templates"});
       return;
     }
-    if(kind==="documents"&&
-        ["quote","questionnaire"].includes(subtype||item?.type||"")){
+    if((kind==="documents"||kind==="templates")&&
+        ["quote","questionnaire"].includes(targetType)){
       setDocumentDesigner({
-        kind:(subtype||item?.type) as "quote"|"questionnaire",
+        kind:targetType as "quote"|"questionnaire",
         initial:item,
         defaults:{
           contactId:item?.contactId||defaults?.contactId||context?.client?._id||"",
@@ -243,7 +247,12 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
           email:item?.email||defaults?.email||context?.client?.email||"",
         },
         contextClient:context?.client||null,
+        templateMode:kind==="templates",
       });
+      return;
+    }
+    if(kind==="templates"&&targetType==="invoice"){
+      setDesigner({kind:"invoices",initial:item,defaults,templateMode:true});
       return;
     }
     if(kind==="forms"||kind==="invoices"){setDesigner({kind,initial:item,defaults});return;}
@@ -260,7 +269,7 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
     setEditor(null);notify(editor.initial?"Changes saved":"Created successfully");await refresh();
   };
   const deleteRecord=async(kind:StudioKind,item:StudioRecord)=>{
-    if(!window.confirm("Delete "+item.title+"? This cannot be undone."))return;
+    if(!(await confirmAction("Delete "+item.title+"? This cannot be undone.")))return;
     try{await studioDelete(kind,item._id);notify("Deleted");await refresh();}
     catch(e){toast.error(e instanceof Error?e.message:"Unable to delete");}
   };
@@ -272,15 +281,11 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
     }catch(e){toast.error(e instanceof Error?e.message:"Could not send email");}
   };
   const pay=async(item:StudioRecord)=>{
-    const method=window.prompt("How was this invoice paid? (e.g. bank transfer, cash, bKash)", "Bank transfer");
+    const method=(await promptAction("How was this invoice paid? (e.g. bank transfer, cash, bKash)", "Bank transfer"));
     if(!method)return;
-    if(!window.confirm("Confirm you have actually received "+money(item.amount,item.currency)+"?"))return;
+    if(!(await confirmAction("Confirm you have actually received "+money(item.amount,item.currency)+"?")))return;
     try{await studioRecordPayment(item._id,method);notify("Payment recorded");await refresh();}
     catch(e){toast.error(e instanceof Error?e.message:"Could not record payment");}
-  };
-  const useTemplate=(item:StudioRecord)=>{
-    if(item.type==="email")setEmailComposer({template:item});
-    else setTemplateToUse(item);
   };
   const linkFor=(item:StudioRecord)=>{
     const path=item.kind==="forms"?"form":item.kind==="invoices"?"invoice":item.kind==="documents"?item.type:item.kind==="payment-links"?"payment":"";
@@ -332,13 +337,13 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
           <button className="md:hidden" aria-label="Close" onClick={()=>setMobileOpen(false)}><X className="size-4"/></button>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 pb-8 pt-5 text-sm" aria-label="Studio Manager navigation">
-          {nav.map((n,i)=>{
+          {nav.map((n)=>{
             const hasChildren=Boolean(n.children);
             const selected=Boolean(n.page===page||(n.children&&n.children.some((x)=>x.page===page)));
             const expanded=navOpen.includes(n.label);
             const NavIcon=n.icon;
-            return <div key={n.label} className={i===4?"mt-6":""}>
-              {i===4&&<p className="mb-4 px-3 text-xs text-[#a29ea6]">Tools</p>}
+            return <div key={n.label} className={n.label==="Bookings"?"mt-6":""}>
+              {n.label==="Bookings"&&<p className="mb-4 px-3 text-xs text-[#a29ea6]">Tools</p>}
               <div className={"flex items-center rounded-md "+(selected?"bg-[#f8f5ff]":"")}>
                 {hasChildren?<button type="button" aria-expanded={expanded} aria-controls={"studio-nav-"+n.page}
                   title={expanded?"Collapse "+n.label:"Expand "+n.label}
@@ -370,10 +375,11 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
           {loading && <div className="mb-5 inline-flex items-center gap-2 text-xs text-[#888]"><Loader2 className="size-3 animate-spin"/> Updating Studio Manager…</div>}
           {error&&<div role="alert" className="mb-6 flex items-start justify-between gap-4 bg-red-50 px-5 py-4 text-sm text-red-700"><span>{error}</span><button onClick={()=>void refresh()} className="font-semibold underline">Retry</button></div>}
           {page==="subscription"&&<StudioSubscription/>}
-           {page==="home"&&<HomePage overview={overview} bookings={bookings} records={records} financial={financialReport}/>}
+          {page==="analytics"&&<AnalyticsPage overview={overview} bookings={bookings} records={records} financial={financialReport}/>}
           {page==="reports"&&<ReportsPage financial={financialReport}/>}
-          {["session-types","sessions","calendar","booking-site"].includes(page)&&
-            <StudioBookingsPage page={page} data={bookings} refresh={refresh} notify={notify} sessionTypeId={sessionTypeId}/>}
+          {["session-types","sessions","collaborations","calendar","booking-site"].includes(page)&&
+            <StudioBookingsPage page={page} data={bookings} refresh={refresh} notify={notify} sessionTypeId={sessionTypeId}
+              contacts={array(records,"contacts")} projects={array(records,"projects")}/>}
           {page==="projects"&&projectId==="new"&&<StudioProjectCreate onCreated={async project=>{
             await refresh();
             router.push(BASE+"/projects/"+encodeURIComponent(project._id));
@@ -401,10 +407,10 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
             onCreateProject={()=>router.push(BASE+"/projects/new")}
             onDelete={deleteRecord} onUpdate={updateRecord} onSend={send} onPay={pay} onCopy={copy} onPreview={previewRecord} loading={loading}
             choose={(item)=>item.kind==="projects"?router.push(BASE+"/projects/"+encodeURIComponent(item._id)):
+              item.kind==="templates"?openEditor(item,item.kind,item.type):
               item.kind==="forms"||item.kind==="invoices"||
-                (item.kind==="documents"&&["contract","quote","questionnaire"].includes(item.type))||
-                (item.kind==="templates"&&item.type==="contract")?
-                openEditor(item,item.kind):setChosenRecord(item)} notify={notify} refresh={refresh} onUseTemplate={useTemplate}
+                (item.kind==="documents"&&["contract","quote","questionnaire"].includes(item.type))?
+                openEditor(item,item.kind):setChosenRecord(item)} notify={notify} refresh={refresh}
             projectPayments={projectPayments}
             onCompose={(item)=>setEmailComposer(item?{contactId:item.kind==="contacts"?item._id:item.contactId,email:item.email||"",projectId:item.projectId||""}:{})}
           />}
@@ -412,27 +418,29 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
       </section>
       {editor?.kind==="projects"&&editor.initial&&<StudioProjectSheet project={editor.initial}
         contacts={array(records,"contacts")} onClose={()=>setEditor(null)} onSaved={save}/>}
-      {editor&&editor.kind!=="projects"&&<StudioEditor kind={editor.kind} subtype={editor.subtype} initial={editor.initial} defaults={editor.defaults} contacts={array(records,"contacts")} projects={array(records,"projects")} onSave={save} onClose={()=>setEditor(null)}/>}
+      {editor&&editor.kind!=="projects"&&<StudioEditor kind={editor.kind} subtype={editor.subtype} initial={editor.initial} defaults={editor.defaults} defaultTemplateExists={array(records,"templates").some(t=>t.type===(editor.subtype||editor.initial?.type)&&t.status==="active"&&t.details?.defaultFor===true)} contacts={array(records,"contacts")} projects={array(records,"projects")} onSave={save} onClose={()=>setEditor(null)}/>}
       {contractDesigner&&<StudioContractEditor initial={contractDesigner.initial}
         project={contractDesigner.project} client={contractDesigner.client}
         asTemplate={contractDesigner.asTemplate}
         contacts={array(records,"contacts")} projects={array(records,"projects")}
         studio={array(records,"settings")[0]||null}
+        events={bookings?.events.filter(event=>!event.shared)||[]}
         onClose={()=>{setContractDesigner(null);void refresh();}}
         onSaved={async()=>{await refresh();}}/>}
       {documentDesigner&&<StudioDocumentDesigner
         kind={documentDesigner.kind} initial={documentDesigner.initial}
+        templateMode={documentDesigner.templateMode}
         contextClient={documentDesigner.contextClient}
         defaultContactId={documentDesigner.defaults?.contactId}
         defaultProjectId={documentDesigner.defaults?.projectId}
         defaultEmail={documentDesigner.defaults?.email}
         contacts={array(records,"contacts")} projects={array(records,"projects")}
+        events={bookings?.events.filter(event=>!event.shared)||[]}
         onClose={()=>{setDocumentDesigner(null);void refresh();}}
         onSaved={refresh}/>}
       {designer?.kind==="forms"&&<StudioFormDesigner initial={designer.initial} onClose={()=>setDesigner(null)} onSaved={refresh}/>}
-      {designer?.kind==="invoices"&&<StudioInvoiceDesigner initial={designer.initial} defaultContactId={designer.defaults?.contactId} defaultProjectId={designer.defaults?.projectId} contacts={array(records,"contacts")} projects={array(records,"projects")} onClose={()=>setDesigner(null)} onSaved={refresh}/>}
-      {emailComposer&&<StudioEmailComposer contacts={array(records,"contacts")} projects={array(records,"projects")} initialContactId={emailComposer.contactId} initialEmail={emailComposer.email} initialProjectId={emailComposer.projectId} initialTemplate={emailComposer.template} onClose={()=>setEmailComposer(null)} onSent={async()=>{setEmailComposer(null);await refresh();}}/>}
-      {templateToUse&&<StudioTemplateUseDialog template={templateToUse} contacts={array(records,"contacts")} projects={array(records,"projects")} onClose={()=>setTemplateToUse(null)} onCreated={async(record)=>{setTemplateToUse(null);await refresh();openEditor(record,record.kind);}}/>}
+      {designer?.kind==="invoices"&&<StudioInvoiceDesigner initial={designer.initial} templateMode={designer.templateMode} defaultContactId={designer.defaults?.contactId} defaultProjectId={designer.defaults?.projectId} contacts={array(records,"contacts")} projects={array(records,"projects")} events={bookings?.events.filter(event=>!event.shared)||[]} onClose={()=>setDesigner(null)} onSaved={refresh}/>}
+      {emailComposer&&<StudioEmailComposer contacts={array(records,"contacts")} projects={array(records,"projects")} events={bookings?.events.filter(event=>!event.shared)||[]} initialContactId={emailComposer.contactId} initialEmail={emailComposer.email} initialProjectId={emailComposer.projectId} initialTemplate={emailComposer.template} onClose={()=>setEmailComposer(null)} onSent={async()=>{setEmailComposer(null);await refresh();}}/>}
       {paymentLinkDesigner!==null&&<StudioPaymentLinkEditor
         initial={paymentLinkDesigner==="new"?null:paymentLinkDesigner}
         onClose={()=>setPaymentLinkDesigner(null)}
@@ -442,7 +450,7 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
   );
 }
 
-function HomePage({ overview, bookings, records, financial }: { overview:StudioOverview|null; bookings:StudioBookings|null; records:RecordMap; financial:StudioFinancialReport|null }) {
+function AnalyticsPage({ overview, bookings, records, financial }: { overview:StudioOverview|null; bookings:StudioBookings|null; records:RecordMap; financial:StudioFinancialReport|null }) {
   const [now] = useState(Date.now);
   const hour=new Date(now).getHours();
   const greeting=hour<12?"Good morning":hour<17?"Good afternoon":"Good evening";
@@ -458,8 +466,8 @@ function HomePage({ overview, bookings, records, financial }: { overview:StudioO
   const max=Math.max(1,...months.map(x=>x.value));
   const upcoming=(bookings?.events||[]).filter(x=>new Date(x.startAt).getTime()>now&&x.status!=="cancelled").slice(0,4);
   return <div>
-    <h1 className="text-3xl font-medium tracking-tight">{greeting}</h1>
-    <p className="mt-1 text-sm text-[#99939e]">{new Date().toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
+    <h1 className="text-3xl font-medium tracking-tight">Analytics</h1>
+    <p className="mt-1 text-sm text-[#99939e]">{greeting} ? {new Date().toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric",year:"numeric"})}</p>
     <div className="mt-14 grid gap-12 xl:grid-cols-[minmax(0,1.7fr)_350px]">
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-[15px] font-medium">Payments</h2>
@@ -481,7 +489,7 @@ function HomePage({ overview, bookings, records, financial }: { overview:StudioO
           <span className="font-semibold">{p.title}</span><span className={badge(p.status)}>{nice(p.status)}</span></Link>)}</div> :
           <div className="py-14 text-center"><Folder className="mx-auto size-10 text-[#bfb1e9]"/><p className="mt-3 text-sm text-[#8c8793]">No projects yet</p><Link href={BASE+"/projects"} className="mt-3 inline-block text-xs font-semibold text-[#6337d8]">Create your first project</Link></div>}
         <h2 className="mt-10 border-b border-[#eee] pb-4 text-[15px] font-medium">Upcoming Sessions</h2>
-        {upcoming.length ? upcoming.map((s)=><div key={s._id} className="flex justify-between gap-3 border-b py-4 text-sm"><span>{s.title}</span><span className="text-[#888]">{dateLabel(s.startAt)}</span></div>) :
+        {upcoming.length ? upcoming.map((s)=><div key={s._id} className="flex justify-between gap-3 border-b py-4 text-sm"><span>{s.title}{s.shared&&<span className="ml-2 inline-flex px-2 py-0.5 text-[10px] font-semibold text-white" style={{backgroundColor:s.sharedColor||"#6652bd"}}>Shared by {s.sharedBy}</span>}</span><span className="text-[#888]">{dateLabel(s.startAt)}</span></div>) :
           <div className="py-12 text-center text-sm text-[#9a95a0]">No upcoming sessions. <Link href={BASE+"/sessions"} className="font-medium text-[#6337d8]">Schedule one</Link></div>}
       </div>
       <aside className="space-y-5"><p className="text-[15px] font-medium">Get Started with Studio Manager</p>
@@ -561,14 +569,13 @@ type RecordProps = {
   onPreview:(record:StudioRecord)=>void;
   choose:(record:StudioRecord)=>void;
   loading:boolean;notify:(message:string)=>void;refresh:()=>Promise<void>;
-  onUseTemplate:(record:StudioRecord)=>void;
   onCompose:(record:StudioRecord|null)=>void;
   projectPayments:StudioProjectPayment[];
   revision:number;
 };
 function RecordsPage(props:RecordProps) {
   const [now] = useState(Date.now);
-  const {page,records,search,setSearch,tab,setTab,view,setView,open,onCreateProject,onDelete,onUpdate,onSend,onPay,onCopy,onPreview,choose,loading,notify,onUseTemplate,onCompose,projectPayments,revision}=props;
+  const {page,records,search,setSearch,tab,setTab,view,setView,open,onCreateProject,onDelete,onUpdate,onSend,onPay,onCopy,onPreview,choose,loading,notify,onCompose,projectPayments,revision}=props;
   const kind=recordPage(page)!;
   const all=array(records,kind);
   const selectedType=typeForPage(page);
@@ -588,7 +595,6 @@ function RecordsPage(props:RecordProps) {
   const [invoicePeriod,setInvoicePeriod]=useState("all");
   const [contactActionsOpen,setContactActionsOpen]=useState(false);
   const [exportBusy,setExportBusy]=useState(false);
-  const [templateType,setTemplateType]=useState("contract");
   const [stageModal,setStageModal]=useState(false);
   const [pageNumber,setPageNumber]=useState(1);
   const [pageSize,setPageSize]=useState(20);
@@ -625,13 +631,22 @@ function RecordsPage(props:RecordProps) {
     contacts?["All Contacts","Clients","Leads","Other"]:
     invoice?["All Invoices","Draft","Upcoming","Past Due","Paid","Canceled"]:
     transactions?["All Payments","Paid","Refunded"]:
-    templates?["Contracts","Invoices","Questionnaires","Quotes","Emails"]:
+    templates?["Emails","Member Invitations","External Collaborators","Contracts","Invoices","Questionnaires","Quotes"]:
     page==="contracts"?["All Contracts","Draft","In Progress","Completed","Canceled"]:
     page==="contact-forms"?["All Forms","Draft","Published"]:
     page==="sessions"?["All Sessions","Upcoming","Inquiry","Past"]:
     page==="inbox"?["All Messages","Unread","Read","Sending","Sent","Failed"]:
     [];
   const effectiveTab=tab||tabs[0]||"";
+  const emailTemplateTypes: Record<string,string> = {
+    "Emails":"email","Member Invitations":"collaborator-member","External Collaborators":"collaborator-external",
+  };
+  const emailTemplateType=templates?emailTemplateTypes[effectiveTab]:undefined;
+  const currentDefaultInvitation=templates&&emailTemplateType&&emailTemplateType!=="email"
+    ?all.find(item=>item.type===emailTemplateType&&item.status==="active"&&item.details?.defaultFor===true)
+    :undefined;
+  const documentTemplateType=invoice?"invoice":selectedType;
+  const canCreate=!readonly&&(!templates||Boolean(emailTemplateType));
   const invoiceCurrencies=Array.from(new Set(["EUR",...all.map(x=>x.currency||"EUR")])).sort((a,b)=>a==="EUR"?-1:b==="EUR"?1:a.localeCompare(b));
   const activeCurrency=invoiceCurrencies.includes(invoiceCurrency)?invoiceCurrency:invoiceCurrencies[0]||"EUR";
   const withinPeriod=(record:StudioRecord)=>{
@@ -657,7 +672,14 @@ function RecordsPage(props:RecordProps) {
     }
     if(!effectiveTab||effectiveTab.startsWith("All")||tabs.length===0)return true;
     if(contacts)return x.status===effectiveTab.toLowerCase().replace(/s$/,"");
-    if(templates)return x.type===effectiveTab.toLowerCase().replace(/s$/,"");
+    if(templates){
+      const templateTypeByTab:Record<string,string>={
+        "Contracts":"contract","Invoices":"invoice","Questionnaires":"questionnaire",
+        "Quotes":"quote","Emails":"email","Member Invitations":"collaborator-member",
+        "External Collaborators":"collaborator-external",
+      };
+      return x.type===templateTypeByTab[effectiveTab];
+    }
     if(transactions)return effectiveTab==="All Payments"?["paid","refunded"].includes(x.status):
       x.status===effectiveTab.toLowerCase();
     if(invoice){
@@ -691,7 +713,7 @@ function RecordsPage(props:RecordProps) {
     return color?{backgroundColor:color+"1A",color}:undefined;
   };
   const newLabel=kind==="contacts"?"New Contact":kind==="forms"?"New Contact Form":kind==="invoices"?"New Invoice":
-    kind==="projects"?"New Project":kind==="documents"?"New "+nice(page.slice(0,-1)):kind==="templates"?"New Template":kind==="payment-links"?"New Payment Link":kind==="discounts"?"New Discount":"New";
+    kind==="projects"?"New Project":kind==="documents"?"New "+nice(page.slice(0,-1)):kind==="templates"?(emailTemplateType==="collaborator-member"?"New Member Invitation":emailTemplateType==="collaborator-external"?"New External Invitation":"New Email Template"):kind==="payment-links"?"New Payment Link":kind==="discounts"?"New Discount":"New";
   const header=page==="inbox"?"Inbox":titleForPage[page]||nice(page);
   const [showActions,setShowActions]=useState<string|null>(null);
   useEffect(()=>{
@@ -753,16 +775,15 @@ function RecordsPage(props:RecordProps) {
         </div>}
       </div>
       <div className="flex items-center gap-4">
-        {invoice&&<Link href={BASE+"/templates"} className="text-xs text-[#777]">View Templates</Link>}
         {projects&&<Link href={BASE+"/settings"} className="text-xs text-[#777]">Project Settings</Link>}
         {contacts&&<div className="relative"><button className={OUTLINE} onClick={()=>setContactActionsOpen(v=>!v)}>Actions <ChevronDown className="size-3"/></button>
           {contactActionsOpen&&<div className="absolute right-0 top-11 z-30 w-40 border border-[#e8e6ea] bg-white p-1 shadow-lg"><button disabled={exportBusy} className="w-full px-3 py-2 text-left text-xs hover:bg-[#f6f3fc] disabled:opacity-50" onClick={()=>void exportContacts()}>{exportBusy?"Exporting…":"Export CSV"}</button></div>}</div>}
         {(contacts||messages)&&<button className={OUTLINE} onClick={()=>onCompose(null)}><Mail className="size-4"/> Compose Email</button>}
-        {templates&&<select aria-label="New template type" className="h-10 border border-[#e9e5ed] bg-white px-3 text-xs" value={templateType} onChange={e=>setTemplateType(e.target.value)}>
-          <option value="contract">Contract</option><option value="invoice">Invoice</option><option value="questionnaire">Questionnaire</option><option value="quote">Quote</option><option value="email">Email</option>
-        </select>}
-        {!readonly&&<button onClick={()=>projects?onCreateProject():open(settingsItem||null,kind,selectedType|| (templates?templateType:undefined))} className={BTN+" "+PRIMARY}>
+        {canCreate&&<button onClick={()=>projects?onCreateProject():open(settingsItem||null,kind,templates?emailTemplateType:selectedType)} className={BTN+" "+PRIMARY}>
           <Plus className="size-4"/>{settings?"Edit Settings":newLabel}</button>}
+        {documentTemplateType&&<button type="button" onClick={()=>open(null,"templates",documentTemplateType)}
+          className="inline-flex h-10 items-center gap-1.5 border border-[#e8e5ee] px-3 text-xs font-medium text-[#77737d] transition hover:bg-[#f6f4f9] hover:text-[#6337d8]">
+          <SquareStack className="size-3.5"/>Create Template</button>}
       </div>
     </div>
     {!["settings","templates"].includes(page)&&<div className="relative mt-4 md:hidden"><Search className="absolute left-3 top-3 size-4 text-[#aaa]"/><input className="h-10 w-full border px-9 text-sm" placeholder="Search records" value={search} onChange={e=>setSearch(e.target.value)}/></div>}
@@ -772,11 +793,19 @@ function RecordsPage(props:RecordProps) {
         <select aria-label="Invoice time range" className="h-10 border border-[#ebe8ef] px-3 text-xs" value={invoicePeriod} onChange={e=>setInvoicePeriod(e.target.value)}><option value="all">All time</option><option value="this-month">This month</option><option value="last-90">Last 90 days</option></select></div>
     </div>}
     {tabs.length>0&&<div className="mt-8 flex flex-wrap items-center gap-7 border-b border-[#eceaf0]">
-      {tabs.map((name)=><button key={name} onClick={()=>{setTab(name);if(projects)setView(name==="Board View"?"board":name==="Archived"?"archived":"list");}} className={"border-b-2 pb-4 text-xs "+((projects?(name==="Board View"&&view==="board"||name==="List View"&&view==="list"||name==="Archived"&&view==="archived") : (tab||tabs[0])===name)?"border-[#6337d8] font-semibold text-[#211f27]":"border-transparent text-[#77737d]")}>{name}</button>)}
+      {tabs.map((name)=><button key={name} onClick={()=>{
+        setTab(name);
+        if(projects)setView(name==="Board View"?"board":name==="Archived"?"archived":"list");
+      }} className={"border-b-2 pb-4 text-xs "+((projects?(name==="Board View"&&view==="board"||name==="List View"&&view==="list"||name==="Archived"&&view==="archived") : (tab||tabs[0])===name)?"border-[#6337d8] font-semibold text-[#211f27]":"border-transparent text-[#77737d]")}>{name}</button>)}
       {projects&&<div className="ml-auto flex gap-3 pb-3">
         <select aria-label="Filter project type" value={projectType} onChange={e=>setProjectType(e.target.value)} className="bg-white text-xs text-[#8a8790]"><option value="all">Project Type</option>{Array.from(new Set(all.map(x=>x.type).filter(Boolean))).map(x=><option value={x} key={x}>{nice(x)}</option>)}</select>
         <button className="text-xs text-[#8a8790]" onClick={()=>setSort(x=>x==="newest"?"oldest":"newest")}>Project Date {sort==="newest"?"↓":"↑"}</button>
       </div>}
+    </div>}
+    {templates&&emailTemplateType&&emailTemplateType!=="email"&&<div className="mt-5 flex flex-wrap items-center justify-between gap-2 border border-[#ebe8ef] bg-[#faf9fc] px-4 py-3">
+      <div><p className="text-xs font-semibold text-[#302b38]">Default invitation: {currentDefaultInvitation?.title||"Built-in email"}</p>
+        <p className="mt-1 text-[11px] text-[#898391]">{currentDefaultInvitation?"Automatically used for new events unless overridden.":"Create an invitation and enable Set as default to customize the automatic email."}</p></div>
+      {currentDefaultInvitation&&<button type="button" className="text-xs font-medium text-[#6337d8] hover:underline" onClick={()=>open(currentDefaultInvitation,"templates",currentDefaultInvitation.type)}>Edit default email</button>}
     </div>}
     {projects&&view==="board"?<div className="mt-6 flex gap-3 overflow-x-auto pb-10">
       {[...stages,"cancelled"].filter((v,i,a)=>a.indexOf(v)===i).map((stage)=>
@@ -829,6 +858,7 @@ function RecordsPage(props:RecordProps) {
               <td className="py-4 pr-5 font-semibold">{projects?
                 <Link href={BASE+"/projects/"+encodeURIComponent(item._id)} className="inline-block text-left text-[#30243b] hover:text-[#6337d8] hover:underline">{item.title}</Link>:
                 <button onClick={()=>choose(item)} className="text-left hover:text-[#6337d8]">{invoice?item.details?.number||item.title:item.title}</button>}
+                 {templates&&["collaborator-member","collaborator-external"].includes(item.type)&&item.details?.defaultFor===true&&item.status==="active"&&<span className="ml-2 inline-flex rounded bg-[#edf7ef] px-2 py-1 align-middle text-[10px] font-medium text-[#287044]">Default</span>}
                 {invoice&&<span className="ml-3 align-middle text-[10px] text-[#98939d]">{item.status==="sent"?"IN PROGRESS · SENT":item.status.toUpperCase()}</span>}</td>
               <td className="pr-5">{invoice?money(item.amount,item.currency):projects||kind==="documents"?<span className="inline-flex items-center gap-2"><span className="grid size-6 place-items-center rounded-full bg-[#f3edf8] text-[10px]">{initials(array(records,"contacts").find(x=>x._id===item.contactId)?.title||"Client")}</span>{array(records,"contacts").find(x=>x._id===item.contactId)?.title||item.email||"—"}</span>:
                 contacts?<span className={badge(item.status)}>{nice(item.status)}</span>:
@@ -859,7 +889,6 @@ function RecordsPage(props:RecordProps) {
                   {projects&&<button type="button" role="menuitem" className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{choose(item);setShowActions(null);}}>View project</button>}
                   {!readonly&&!(kind==="invoices"&&["paid","cancelled"].includes(item.status))&&!(kind==="documents"&&["completed","cancelled"].includes(item.status))&&
                     <button className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{open(item,kind);setShowActions(null);}}>Edit</button>}
-                  {kind==="templates"&&<button className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{onUseTemplate(item);setShowActions(null);}}>{item.type==="email"?"Compose email from template":"Create "+nice(item.type)+" from template"}</button>}
                   {(kind==="contacts"||kind==="messages")&&<button className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{onCompose(item);setShowActions(null);}}>Compose email</button>}
                   {(kind==="forms"||kind==="invoices"||kind==="payment-links"||(kind==="documents"&&["contract","quote","questionnaire"].includes(item.type)))&&<button className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{void onCopy(item);setShowActions(null);}}>Copy link</button>}
                   {(kind==="forms"||kind==="invoices"||(kind==="documents"&&["contract","quote","questionnaire"].includes(item.type)))&&
@@ -868,9 +897,9 @@ function RecordsPage(props:RecordProps) {
                   {(kind==="invoices"||(kind==="documents"&&["contract","quote","questionnaire"].includes(item.type)))&&!["paid","completed","cancelled"].includes(item.status)&&<button className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{void onSend(item);setShowActions(null);}}>Send email</button>}
                   {kind==="invoices"&&!["paid","cancelled"].includes(item.status)&&<button className="block w-full px-4 py-2 text-left hover:bg-[#f7f5fa]" onClick={()=>{void onPay(item);setShowActions(null);}}>Record payment</button>}
                   {(kind==="invoices"||kind==="documents")&&!["completed","paid","cancelled"].includes(item.status)&&
-                    <button type="button" className="block w-full px-4 py-2 text-left text-red-600 hover:bg-red-50" onClick={()=>{
+                    <button type="button" className="block w-full px-4 py-2 text-left text-red-600 hover:bg-red-50" onClick={async ()=>{
                       setShowActions(null);
-                      if(window.confirm("Cancel "+item.title+"? Existing share links will stop working.")){
+                      if((await confirmAction("Cancel "+item.title+"? Existing share links will stop working."))){
                         void onUpdate(kind,item,{status:"cancelled"},"Document cancelled");
                       }
                     }}>Cancel {kind==="invoices"?"invoice":"document"}</button>}
@@ -898,9 +927,9 @@ function RecordsPage(props:RecordProps) {
         </div>)
       :<div className="flex min-h-[420px] flex-col items-center justify-center text-center">
         <span className="grid size-32 place-items-center rounded-full bg-[#f7f4fe] text-[#7357c5]">{kind==="contacts"?<Users className="size-12 stroke-[1.4]"/>:invoice?<FileText className="size-12 stroke-[1.4]"/>:kind==="forms"?<FilePenLine className="size-12 stroke-[1.4]"/>:kind==="documents"?<FileCheck2 className="size-12 stroke-[1.4]"/>:kind==="templates"?<SquareStack className="size-12 stroke-[1.4]"/>:<Folder className="size-12 stroke-[1.4]"/>}</span>
-        <h2 className="mt-7 text-base font-semibold">{search?"No results found":transactions?(effectiveTab==="Refunded"?"No refunded payments":"No recorded payments"):kind==="documents"?"Simple documents & client signing":kind==="forms"?"Create your first contact form":invoice?"Make invoicing effortless":projects?"Manage your bookings with projects":templates?"Create reusable studio templates":kind==="contacts"?"Build lasting client relationships":messages?"Your inbox is clear":"Nothing here yet"}</h2>
-        <p className="mt-3 max-w-[350px] text-sm leading-6 text-[#8c8793]">{search?"Try another search.":"Keep everything organized in one place, then come back to manage your studio."}</p>
-        {!readonly&&<button className={BTN+" "+PRIMARY+" mt-6"} onClick={()=>projects?onCreateProject():open(null,kind,selectedType||(templates?templateType:undefined))}><Plus className="size-4"/>{newLabel}</button>}
+        <h2 className="mt-7 text-base font-semibold">{search?"No results found":transactions?(effectiveTab==="Refunded"?"No refunded payments":"No recorded payments"):kind==="documents"?"Simple documents & client signing":kind==="forms"?"Create your first contact form":invoice?"Make invoicing effortless":projects?"Manage your bookings with projects":templates?(emailTemplateType?"No email templates yet":"No "+effectiveTab.toLowerCase()+" templates yet"):kind==="contacts"?"Build lasting client relationships":messages?"Your inbox is clear":"Nothing here yet"}</h2>
+        <p className="mt-3 max-w-[350px] text-sm leading-6 text-[#8c8793]">{search?"Try another search.":templates&&!emailTemplateType?"Create templates from the "+effectiveTab+" section using its Create Template button. Manage them here.":templates?"Create an email template for this category.":"Keep everything organized in one place, then come back to manage your studio."}</p>
+        {canCreate&&<button className={BTN+" "+PRIMARY+" mt-6"} onClick={()=>projects?onCreateProject():open(null,kind,templates?emailTemplateType:selectedType)}><Plus className="size-4"/>{newLabel}</button>}
       </div>)}
     {kind==="payment-links"&&<p className="mt-6 text-xs text-[#80758d]">Reusable payment links offer Stripe or PayPal checkout with your Store payment accounts. Previously created manual payment requests can be edited to enable the new checkout. Payments only appear in Transactions after provider verification.</p>}
     {kind==="discounts"&&<p className="mt-6 text-xs text-[#8e8995]">Discounts are stored for your studio; they are not yet applied automatically to public bookings.</p>}

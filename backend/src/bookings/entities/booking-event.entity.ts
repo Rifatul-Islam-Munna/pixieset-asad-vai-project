@@ -14,6 +14,36 @@ export class BookingEvent {
   @Prop({ enum: ['booking', 'event'], default: 'event', index: true })
   kind: 'booking' | 'event';
 
+  @Prop({ trim: true, maxlength: 100, default: 'Other', index: true })
+  eventType: string;
+
+  @Prop({ enum: ['full-day', 'morning', 'afternoon', 'evening', 'custom'], default: 'custom' })
+  eventPeriod: 'full-day' | 'morning' | 'afternoon' | 'evening' | 'custom';
+
+  @Prop({ trim: true, maxlength: 120, default: '' })
+  activity: string;
+
+  @Prop({ trim: true, maxlength: 2000, default: '' })
+  description: string;
+
+  @Prop({ min: 0, default: 0 })
+  amount: number;
+
+  @Prop({ trim: true, uppercase: true, maxlength: 3, default: 'EUR' })
+  currency: string;
+
+  @Prop({ enum: ['unpaid', 'deposit', 'paid'], default: 'unpaid' })
+  paymentStatus: 'unpaid' | 'deposit' | 'paid';
+
+  @Prop({ min: 0, default: 0 })
+  depositAmount: number;
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  participants: Array<{ name: string; email: string; phone: string; role: string }>;
+
+  @Prop({ trim: true, default: '', index: true })
+  relatedEventId: string;
+
   @Prop({ enum: ['pending', 'awaiting-client', 'confirmed', 'completed', 'cancelled'], default: 'confirmed', index: true })
   status: 'pending' | 'awaiting-client' | 'confirmed' | 'completed' | 'cancelled';
 
@@ -58,6 +88,15 @@ export class BookingEvent {
 
   @Prop({ type: [String], default: [] })
   coworkerIds: string[];
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  collaboratorPayments: Array<{ coworkerId: string; amount: number; currency: string }>;
+
+  @Prop({ trim: true, default: '' })
+  collaboratorMemberTemplateId: string;
+
+  @Prop({ trim: true, default: '' })
+  collaboratorExternalTemplateId: string;
 
   @Prop({ enum: ['dashboard', 'public'], default: 'dashboard' })
   source: 'dashboard' | 'public';

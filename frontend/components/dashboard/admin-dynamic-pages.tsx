@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import Link from "next/link";
 import {
   BarChart3,
@@ -345,8 +346,8 @@ export function AdminDynamicPages({ initialPages }: { initialPages: AdminDynamic
     });
   };
 
-  const remove = (page: AdminDynamicPage) => {
-    if (!window.confirm(`Delete "${page.title}"?`)) return;
+  const remove = async (page: AdminDynamicPage) => {
+    if (!(await confirmAction(`Delete "${page.title}"?`))) return;
     startTransition(async () => {
       try {
         await deleteAdminDynamicPage(page._id);

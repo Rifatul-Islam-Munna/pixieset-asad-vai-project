@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { Ban, Clock3, Crown, MessageCircle, Search, Send, Trash2, UserRound, Wifi, WifiOff } from "lucide-react";
@@ -266,7 +267,7 @@ export function SupportChat({ admin = false }: { admin?: boolean }) {
 
   const deleteConversation = async () => {
     if (!admin || !selectedUserId || moderationBusy) return;
-    if (!window.confirm("Delete this entire support conversation? This cannot be undone.")) return;
+    if (!(await confirmAction("Delete this entire support conversation? This cannot be undone."))) return;
     setModerationBusy(true);
     try {
       await deleteSupportConversation(selectedUserId);
@@ -284,7 +285,7 @@ export function SupportChat({ admin = false }: { admin?: boolean }) {
   const toggleBlock = async () => {
     if (!admin || !selectedUserId || moderationBusy) return;
     const nextBlocked = !Boolean(selected?.user?.supportBlocked);
-    if (nextBlocked && !window.confirm("Block this user from sending any more support messages?")) return;
+    if (nextBlocked && !(await confirmAction("Block this user from sending any more support messages?"))) return;
     setModerationBusy(true);
     try {
       await setSupportBlocked(selectedUserId, nextBlocked);

@@ -1,5 +1,6 @@
 "use client";
 
+import { promptAction } from "@/lib/app-dialog";
 import { startGalleryDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
 import { downloadClientFile, downloadClientZip, reserveClientZipDestination } from "@/lib/client-zip-download";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -1123,7 +1124,7 @@ export function PublicGallery({
       window.localStorage.getItem(`collection-access-email:${galary}`) ||
       "";
     if (!email.includes("@")) {
-      email = window.prompt("Enter your email to request hiding this photo", "")?.trim().toLowerCase() || "";
+      email = (await promptAction("Enter your email to request hiding this photo", ""))?.trim().toLowerCase() || "";
     }
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       setShareNotice("Email is required");

@@ -101,6 +101,37 @@ beforeEach(()=>{
     }],
   });
 });
+describe('Owner primary website subdomain resolution',()=>{
+  it('returns the enabled main website slug as the primary tenant subdomain',async()=>{
+    const {service,homepages}=fixture();
+    homepages.findOne.mockReturnValueOnce(chain({
+      userId:'owner-A',slug:'primary-studio',enabled:true,
+      mainSiteName:'Primary Studio',
+      subdomains:[{slug:'wedding-studio',enabled:true,name:'Wedding Studio'}],
+    }));
+    const result=await service.ownerSites('owner-A');
+    expect(result.primarySite).toEqual({slug:'primary-studio',name:'Primary Studio'});
+    expect(result.sites).toEqual([
+      {slug:'primary-studio',name:'Primary Studio'},
+      {slug:'wedding-studio',name:'Wedding Studio'},
+    ]);
+  });
+
+  it('uses the first enabled assigned subdomain when the primary website is disabled',async()=>{
+    const {service,homepages}=fixture();
+    homepages.findOne.mockReturnValueOnce(chain({
+      userId:'owner-A',slug:'disabled-primary',enabled:false,
+      subdomains:[
+        {slug:'disabled-extra',enabled:false,name:'Disabled'},
+        {slug:'active-studio',enabled:true,name:'Active Studio'},
+      ],
+    }));
+    const result=await service.ownerSites('owner-A');
+    expect(result.primarySite).toEqual({slug:'active-studio',name:'Active Studio'});
+    expect(result.sites).toEqual([{slug:'active-studio',name:'Active Studio'}]);
+  });
+});
+
 describe('Public reusable Studio payment links',()=>{
   it("checks the owner's enabled subdomain before resolving a friendly URL",async()=>{
     const {service,homepages,records}=fixture();

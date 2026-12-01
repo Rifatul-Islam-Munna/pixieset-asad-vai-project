@@ -34,11 +34,17 @@ export class StudioPaymentLinksService {
 
   async ownerSites(userId:string){
     const homepage=await this.homepages.findOne({userId}).lean();
+    const enabledSubdomains=(homepage?.subdomains||[])
+      .filter(site=>site.enabled&&slugPattern.test(String(site.slug||'')))
+      .map(site=>({slug:site.slug,name:site.name}));
+    const primarySite=homepage?.slug&&homepage.enabled&&slugPattern.test(homepage.slug)
+      ? {slug:homepage.slug,name:homepage.mainSiteName||homepage.brandName||'Main website'}
+      : enabledSubdomains[0]||null;
     const sites=[
-      ...(homepage?.slug&&homepage.enabled?[{slug:homepage.slug,name:homepage.mainSiteName||homepage.brandName||'Main website'}]:[]),
-      ...((homepage?.subdomains||[]).filter(site=>site.enabled).map(site=>({slug:site.slug,name:site.name}))),
+      ...(primarySite?[primarySite]:[]),
+      ...enabledSubdomains.filter(site=>site.slug!==primarySite?.slug),
     ];
-    return {sites,rootDomain:studioPublicRootDomain()};
+    return {sites,primarySite,rootDomain:studioPublicRootDomain()};
   }
 
   /** Resolve a public website to its actual enabled owner, never from URL parameters. */

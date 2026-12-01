@@ -1,5 +1,6 @@
 "use client";
 
+import { promptAction } from "@/lib/app-dialog";
 import {
   createElement,
   useCallback,
@@ -12221,10 +12222,10 @@ function RichTextEditor({
       editor.commands.setContent(next, { emitUpdate: false });
   }, [editor, value]);
 
-  const setLink = () => {
+  const setLink = async () => {
     if (!editor) return;
     const previous = editor.getAttributes("link").href as string | undefined;
-    const href = window.prompt("URL", previous ?? "https://");
+    const href = (await promptAction("URL", previous ?? "https://"));
     if (href === null) return;
     if (!href.trim()) {
       editor.chain().focus().unsetLink().run();
@@ -19813,7 +19814,7 @@ function CollectionActivityPanel({
   };
   const copyToSet = async (list: CollectionFavoriteActivityRecord) => {
     const name =
-      window.prompt("New set name", `${list.name} - ${list.email}`) || "";
+      (await promptAction("New set name", `${list.name} - ${list.email}`)) || "";
     if (!name.trim()) return;
     setCopyingListId(list.id);
     try {
@@ -19827,7 +19828,7 @@ function CollectionActivityPanel({
   };
   const copyToCollection = async (list: CollectionFavoriteActivityRecord) => {
     const name =
-      window.prompt("New gallery name", `${collectionName} - ${list.name}`) ||
+      (await promptAction("New gallery name", `${collectionName} - ${list.name}`)) ||
       "";
     if (!name.trim()) return;
     setCopyingListId(list.id);

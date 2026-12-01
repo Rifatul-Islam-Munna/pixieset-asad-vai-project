@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, Plus, Trash2, X } from "lucide-react";
 import type { StudioKind, StudioRecord } from "@/actions/studio";
 
@@ -16,6 +16,7 @@ type EditorProps = {
   initial?: StudioRecord | null;
   defaults?: {contactId?:string;projectId?:string;email?:string};
   subtype?: string;
+  defaultTemplateExists?: boolean;
   contacts?: StudioRecord[];
   projects?: StudioRecord[];
   onSave: (data: Record<string, unknown>) => Promise<void>;
@@ -38,7 +39,27 @@ function toDate(value?: string) {
   return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
 }
 
-export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], projects = [], onSave, onClose }: EditorProps) {
+const COLLABORATOR_EMAIL_STARTERS: Record<string,{title:string;subject:string;content:string}> = {
+  "collaborator-member": {
+    title: "Member invitation",
+    subject: "{{studio_name}} invited you to collaborate on {{event_title}}",
+    content: "Hello {{collaborator_name}},\n\nWe would like to invite you to collaborate on {{event_title}}.\nDate: {{event_date}}\nLocation: {{event_location}}\n\nPlease accept or decline the invitation in your Gallerista dashboard.\n\nThank you,\n{{studio_name}}",
+  },
+  "collaborator-external": {
+    title: "External collaborator invitation",
+    subject: "{{studio_name}} invited you to collaborate on {{event_title}}",
+    content: "Hello {{collaborator_name}},\n\nWe would like to work with you on {{event_title}}.\nDate: {{event_date}}\nLocation: {{event_location}}\n\nPlease reply to confirm your availability.\n\nThank you,\n{{studio_name}}",
+  },
+};
+const COLLABORATOR_VARIABLES = [
+  ["Collaborator name","collaborator_name"],["Studio name","studio_name"],
+  ["Event title","event_title"],["Event date","event_date"],["Event location","event_location"],
+  ["Collaborator email","collaborator_email"],["Event type","event_type"],
+  ["Event start","event_start"],["Event end","event_end"],["Event description","event_description"],
+  ["Dashboard link","dashboard_url"],
+] as const;
+
+export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplateExists=false, contacts = [], projects = [], onSave, onClose }: EditorProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // The editor is shared by different Studio record kinds with distinct field shapes.
@@ -46,13 +67,17 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
   const [form, setForm] = useState<Record<string, any>>({});
   const [invoiceLines, setInvoiceLines] = useState<InvoiceLine[]>([{ name: "", description: "", quantity: 1, unitPrice: 0 }]);
   const [questions, setQuestions] = useState<FieldRow[]>([]);
+  const subjectRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLTextAreaElement>(null);
+  const activeEmailField = useRef<"subject"|"content">("content");
 
   useEffect(() => {
     // Reset local editor inputs when switching between saved records.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setError("");
+    const starter = !initial && kind === "templates" ? COLLABORATOR_EMAIL_STARTERS[subtype||""] : undefined;
     setForm({
-      title: initial?.title || "",
+      title: initial?.title || starter?.title || "",
       firstName: initial?.details?.firstName || (initial?.title || "").split(/\s+/)[0] || "",
       lastName: initial?.details?.lastName || (initial?.title || "").split(/\s+/).slice(1).join(" ") || "",
       description: initial?.description || "",
@@ -76,8 +101,10 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
       postcode: initial?.details?.postcode || "",
       location: initial?.details?.location || "",
       additionalClientIds: initial?.details?.additionalClientIds || [],
-      content: initial?.details?.content || "",
+      content: initial?.details?.content ?? starter?.content ?? "",
       notes: initial?.details?.notes || "",
+      subject: initial?.details?.subject ?? starter?.subject ?? "",
+      defaultFor: initial ? Boolean(initial.details?.defaultFor) : Boolean(starter && !defaultTemplateExists),
       discountPercent: initial?.details?.discountPercent || 0,
       taxPercent: initial?.details?.taxPercent || 0,
       buttonLabel: initial?.details?.buttonLabel || "Submit",
@@ -93,7 +120,7 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
     setQuestions(
       initial?.details?.fields?.length ? initial.details.fields.map((x: FieldRow) => ({ ...x })) : [],
     );
-  }, [initial, kind, subtype, defaults?.contactId, defaults?.email, defaults?.projectId]);
+  }, [initial, kind, subtype, defaultTemplateExists, defaults?.contactId, defaults?.email, defaults?.projectId]);
 
   const set = (key: string, value: unknown) => setForm((current) => ({ ...current, [key]: value }));
   const total = useMemo(() => {
@@ -107,13 +134,24 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
   const isInvoice = kind === "invoices";
   const isForm = kind === "forms";
   const isTemplate = kind === "templates";
+  const isCollaboratorTemplate = isTemplate && ["collaborator-member","collaborator-external"].includes(form.type);
+  const isEmailTemplate = isTemplate && ["email","collaborator-member","collaborator-external"].includes(form.type);
+  const insertVariable = (token: string) => {
+    const key = activeEmailField.current;
+    const input = key === "subject" ? subjectRef.current : contentRef.current;
+    const value = String(form[key] || "");
+    const start = input?.selectionStart ?? value.length;
+    const end = input?.selectionEnd ?? start;
+    set(key, value.slice(0,start)+token+value.slice(end));
+    requestAnimationFrame(()=>{input?.focus();input?.setSelectionRange(start+token.length,start+token.length);});
+  };
   const isSettings = kind === "settings";
   const isContact = kind === "contacts";
   const isProject = kind === "projects";
   const formTitle = kind === "contacts" ? "Contact" : kind === "projects" ? "Project" :
     kind === "forms" ? "Contact Form" : kind === "invoices" ? "Invoice" :
     kind === "documents" ? (form.type === "contract" ? "Contract" : form.type === "quote" ? "Quote" : "Questionnaire") :
-    kind === "templates" ? "Template" : kind === "payment-links" ? "Payment Request" :
+    kind === "templates" ? (form.type==="collaborator-member"?"Member Invitation":form.type==="collaborator-external"?"External Invitation":"Email Template") : kind === "payment-links" ? "Payment Request" :
     kind === "discounts" ? "Discount" : kind === "settings" ? "Settings" : "Record";
 
   const submit = async (event: FormEvent) => {
@@ -168,8 +206,15 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
         // Saving a draft is distinct from publishing it.
         if (!initial) payload.status = "draft";
       } else if (isDocument || isTemplate) {
+        if (isEmailTemplate && !String(form.title||"").trim()) throw new Error("Template name is required");
+        if (isEmailTemplate && !String(form.content||"").trim()) throw new Error("Email message is required");
+        if (isEmailTemplate) payload.status = "active";
         payload.details = {
           content: form.content, notes: form.notes,
+          ...(isTemplate && ["email", "collaborator-member", "collaborator-external"].includes(form.type)
+            ? { subject: form.subject || form.title } : {}),
+          ...(isTemplate && ["collaborator-member", "collaborator-external"].includes(form.type)
+            ? { defaultFor: Boolean(form.defaultFor) } : {}),
           ...(isQuestionnaire || (isTemplate && form.type === "questionnaire") ?
             { fields: questions.map((row) => ({ ...row, name: row.name.trim() })) } : {}),
           ...(isTemplate && form.type === "invoice" ? { lines: invoiceLines,
@@ -224,11 +269,10 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
             <F label="First name *">{field("firstName", "John")}</F>
             <F label="Last name">{field("lastName", "Smith")}</F>
           </div>}
-          {(isContact || isProject || isDocument || isTemplate || isForm || kind === "payment-links") && (
+          {(isContact || isProject || isDocument || isForm || kind === "payment-links") && (
             <F label="Type">{selection("type", isContact ? [["client","Client"],["lead","Lead"],["other","Other"]]
               : isProject ? [["portrait","Portrait"],["wedding","Wedding"],["event","Event"],["commercial","Commercial"],["other","Other"]]
               : isDocument ? [["contract","Contract"],["questionnaire","Questionnaire"],["quote","Quote"]]
-              : isTemplate ? [["contract","Contract"],["invoice","Invoice"],["questionnaire","Questionnaire"],["quote","Quote"],["email","Email"]]
               : isForm ? [["lead","Lead"],["client","Client"]] : [["manual","Manual payment request"]])}</F>
           )}
           {(kind === "documents" || isInvoice || kind === "payment-links") && (
@@ -310,8 +354,33 @@ export function StudioEditor({ kind, initial, defaults, subtype, contacts = [], 
             <F label="Notes"><textarea className={TEXTAREA} value={form.notes || ""} onChange={(e)=>set("notes",e.target.value)} /></F>
             <F label="Payment due">{field("dueDate", "", "date")}</F>
           </>}
-          {(isDocument || isTemplate) && (form.type !== "invoice" || !isTemplate) && <F label={isDocument ? "Document content" : "Template content"}>
-            <textarea className={TEXTAREA+" min-h-[240px]"} value={form.content || ""} placeholder="Write the content of this document..." onChange={(e)=>set("content",e.target.value)}/>
+          {isCollaboratorTemplate && <>
+            <label className="flex items-start gap-3 border border-[#e8e5ee] bg-[#faf9fc] p-4 text-xs">
+              <input type="checkbox" className="mt-0.5 accent-[#6337d8]" checked={Boolean(form.defaultFor)} onChange={e=>set("defaultFor",e.target.checked)}/>
+              <span><strong className="block text-[#302b38]">Set as default {form.type==="collaborator-member"?"member invitation":"external invitation"}</strong>
+                <span className="mt-1 block font-normal text-[#898391]">Automatically use this email for events unless a different template is selected.</span></span>
+            </label>
+            <div className="space-y-2 rounded border border-[#e8e5ee] bg-[#faf9fc] p-3">
+              <p className="text-xs font-semibold text-[#302b38]">Email variables</p>
+              <p className="text-[11px] leading-5 text-[#898391]">Drag a variable into the subject or message, or click it to insert at your cursor. Values are filled automatically when the email is sent.</p>
+              <div className="flex flex-wrap gap-2">
+                {COLLABORATOR_VARIABLES.filter(([,key])=>key!=="dashboard_url"||form.type==="collaborator-member").map(([label,key])=>{
+                  const token="{{"+key+"}}";
+                  return <button key={key} type="button" draggable
+                    title={"Insert "+label} className="inline-flex cursor-grab items-center gap-1.5 rounded border border-[#e7e2f0] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#6337d8] hover:bg-[#f3edff] active:cursor-grabbing"
+                    onMouseDown={e=>{if(e.detail>1)e.preventDefault();}}
+                    onDragStart={e=>{e.dataTransfer.setData("text/plain",token);e.dataTransfer.effectAllowed="copy";}}
+                    onClick={()=>insertVariable(token)}><span aria-hidden="true" className="text-[#a698c5]">::</span>{label}</button>;
+                })}
+              </div>
+            </div>
+          </>}
+          {isEmailTemplate && <F label="Email subject">
+            <input ref={subjectRef} className={INPUT} value={form.subject||""} onFocus={()=>{activeEmailField.current="subject";}} onDragOver={e=>{if(e.dataTransfer.types.includes("text/plain"))e.dataTransfer.dropEffect="copy";}} onChange={e=>set("subject",e.target.value)} placeholder="Email subject"/>
+          </F>}
+          {(isDocument || isTemplate) && (form.type !== "invoice" || !isTemplate) && <F label={isEmailTemplate?"Email message":isDocument?"Document content":"Template content"}>
+            <textarea ref={contentRef} className={TEXTAREA+" min-h-[240px]"} value={form.content || ""} placeholder={isEmailTemplate?"Write your message here...":"Write the content of this document..."} onFocus={()=>{activeEmailField.current="content";}} onDragOver={e=>{if(e.dataTransfer.types.includes("text/plain"))e.dataTransfer.dropEffect="copy";}} onChange={e=>set("content",e.target.value)}/>
+            {isCollaboratorTemplate && <p className="text-[11px] text-[#898590]">{form.type==="collaborator-member"?"A dashboard invitation button is added automatically.":"External invitations are email-only, with no dashboard button."}</p>}
           </F>}
           {isTemplate&&form.type==="invoice"&&<>
             <h3 className="border-t pt-4 font-semibold">Reusable invoice items</h3>

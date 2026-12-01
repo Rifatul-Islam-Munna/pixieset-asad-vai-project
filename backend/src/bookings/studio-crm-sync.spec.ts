@@ -24,7 +24,10 @@ function fixture(status='lead'){
     findOneAndDelete:jest.fn().mockReturnValue(query(event)),
   };
   const svc:any=Object.create(BookingsService.prototype);
-  Object.assign(svc,{studioRecordModel:crm,eventModel:booking,logger:{warn:jest.fn()}});
+  Object.assign(svc,{
+    studioRecordModel:crm,eventModel:booking,logger:{warn:jest.fn()},
+    collaborationInvitationModel:{updateMany:jest.fn().mockResolvedValue({modifiedCount:0})},
+  });
   return {svc,crm,booking};
 }
 describe('Public bookings sync with Studio Manager CRM',()=>{

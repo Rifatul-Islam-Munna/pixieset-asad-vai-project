@@ -1,19 +1,22 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
 import { StudioCalendarSync } from "./studio-calendar-sync";
 import { StudioSessionShare } from "./studio-session-share";
 import {
-  ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, Copy, ExternalLink,
-  ImagePlus, ListChecks, Loader2, Plus, Trash2, UploadCloud, X,
+  ArrowLeft, ArrowRight, Bell, CalendarDays, Check, CircleDollarSign, Clock3, Copy, ExternalLink,
+  FileText, ImagePlus, ListChecks, Loader2, Mail, Plus, Trash2, UploadCloud, UserRound, Users, X,
 } from "lucide-react";
 import {
   studioCreateBookingEvent, studioCreateBookingService, studioDeleteBookingEvent,
-  studioDeleteBookingService, studioUpdateBookingEvent, studioUpdateBookingService,
-  studioUpdateBookingSettings, studioUploadSessionCover,
-  type StudioBookings, type StudioSession, type StudioSessionType,
+  studioDeleteBookingService, studioUpdateBookingEvent, studioUpdateBookingService, studioCreateBookingCoworker, studioUpdateBookingCoworker,
+  studioUpdateBookingSettings, studioUploadSessionCover, studioNotifyBookingCoworkers,
+  studioAcceptBookingCollaboration, studioDeclineBookingCollaboration,
+  studioList, studioUseTemplate, studioSendInvoice, studioSendContract,
+  type StudioBookings, type StudioSession, type StudioSessionType, type StudioRecord, type StudioEventParticipant,
 } from "@/actions/studio";
 
 const BASE = "/dashboard/studio-management";
@@ -49,17 +52,19 @@ function dateKey(value: string | Date) {
 }
 
 export function StudioBookingsPage({
-  page, data, refresh, notify, sessionTypeId,
+  page, data, refresh, notify, sessionTypeId, contacts = [], projects = [],
 }: {
   page: string; data: StudioBookings | null; refresh: () => Promise<void>; notify: (message: string) => void; sessionTypeId?: string;
+  contacts?: StudioRecord[]; projects?: StudioRecord[];
 }) {
   const router = useRouter();
   const [savedService, setSavedService] = useState<StudioSessionType | null>(null);
   const [sharingService, setSharingService] = useState<StudioSessionType | null>(null);
   const [calendarSyncOpen,setCalendarSyncOpen] = useState(false);
-  const [calendarFilter,setCalendarFilter] = useState<"all"|"confirmed"|"pending"|"events">("all");
+  const [respondingInvitationId, setRespondingInvitationId] = useState<string | null>(null);
+  const [calendarFilter,setCalendarFilter] = useState<"all"|"confirmed"|"pending"|"completed"|"cancelled"|"events">("all");
   const [selectedCalendarDate,setSelectedCalendarDate] = useState<Date|null>(null);
-  const [sessionEditor, setSessionEditor] = useState<StudioSession | "new" | "block" | null>(null);
+  const [sessionEditor, setSessionEditor] = useState<StudioSession | "new" | "event" | "block" | null>(null);
   const [newSessionServiceId, setNewSessionServiceId] = useState("");
   const [selectedTab, setSelectedTab] = useState("All Sessions");
   const [view, setView] = useState<"month" | "week" | "day">("month");
@@ -111,7 +116,7 @@ export function StudioBookingsPage({
     } catch (e) { setError(e instanceof Error ? e.message : "Could not update session"); }
   };
   const removeService = async (item: StudioSessionType) => {
-    if (!window.confirm("Delete this session type? Existing bookings will remain.")) return;
+    if (!(await confirmAction("Delete this session type? Existing bookings will remain."))) return;
     try { await studioDeleteBookingService(item._id); notify("Session type deleted"); await refresh(); }
     catch (e) { setError(e instanceof Error ? e.message : "Delete failed"); }
   };
@@ -130,8 +135,28 @@ export function StudioBookingsPage({
     if (calendarFilter === "events") return s.kind === "event";
     if (calendarFilter === "confirmed") return s.status === "confirmed";
     if (calendarFilter === "pending") return s.status === "pending";
+    if (calendarFilter === "completed") return s.status === "completed";
+    if (calendarFilter === "cancelled") return s.status === "cancelled";
     return true;
   });
+  const respondToCollaborationInvitation = async (id: string, action: "accept" | "decline") => {
+    setRespondingInvitationId(id);
+    setError("");
+    try {
+      if (action === "accept") {
+        await studioAcceptBookingCollaboration(id);
+        notify("Collaboration accepted. The event is now on your calendar.");
+      } else {
+        await studioDeclineBookingCollaboration(id);
+        notify("Collaboration invitation declined");
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not respond to collaboration invitation");
+    } finally {
+      setRespondingInvitationId(null);
+    }
+  };
   const navigateCalendar=(direction:number)=>{
     if(view==="month")setMonthDate(new Date(monthDate.getFullYear(),monthDate.getMonth()+direction,1));
     else {const day=new Date(monthDate);day.setDate(day.getDate()+(view==="week"?7:1)*direction);setMonthDate(day);}
@@ -169,6 +194,7 @@ export function StudioBookingsPage({
 
   return (
     <div className="space-y-8">
+      {page==="collaborations"&&<CollaborationManagementPage data={data} respondingId={respondingInvitationId} onRespond={respondToCollaborationInvitation} onEditEvent={event=>setSessionEditor(event)}/>}
       {page === "session-types" && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-4"><h1 className={heading}>Session Types</h1>
@@ -202,6 +228,7 @@ export function StudioBookingsPage({
             <div className="flex items-center gap-6"><h1 className={heading}>Sessions</h1><input className={INPUT+" max-w-xs"} placeholder="Search email or client name" value={filter} onChange={(e)=>setFilter(e.target.value)}/></div>
             <button className={BTN} onClick={()=>{setNewSessionServiceId("");setSessionEditor("new");}}><Plus className="size-4"/> New Session</button>
           </div>
+          <CollaborationInvitations invitations={data?.invitations || []} respondingId={respondingInvitationId} onRespond={respondToCollaborationInvitation}/>
           <div className="flex flex-wrap gap-7 border-b border-[#f0eef1]">
             {["All Sessions","Upcoming","Inquiry","Awaiting Client","Past","Cancelled"].map((tab) =>
               <button key={tab} onClick={()=>setSelectedTab(tab)} className={"border-b-2 pb-3 text-[13px] " + (tab===selectedTab?"border-[#6337d8] font-semibold text-[#18151e]":"border-transparent text-[#777]")}>{tab}</button>)}
@@ -217,10 +244,14 @@ export function StudioBookingsPage({
                   <td className="space-x-3 text-right whitespace-nowrap"><button className="text-[#6337d8]" onClick={()=>router.push(BASE+"/session-types/"+encodeURIComponent(service._id))}>Edit type</button><button className="text-[#6337d8]" onClick={()=>setSharingService(service)}>{service.bookingVisibility==="private"?"Invite":"Share"}</button></td>
                 </tr>)}
                 {filtered.map((s)=><tr key={s._id} className="border-b border-[#eee]">
-                  <td className="py-5 font-medium">{s.title}<div className="text-xs font-normal text-[#999]">{s.serviceName || s.kind}</div></td>
+                  <td className="py-5 font-medium">{s.title}<div className="text-xs font-normal text-[#999]">{s.shared ? "Shared by " + s.sharedBy : s.serviceName || s.kind}</div></td>
                   <td>{s.clientName||"—"}</td><td>{when(s.startAt)}</td>
-                  <td><select value={s.status} onChange={(e)=>void changeStatus(s,e.target.value)} className="border-0 bg-[#f7f6fa] px-2 py-2 text-xs"><option value="pending">Inquiry</option><option value="awaiting-client">Awaiting Client</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></td>
-                  <td className="space-x-3 text-right"><button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>Edit</button><button className="text-[#aa9faf]" onClick={async()=>{if(window.confirm("Delete this event?")){await studioDeleteBookingEvent(s._id);await refresh();}}}>Delete</button></td>
+                  <td>{s.shared
+                    ? <span className="inline-flex px-2.5 py-1.5 text-xs font-semibold text-white" style={{backgroundColor:s.sharedColor || "#6652bd"}}>Shared event</span>
+                    : <select value={s.status} onChange={(e)=>void changeStatus(s,e.target.value)} className="border-0 bg-[#f7f6fa] px-2 py-2 text-xs"><option value="pending">Inquiry</option><option value="awaiting-client">Awaiting Client</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select>}</td>
+                  <td className="space-x-3 text-right">{s.shared
+                    ? <button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>View</button>
+                    : <><button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>Edit</button><button className="text-[#aa9faf]" onClick={async()=>{if((await confirmAction("Delete this event?"))){await studioDeleteBookingEvent(s._id);await refresh();}}}>Delete</button></>}</td>
                 </tr>)}
               </tbody>
             </table></div>}
@@ -230,7 +261,8 @@ export function StudioBookingsPage({
       {page === "calendar" && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-4"><h1 className={heading}>Calendar</h1>
-            <div className="flex gap-3"><button className={OUT} onClick={()=>setSessionEditor("block")}>Block Off Time</button>
+            <div className="flex flex-wrap gap-3"><button className={OUT} onClick={()=>setSessionEditor("block")}>Block Off Time</button>
+              <button className={OUT} onClick={()=>setSessionEditor("event")}><Plus className="size-4"/> New Event</button>
               <button className={BTN} onClick={()=>setCalendarSyncOpen(true)}>Calendar Sync</button></div></div>
           <div className="flex flex-wrap items-center justify-between gap-4 text-sm">
             <div className="flex items-center gap-4">
@@ -242,22 +274,26 @@ export function StudioBookingsPage({
             <div className="flex border border-[#eee]">{(["day","week","month"] as const).map((x)=><button key={x} onClick={()=>setView(x)} className={"px-4 py-2 text-xs font-semibold uppercase "+(view===x?"bg-[#f2eeff] text-[#6337d8]":"text-[#777]")}>{x}</button>)}</div>
             <label className="flex items-center gap-2 text-xs text-[#777]">Filter
               <select className="h-9 border border-[#eee] px-2" value={calendarFilter} onChange={e=>setCalendarFilter(e.target.value as typeof calendarFilter)}>
-                <option value="all">All</option><option value="confirmed">Confirmed</option><option value="pending">Pending</option><option value="events">Events / blocked time</option>
+                <option value="all">All</option><option value="confirmed">Confirmed</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="events">Events / blocked time</option>
               </select>
             </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#777]">
+            <span className="inline-flex items-center gap-2"><span className="size-2.5 bg-[#eee9ff]"/> Your events</span>
+            <span className="inline-flex items-center gap-2"><span className="size-2.5" style={{backgroundColor:"#6652bd"}}/> Shared events (accepted invitations)</span>
           </div>
           <div className="border border-[#e8e5eb]">
             {view==="month" ? <>
               <div className="grid grid-cols-7">{weekdays.map((day)=><div key={day} className="border-r border-b py-2 text-center text-[10px] font-semibold uppercase tracking-[.1em] text-[#98949f]">{day}</div>)}</div>
               <div className="grid grid-cols-7">{calendarDays.map((day,i)=>(
                 <div key={i} className={"min-h-[125px] border-r border-b p-2 text-left align-top hover:bg-[#faf8ff] "+(day.getMonth()!==monthDate.getMonth()?"bg-[#fcfcfd] text-[#b9b6bc]":"")}>
-                  <button className="grid size-6 place-items-center rounded-full text-xs hover:bg-[#f4eaff]" aria-label={"Add event on "+dateKey(day)} onClick={()=>{setSelectedCalendarDate(day);setMonthDate(day);setSessionEditor("new");}}>{day.getDate()}</button>
-                  <div className="mt-2 space-y-1">{calendarSessions(day).slice(0,3).map((s)=><button key={s._id} onClick={()=>setSessionEditor(s)} className="block w-full truncate bg-[#eee9ff] px-1.5 py-1 text-left text-[10px] text-[#5434ac]" title={s.title}>{s.title}</button>)}
+                  <button className="grid size-6 place-items-center rounded-full text-xs hover:bg-[#f4eaff]" aria-label={"Add event on "+dateKey(day)} onClick={()=>{setSelectedCalendarDate(day);setMonthDate(day);setSessionEditor("event");}}>{day.getDate()}</button>
+                  <div className="mt-2 space-y-1">{calendarSessions(day).slice(0,3).map((s)=><button key={s._id} onClick={()=>setSessionEditor(s)} className={"block w-full truncate px-1.5 py-1 text-left text-[10px] " + (s.shared ? "text-white" : "bg-[#eee9ff] text-[#5434ac]")} style={s.shared ? {backgroundColor:s.sharedColor || "#6652bd"} : undefined} title={s.shared ? "Shared by " + s.sharedBy + ": " + s.title : s.title}>{new Date(s.startAt).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})} · {s.title}</button>)}
                     {calendarSessions(day).length>3&&<span className="text-[10px] text-[#777]">+{calendarSessions(day).length-3} more</span>}</div>
                 </div>
               ))}</div>
             </>:<div className="space-y-2 p-5">{(view==="day" ? [monthDate] : Array.from({length:7},(_,i)=>{const d=new Date(monthDate);d.setDate(d.getDate()-d.getDay()+i);return d;})).map((day)=><div key={dateKey(day)} className="flex min-h-14 gap-4 border-b py-2"><div className="w-28 shrink-0 text-xs font-semibold">{day.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})}</div>
-              <div className="flex-1 space-y-1">{calendarSessions(day).length ? calendarSessions(day).map((s)=><button onClick={()=>setSessionEditor(s)} key={s._id} className="block w-full bg-[#f4efff] p-2 text-left text-xs text-[#5131a3]">{when(s.startAt).split(",").pop()} · {s.title}</button>):<span className="text-xs text-[#bbb]">No sessions</span>}</div>
+              <div className="flex-1 space-y-1">{calendarSessions(day).length ? calendarSessions(day).map((s)=><button onClick={()=>setSessionEditor(s)} key={s._id} className={"block w-full p-2 text-left text-xs " + (s.shared ? "text-white" : "bg-[#f4efff] text-[#5131a3]")} style={s.shared ? {backgroundColor:s.sharedColor || "#6652bd"} : undefined} title={s.shared ? "Shared by " + s.sharedBy : s.title}>{when(s.startAt).split(",").pop()} · {s.title}{s.shared ? " · Shared" : ""}</button>):<span className="text-xs text-[#bbb]">No sessions</span>}</div>
             </div>)}</div>}
           </div>
         </>
@@ -338,11 +374,132 @@ export function StudioBookingsPage({
         </>
       )}
       {error&&<p role="alert" className="bg-red-50 p-4 text-sm text-red-700">{error}</p>}
-      {sessionEditor && <SessionEditor initial={typeof sessionEditor==="object"?sessionEditor:null} initialDate={selectedCalendarDate} block={sessionEditor==="block"} services={services} defaultServiceId={newSessionServiceId} onClose={()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");}} onSaved={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");notify("Session saved");await refresh();}}/>}
+      {sessionEditor && <SessionEditor key={typeof sessionEditor==="object"?sessionEditor._id:String(sessionEditor)} openCollaborators={page==="collaborations"} initial={typeof sessionEditor==="object"?(sessions.find(event=>event._id===sessionEditor._id)||sessionEditor):null} initialDate={selectedCalendarDate} block={sessionEditor==="block"} newEvent={sessionEditor==="event"} services={services} coworkers={data.coworkers||[]} contacts={contacts} projects={projects} events={sessions} templates={data.templates||[]} notify={notify} refresh={refresh} defaultServiceId={newSessionServiceId} onClose={()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");}} onSaved={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");notify("Calendar item saved");await refresh();}} onDeleted={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");notify("Event deleted");await refresh();}}/>}
       {sharingService&&<StudioSessionShare service={sharingService} data={data} onClose={()=>setSharingService(null)} onChanged={refresh}/>}
       {calendarSyncOpen&&<StudioCalendarSync onClose={()=>setCalendarSyncOpen(false)}/>}
     </div>
   );
+}
+
+function CollaborationInvitations({ invitations, respondingId, onRespond }: {
+  invitations: NonNullable<StudioBookings["invitations"]>;
+  respondingId: string | null;
+  onRespond: (id: string, action: "accept" | "decline") => void | Promise<void>;
+}) {
+  if (!invitations.length) return null;
+  return (
+    <section className="space-y-3 border border-[#e8e4ef] bg-white p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[#292532]">Collaboration invitations</h2>
+          <p className="mt-1 text-xs text-[#898391]">Other Gallerista studios have invited you to work on these events. Accept to add an event to your calendar.</p>
+        </div>
+        <span className="inline-flex items-center bg-[#f2effa] px-2.5 py-1 text-[11px] font-semibold text-[#6337d8]">{invitations.length} pending</span>
+      </div>
+      <div className="divide-y divide-[#eeeaf1]">
+        {invitations.map((invitation) => (
+          <div key={invitation._id} className="flex flex-wrap items-center justify-between gap-4 py-3 first:pt-1 last:pb-1">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-[#302b38]">{invitation.eventTitle}</p>
+              <p className="mt-1 text-xs text-[#77717f]">{invitation.ownerName} · {when(invitation.startAt)}</p>
+              {invitation.location && <p className="mt-1 truncate text-xs text-[#999]">{invitation.location}</p>}
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <button type="button" className={BTN} disabled={respondingId !== null} onClick={() => void onRespond(invitation._id, "accept")}>{respondingId === invitation._id ? "Please wait…" : "Accept"}</button>
+              <button type="button" className={OUT} disabled={respondingId !== null} onClick={() => void onRespond(invitation._id, "decline")}>Decline</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CollaborationManagementPage({ data, respondingId, onRespond, onEditEvent }: {
+  data: StudioBookings;
+  respondingId: string | null;
+  onRespond: (id: string, action: "accept" | "decline") => void | Promise<void>;
+  onEditEvent: (event: StudioSession) => void;
+}) {
+  const [tab, setTab] = useState<"received" | "sent">("sent");
+  const received = data.invitations || [];
+  const accepted = data.events.filter((event) => event.shared);
+  const sent = data.events.filter((event) => !event.shared)
+    .flatMap((event) => (event.collaboratorStatuses || []).map((status) => ({ event, status })))
+    .sort((a, b) => new Date(a.event.startAt).getTime() - new Date(b.event.startAt).getTime());
+  const statusLabel = (status: string, recipientType: string) => {
+    if (status === "pending") return recipientType === "member" ? "Awaiting acceptance" : "Invitation pending";
+    if (status === "accepted") return "Accepted";
+    if (status === "declined") return "Declined";
+    if (status === "sent") return "Email sent";
+    if (status === "failed") return "Email failed";
+    return status;
+  };
+  const statusStyle = (status: string) => status === "accepted" || status === "sent"
+    ? "bg-[#e8f6ef] text-[#16764a]"
+    : status === "failed" || status === "declined"
+      ? "bg-[#fff0f0] text-[#b94b55]"
+      : "bg-[#f2effa] text-[#6337d8]";
+  return <div className="space-y-7">
+    <div className="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <h1 className={heading}>Collaborations</h1>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-[#898391]">Manage your event collaborators, agreed payments and invitations from other studios.</p>
+      </div>
+      <div className="flex gap-2">
+        <button type="button" className={tab === "received" ? BTN : OUT} onClick={() => setTab("received")}>Received <span className="ml-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px]">{received.length}</span></button>
+        <button type="button" className={tab === "sent" ? BTN : OUT} onClick={() => setTab("sent")}>Sent <span className="ml-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px]">{sent.length}</span></button>
+      </div>
+    </div>
+
+    {tab === "received" ? <div className="space-y-6">
+      {received.length ? <CollaborationInvitations invitations={received} respondingId={respondingId} onRespond={onRespond}/> :
+        <div className="border border-dashed border-[#e8e4ef] bg-white px-6 py-12 text-center">
+          <Users className="mx-auto size-8 text-[#a69bb8]"/>
+          <h2 className="mt-4 text-sm font-semibold text-[#302b38]">No pending invitations</h2>
+          <p className="mt-2 text-xs text-[#898391]">When another Gallerista studio invites you to collaborate, the invitation will appear here.</p>
+        </div>}
+      {accepted.length > 0 && <section className="space-y-3">
+        <h2 className="text-sm font-semibold text-[#302b38]">Accepted collaborations</h2>
+        <div className="divide-y divide-[#eeeaf1] border border-[#e8e4ef] bg-white px-5">
+          {accepted.map((event) => <div key={event._id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-[#302b38]">{event.title}</p>
+              <p className="mt-1 text-xs text-[#898391]">{event.sharedBy || "Another Gallerista studio"} · {when(event.startAt)}{event.location ? " · " + event.location : ""}</p>
+            </div>
+            <span className="bg-[#e8f6ef] px-2.5 py-1.5 text-[10px] font-semibold text-[#16764a]">Accepted · On calendar</span>
+          </div>)}
+        </div>
+      </section>}
+    </div> : <section className="space-y-3">
+      <div>
+        <h2 className="text-sm font-semibold text-[#302b38]">Invitations sent to collaborators</h2>
+        <p className="mt-1 text-xs text-[#898391]">Member invitations require acceptance. External collaborators receive an email without a dashboard button.</p>
+      </div>
+      {sent.length ? <div className="overflow-x-auto border border-[#e8e4ef] bg-white">
+        <table className="w-full min-w-[900px] text-left text-xs">
+          <thead><tr className="border-b border-[#eeeaf1] text-[10px] uppercase tracking-wide text-[#96909d]">
+            <th className="px-4 py-3 font-semibold">Event</th><th className="px-4 py-3 font-semibold">Collaborator</th><th className="px-4 py-3 font-semibold">Type</th><th className="px-4 py-3 font-semibold">Invitation status</th><th className="px-4 py-3 font-semibold">Email delivery</th><th className="px-4 py-3 font-semibold">Agreed payment</th><th className="px-4 py-3 font-semibold">Actions</th>
+          </tr></thead>
+          <tbody>{sent.map(({ event, status }, index) => <tr key={event._id + ":" + status.coworkerId + ":" + index} className="border-b border-[#f0edf3] last:border-0">
+            <td className="px-4 py-4"><p className="font-semibold text-[#302b38]">{event.title}</p><p className="mt-1 text-[10px] text-[#999]">{when(event.startAt)}</p></td>
+            <td className="px-4 py-4"><p className="font-semibold text-[#302b38]">{status.recipientName}</p><p className="mt-1 text-[10px] text-[#898391]">{status.recipientEmail}</p>{data.coworkers.find(person=>person._id===status.coworkerId)?.phone&&<p className="mt-1 text-[10px] text-[#898391]">{data.coworkers.find(person=>person._id===status.coworkerId)?.phone}</p>}</td>
+            <td className="px-4 py-4">{status.recipientType === "member" ? "Gallerista member" : "External collaborator"}</td>
+            <td className="px-4 py-4"><span className={"inline-flex px-2.5 py-1.5 text-[10px] font-semibold " + statusStyle(status.status)}>{statusLabel(status.status, status.recipientType)}</span></td>
+            <td className="px-4 py-4"><span className={"inline-flex px-2.5 py-1.5 text-[10px] font-semibold " + statusStyle(status.emailStatus)}>{status.emailStatus === "sent" ? "Sent" : status.emailStatus === "failed" ? "Failed" : "Pending"}</span>
+              {status.emailError && <p className="mt-1 max-w-[220px] text-[10px] text-[#b94b55]">{status.emailError}</p>}
+            </td>
+            <td className="px-4 py-4">{(()=>{const payment=event.collaboratorPayments?.find(p=>p.coworkerId===status.coworkerId);return payment?money(payment.amount,payment.currency):"Not set";})()}</td>
+            <td className="px-4 py-4"><button type="button" className="font-semibold text-[#6337d8] hover:underline" onClick={()=>onEditEvent(event)}>Manage</button></td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <div className="border border-dashed border-[#e8e4ef] bg-white px-6 py-12 text-center">
+        <Mail className="mx-auto size-8 text-[#a69bb8]"/>
+        <h2 className="mt-4 text-sm font-semibold text-[#302b38]">No invitations sent yet</h2>
+        <p className="mt-2 text-xs text-[#898391]">Assign a collaborator to an event and save it. Their invitation and delivery status will appear here.</p>
+      </div>}
+    </section>}
+  </div>;
 }
 
 function EmptyBooking({ icon, title, text, action, onClick }: { icon:string; title:string; text:string; action:string; onClick:()=>void }) {
@@ -728,39 +885,630 @@ function ServiceEditor({ initial, publicIdentifier, timezone, defaultAvailabilit
   );
 }
 
-function SessionEditor({ initial, initialDate, block, services, defaultServiceId, onClose, onSaved }: {initial:StudioSession|null;initialDate:Date|null;block:boolean;services:StudioSessionType[];defaultServiceId?:string;onClose:()=>void;onSaved:()=>Promise<void>}) {
-  const chosenStart=initialDate?new Date(initialDate.getFullYear(),initialDate.getMonth(),initialDate.getDate(),9,0):new Date();
-  const chosenEnd=new Date(chosenStart.getTime()+60*60*1000);
-  const [form,setForm]=useState({
-    title:initial?.title||(block?"Blocked time":services.find((service)=>service._id===defaultServiceId)?.name||""),kind:initial?.kind||(block?"event":"booking"),
-    status:initial?.status||"confirmed",startAt:dateValue(initial?.startAt)||dateValue(chosenStart.toISOString()),
-    endAt:dateValue(initial?.endAt)||dateValue(chosenEnd.toISOString()),
-    clientName:initial?.clientName||"",clientEmail:initial?.clientEmail||"",clientPhone:initial?.clientPhone||"",
-    serviceId:initial?.serviceId||defaultServiceId||"",serviceName:initial?.serviceName||services.find((service)=>service._id===defaultServiceId)?.name||"",location:initial?.location||"",notes:initial?.notes||"",
-    allDay:initial?.allDay||false,
+function SessionEditor({ initial, initialDate, block, newEvent, services, coworkers, contacts, projects, events, templates, notify, refresh, defaultServiceId, onClose, onSaved, onDeleted, openCollaborators=false }: {
+  openCollaborators?:boolean;
+  initial: StudioSession | null; initialDate: Date | null; block: boolean; newEvent: boolean;
+  services: StudioSessionType[]; coworkers: NonNullable<StudioBookings["coworkers"]>;
+  contacts: StudioRecord[]; projects: StudioRecord[]; events: StudioSession[]; templates: StudioRecord[];
+  notify: (message: string) => void; refresh: () => Promise<void>; defaultServiceId?: string; onClose: () => void; onSaved: () => Promise<void>; onDeleted: () => Promise<void>;
+}) {
+  type TabKey = "details" | "notes" | "collaborators" | "participants" | "finance" | "documents";
+  const chosenStart = initialDate
+    ? new Date(initialDate.getFullYear(), initialDate.getMonth(), initialDate.getDate(), 9, 0)
+    : new Date();
+  const chosenEnd = new Date(chosenStart.getTime() + 60 * 60 * 1000);
+  const defaultMemberTemplate = templates.find((template) => template.type === "collaborator-member" && template.details?.defaultFor === true);
+  const defaultExternalTemplate = templates.find((template) => template.type === "collaborator-external" && template.details?.defaultFor === true);
+  const [tab, setTab] = useState<TabKey>(openCollaborators?"collaborators":"details");
+  const [form, setForm] = useState({
+    title: initial?.title || (block ? "Blocked time" : services.find((service) => service._id === defaultServiceId)?.name || ""),
+    kind: initial?.kind || ((block || newEvent) ? "event" : "booking"),
+    eventType: initial?.eventType || "other",
+    eventPeriod: initial?.eventPeriod || (initial?.allDay ? "full-day" : "custom"),
+    activity: initial?.activity || "",
+    description: initial?.description || "",
+    status: initial?.status || "confirmed",
+    startAt: dateValue(initial?.startAt) || dateValue(chosenStart.toISOString()),
+    endAt: dateValue(initial?.endAt) || dateValue(chosenEnd.toISOString()),
+    clientName: initial?.clientName || "",
+    clientEmail: initial?.clientEmail || "",
+    clientPhone: initial?.clientPhone || "",
+    contactId: initial?.contactId || "",
+    projectId: initial?.projectId || "",
+    relatedEventId: initial?.relatedEventId || "",
+    serviceId: initial?.serviceId || defaultServiceId || "",
+    serviceName: initial?.serviceName || services.find((service) => service._id === defaultServiceId)?.name || "",
+    coworkerIds: initial?.coworkerIds || [],
+    collaboratorPayments: initial?.collaboratorPayments?.map((payment) => ({ ...payment })) || [],
+    collaboratorMemberTemplateId: templates.some(template=>template.type==="collaborator-member"&&template._id===initial?.collaboratorMemberTemplateId) ? initial?.collaboratorMemberTemplateId||"" : "",
+    collaboratorExternalTemplateId: templates.some(template=>template.type==="collaborator-external"&&template._id===initial?.collaboratorExternalTemplateId) ? initial?.collaboratorExternalTemplateId||"" : "",
+    participants: initial?.participants?.map((person) => ({ ...person })) || [],
+    location: initial?.location || "",
+    notes: initial?.notes || "",
+    amount: initial?.amount || 0,
+    currency: initial?.currency || "EUR",
+    paymentStatus: initial?.paymentStatus || "unpaid",
+    depositAmount: initial?.depositAmount || 0,
+    allDay: initial?.allDay || false,
   });
-  const [error,setError]=useState("");const [saving,setSaving]=useState(false);
-  const save=async(e:FormEvent)=>{e.preventDefault();setError("");setSaving(true);try{
-    const payload={...form,startAt:new Date(form.startAt).toISOString(),endAt:new Date(form.endAt).toISOString()};
-    if(initial)await studioUpdateBookingEvent(initial._id,payload);
-    else await studioCreateBookingEvent(payload);
-    await onSaved();
-  }catch(err){setError(err instanceof Error?err.message:"Could not save event");}finally{setSaving(false);}};
-  return <div className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-[#17131f]/45 px-4 py-10" role="dialog" aria-modal="true" aria-label="Session editor">
-    <form onSubmit={(e)=>void save(e)} className="w-full max-w-[620px] space-y-5 bg-white px-7 py-7 shadow-xl sm:px-10">
-      <div className="flex items-center justify-between"><h2 className="text-xl font-semibold">{block?"Block Off Time":initial?"Edit Session":"New Session"}</h2><button type="button" onClick={onClose}><X className="size-5"/></button></div>
-      <label className="block space-y-2 text-xs font-medium">Session title<input className={INPUT} required value={form.title} onChange={(e)=>setForm({...form,title:e.target.value})}/></label>
-      <div className="grid gap-4 sm:grid-cols-2"><label className="block space-y-2 text-xs font-medium">Starts<input type="datetime-local" required className={INPUT} value={form.startAt} onChange={(e)=>setForm({...form,startAt:e.target.value})}/></label>
-        <label className="block space-y-2 text-xs font-medium">Ends<input type="datetime-local" required className={INPUT} value={form.endAt} onChange={(e)=>setForm({...form,endAt:e.target.value})}/></label></div>
-      {!block&&<>
-        <label className="block space-y-2 text-xs font-medium">Session type<select className={INPUT} value={form.serviceId} onChange={(e)=>{const s=services.find(x=>x._id===e.target.value);setForm({...form,serviceId:e.target.value,serviceName:s?.name||"",title:form.title||s?.name||""})}}><option value="">Unassigned</option>{services.map(s=><option key={s._id} value={s._id}>{s.name}</option>)}</select></label>
-        <div className="grid gap-4 sm:grid-cols-2"><label className="block space-y-2 text-xs font-medium">Client name<input className={INPUT} value={form.clientName} onChange={(e)=>setForm({...form,clientName:e.target.value})}/></label><label className="block space-y-2 text-xs font-medium">Client email<input className={INPUT} type="email" value={form.clientEmail} onChange={(e)=>setForm({...form,clientEmail:e.target.value})}/></label></div>
-        <label className="block space-y-2 text-xs font-medium">Status<select className={INPUT} value={form.status} onChange={(e)=>setForm({...form,status:e.target.value as StudioSession["status"]})}>{["pending","awaiting-client","confirmed","completed","cancelled"].map(v=><option value={v} key={v}>{v==="pending"?"Inquiry":v.replace("-"," ")}</option>)}</select></label>
-      </>}
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.allDay} onChange={e=>setForm({...form,allDay:e.target.checked})}/> All-day event</label>
-      <label className="block space-y-2 text-xs font-medium">Location<input className={INPUT} value={form.location} onChange={(e)=>setForm({...form,location:e.target.value})}/></label>
-      <label className="block space-y-2 text-xs font-medium">Notes<textarea className="min-h-20 w-full border p-3 text-sm" value={form.notes} onChange={(e)=>setForm({...form,notes:e.target.value})}/></label>
-      {error&&<p className="text-sm text-red-600" role="alert">{error}</p>}
-      <div className="flex justify-end gap-3 pt-3"><button type="button" className={OUT} onClick={onClose}>Cancel</button><button className={BTN} disabled={saving}>{saving?"Saving…":"Save Session"}</button></div>
-    </form></div>;
+  const [team, setTeam] = useState(coworkers);
+  const [addColleague, setAddColleague] = useState(false);
+  const [colleagueForm, setColleagueForm] = useState({ name: "", email: "", phone: "", role: "Photographer", payment: "" });
+  const [phoneDrafts, setPhoneDrafts] = useState<Record<string,string>>({});
+  const [savingPhoneId, setSavingPhoneId] = useState<string|null>(null);
+  const [addingColleague, setAddingColleague] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notifying, setNotifying] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [error, setError] = useState("");
+  const [linkedDocuments, setLinkedDocuments] = useState<StudioRecord[]>([]);
+  const [selectedDocumentTemplateId, setSelectedDocumentTemplateId] = useState("");
+  const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
+
+  const eventTypeOptions = [
+    ["wedding-baptism", "Wedding & Baptism"], ["wedding", "Wedding"], ["baptism", "Baptism"],
+    ["portrait", "Portrait"], ["commercial", "Commercial"], ["family", "Family"],
+    ["event", "Event"], ["meeting", "Meeting"], ["personal", "Personal"], ["other", "Other"],
+  ];
+  const knownEventType = eventTypeOptions.some(([value]) => value === form.eventType);
+  const previousEvents = events.filter((event) => event._id !== initial?._id &&
+    (!form.contactId || event.contactId === form.contactId || event.clientEmail === form.clientEmail));
+  const documentTemplates = templates.filter((template) =>
+    ['contract', 'invoice', 'quote', 'questionnaire'].includes(template.type));
+  const collaboratorMemberTemplates = templates.filter((template) => template.type === 'collaborator-member');
+  const collaboratorExternalTemplates = templates.filter((template) => template.type === 'collaborator-external');
+
+  const refreshLinkedDocuments = async () => {
+    if (!initial?._id) return;
+    const [invoices, documents, messages] = await Promise.all([
+      studioList('invoices', { eventId: initial._id, limit: 100 }),
+      studioList('documents', { eventId: initial._id, limit: 100 }),
+      studioList('messages', { eventId: initial._id, limit: 100 }),
+    ]);
+    setLinkedDocuments([...invoices.items, ...documents.items, ...messages.items].sort(
+      (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
+    ));
+  };
+  useEffect(() => {
+    let active = true;
+    if (!initial?._id) return () => { active = false; };
+    void Promise.all([
+      studioList('invoices', { eventId: initial._id, limit: 100 }),
+      studioList('documents', { eventId: initial._id, limit: 100 }),
+      studioList('messages', { eventId: initial._id, limit: 100 }),
+    ]).then(([invoices, documents, messages]) => {
+      if (active) setLinkedDocuments([...invoices.items, ...documents.items, ...messages.items].sort(
+        (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
+      ));
+    }).catch((err) => {
+      if (active) setError(err instanceof Error ? err.message : 'Could not load event documents');
+    });
+    return () => { active = false; };
+  }, [initial?._id]);
+
+  const createColleague = async () => {
+    if (!colleagueForm.name.trim() || !colleagueForm.email.trim()) {
+      setError("Enter both a colleague name and email address to invite them.");
+      return;
+    }
+    setAddingColleague(true);
+    setError("");
+    try {
+      const { payment, ...contact } = colleagueForm;
+      const amount=payment.trim()===""?null:Number(payment);
+      if(amount!==null&&(!Number.isFinite(amount)||amount<0||amount>100000000))throw new Error("Enter a valid optional collaborator payment.");
+      const created = await studioCreateBookingCoworker(contact);
+      setTeam((current) => [...current, created]);
+      setForm((current) => ({
+        ...current, coworkerIds: [...current.coworkerIds, created._id],
+        collaboratorPayments: amount===null?current.collaboratorPayments:[...current.collaboratorPayments,{coworkerId:created._id,amount,currency:current.currency||"EUR"}],
+      }));
+      setColleagueForm({ name: "", email: "", phone: "", role: "Photographer", payment: "" });
+      setAddColleague(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add colleague");
+    } finally {
+      setAddingColleague(false);
+    }
+  };
+
+  const saveCollaboratorPhone = async (coworkerId:string) => {
+    const phone=phoneDrafts[coworkerId];
+    if(phone===undefined)return;
+    setSavingPhoneId(coworkerId);setError("");
+    try{
+      const updated=await studioUpdateBookingCoworker(coworkerId,{phone:phone.trim()});
+      setTeam(current=>current.map(person=>person._id===coworkerId?{...person,...updated}:person));
+      setPhoneDrafts(current=>{const next={...current};delete next[coworkerId];return next;});
+      notify("Collaborator phone saved");
+    }catch(err){setError(err instanceof Error?err.message:"Could not save collaborator phone");}
+    finally{setSavingPhoneId(null);}
+  };
+
+  const updateCollaboratorPayment = (coworkerId: string, rawAmount: string) => {
+    const amount = rawAmount.trim() === "" ? null : Number(rawAmount);
+    if(amount!==null&&(!Number.isFinite(amount)||amount<0||amount>100000000))return;
+    setForm(current=>{
+      const existing = current.collaboratorPayments.filter(payment=>payment.coworkerId!==coworkerId);
+      return {
+        ...current,
+        collaboratorPayments: amount === null ? existing : [
+          ...existing,
+          { coworkerId, amount, currency: current.currency || "EUR" },
+        ],
+      };
+    });
+  };
+
+  const updateParticipant = (index: number, key: keyof StudioEventParticipant, value: string) => {
+    setForm((current) => ({
+      ...current,
+      participants: current.participants.map((person, personIndex) =>
+        personIndex === index ? { ...person, [key]: value } : person),
+    }));
+  };
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    const startAt = new Date(form.startAt);
+    const endAt = new Date(form.endAt);
+    if (!Number.isFinite(startAt.getTime()) || !Number.isFinite(endAt.getTime()) || endAt <= startAt) {
+      setError("The end date and time must be after the start date and time.");
+      setTab("details");
+      return;
+    }
+    setSaving(true);
+    try {
+      const changedPhones=Object.entries(phoneDrafts).filter(([id])=>form.coworkerIds.includes(id));
+      if(changedPhones.length){
+        const updated=await Promise.all(changedPhones.map(([id,phone])=>studioUpdateBookingCoworker(id,{phone:phone.trim()})));
+        setTeam(current=>current.map(person=>updated.find(next=>next._id===person._id)||person));
+        setPhoneDrafts(current=>{const next={...current};changedPhones.forEach(([id])=>delete next[id]);return next;});
+      }
+      const payload = {
+        ...form,
+        collaboratorPayments: form.collaboratorPayments.filter(payment=>form.coworkerIds.includes(payment.coworkerId)).map((payment) => ({
+          ...payment, currency: form.currency || "EUR",
+        })),
+        startAt: startAt.toISOString(),
+        endAt: endAt.toISOString(),
+        allDay: form.eventPeriod === "full-day" || form.allDay,
+      };
+      if (initial) await studioUpdateBookingEvent(initial._id, payload);
+      else await studioCreateBookingEvent(payload);
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save event");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const notifyCollaborators = async () => {
+    if (!initial) return;
+    setNotifying(true);
+    setError("");
+    try {
+      const result = await studioNotifyBookingCoworkers(initial._id);
+      if (result.failed) setError("Sent " + result.sent + " collaborator emails; " + result.failed + " failed. " + result.pending + " Gallerista invitations are awaiting acceptance.");
+      else notify(result.sent + " collaborator emails sent. " + result.pending + " Gallerista invitations are awaiting acceptance.");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not notify collaborators");
+    } finally {
+      setNotifying(false);
+    }
+  };
+
+  const createAndSendEventDocument = async () => {
+    if (!initial?._id || !selectedDocumentTemplateId) return;
+    const template = documentTemplates.find((item) => item._id === selectedDocumentTemplateId);
+    if (!template) {
+      setError("Choose a valid document template.");
+      return;
+    }
+    if (!form.contactId && !form.clientEmail.trim()) {
+      setError("Add a client email or link a client before sending a document.");
+      setTab("details");
+      return;
+    }
+    setCreatingFromTemplate(true);
+    setError("");
+    try {
+      const record = await studioUseTemplate(template._id, {
+        contactId: form.contactId,
+        email: form.clientEmail,
+        projectId: "",
+        eventId: initial._id,
+        currency: form.currency,
+      });
+      if (template.type === "invoice") await studioSendInvoice(record._id);
+      else await studioSendContract(record._id);
+      notify(template.type.charAt(0).toUpperCase() + template.type.slice(1) + " created and sent to the client");
+      setSelectedDocumentTemplateId("");
+      await refreshLinkedDocuments();
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create and send the document");
+      await refreshLinkedDocuments().catch(() => undefined);
+    } finally {
+      setCreatingFromTemplate(false);
+    }
+  };
+
+  const deleteEvent = async () => {
+    if (!initial) return;
+    setDeleting(true);
+    setError("");
+    try {
+      await studioDeleteBookingEvent(initial._id);
+      await onDeleted();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete event");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const completeEvent = async () => {
+    if (!initial) return;
+    setCompleting(true);
+    setError("");
+    try {
+      await studioUpdateBookingEvent(initial._id, { status: "completed" });
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not complete this event");
+    } finally {
+      setCompleting(false);
+    }
+  };
+
+  const tabs: Array<{ id: TabKey; label: string; icon: typeof CalendarDays }> = [
+    { id: "details", label: "Details", icon: CalendarDays },
+    { id: "notes", label: "Notes", icon: FileText },
+    { id: "collaborators", label: "Collaborators", icon: Users },
+    { id: "participants", label: "Participants", icon: UserRound },
+    { id: "finance", label: "Financials", icon: CircleDollarSign },
+    ...(initial ? [{ id: "documents" as const, label: "Client documents", icon: FileText }] : []),
+  ];
+  const visibleTabs = block ? tabs.slice(0, 2) : tabs;
+
+  if (initial?.shared) {
+    return (
+      <div className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-[#17131f]/55 px-3 py-5 sm:px-5 sm:py-8" role="dialog" aria-modal="true" aria-label="Shared calendar event">
+        <section className="w-full max-w-[680px] space-y-5 bg-white p-5 shadow-xl sm:p-7">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#96909e]">Shared calendar event</p>
+              <h2 className="mt-1 text-xl font-semibold text-[#25212d]">{initial.title}</h2>
+              <p className="mt-1 text-xs text-[#898391]">Shared by {initial.sharedBy}</p>
+            </div>
+            <span className="inline-flex shrink-0 px-3 py-1.5 text-[10px] font-semibold text-white" style={{backgroundColor:initial.sharedColor || "#6652bd"}}>Collaborator</span>
+          </div>
+          <div className="grid gap-3 border border-[#eeeaf1] p-4 sm:grid-cols-2">
+            <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Starts</p><p className="mt-1 text-sm font-medium text-[#302b38]">{when(initial.startAt)}</p></div>
+            <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Ends</p><p className="mt-1 text-sm font-medium text-[#302b38]">{when(initial.endAt)}</p></div>
+            <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Event type</p><p className="mt-1 text-sm font-medium text-[#302b38]">{initial.eventType || "Event"}</p></div>
+            <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Status</p><p className="mt-1 text-sm font-medium capitalize text-[#302b38]">{initial.status.replace("-", " ")}</p></div>
+            {initial.activity && <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Activity</p><p className="mt-1 text-sm font-medium text-[#302b38]">{initial.activity}</p></div>}
+            {initial.location && <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Location</p><p className="mt-1 text-sm font-medium text-[#302b38]">{initial.location}</p></div>}
+          </div>
+          {initial.description && <div><h3 className="text-xs font-semibold text-[#514b59]">Event description</h3><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#6f6977]">{initial.description}</p></div>}
+          <p className="border-l-2 border-[#6652bd] bg-[#f8f6fc] px-4 py-3 text-xs leading-5 text-[#706a79]">This event belongs to {initial.sharedBy}. You can view it in your calendar, but only the event owner can edit or delete it.</p>
+          <div className="flex justify-end border-t border-[#eeeaf1] pt-4"><button type="button" className={BTN} onClick={onClose}>Return to Calendar</button></div>
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-[#17131f]/55 px-3 py-5 sm:px-5 sm:py-8" role="dialog" aria-modal="true" aria-label="Event editor">
+      <form onSubmit={(event) => void save(event)} className="w-full max-w-[820px] space-y-5 bg-white p-5 shadow-xl sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#96909e]">Studio calendar</p>
+            <h2 className="mt-1 text-xl font-semibold text-[#25212d]">{block ? "Block Off Time" : initial ? "Edit Event" : newEvent ? "New Event" : "New Session"}</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            {!block && <select aria-label="Event status" className="h-10 border border-[#e7e5eb] bg-white px-3 text-xs font-semibold capitalize text-[#514b5b]" value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value as StudioSession["status"] })}>
+              {["pending", "awaiting-client", "confirmed", "completed", "cancelled"].map((value) => <option value={value} key={value}>{value === "pending" ? "Inquiry" : value.replace("-", " ")}</option>)}
+            </select>}
+            <button type="button" onClick={onClose} aria-label="Close event editor" className="grid size-10 place-items-center border border-[#eeeaf1] text-[#77717f] hover:bg-[#f7f5fa]"><X className="size-4" /></button>
+          </div>
+        </div>
+
+        <div role="tablist" aria-label="Event sections" className="flex flex-wrap gap-1 border-b border-[#eeeaf1]">
+          {visibleTabs.map((item) => {
+            const Icon = item.icon;
+            return <button type="button" role="tab" aria-selected={tab === item.id} key={item.id} onClick={() => setTab(item.id)}
+              className={"inline-flex items-center gap-2 border-b-2 px-3 py-3 text-xs font-semibold transition " + (tab === item.id ? "border-[#6337d8] text-[#6337d8]" : "border-transparent text-[#8a8491] hover:text-[#423c4b]")}>
+              <Icon className="size-4" />{item.label}
+            </button>;
+          })}
+        </div>
+
+        {tab === "details" && (
+          <div className="space-y-5">
+            <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Event name
+              <input className={INPUT} required maxLength={180} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="e.g. Wedding" />
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Event type
+                <select className={INPUT} value={knownEventType ? form.eventType : "custom"} onChange={(event) => setForm({ ...form, eventType: event.target.value === "custom" ? "" : event.target.value })}>
+                  {eventTypeOptions.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                  <option value="custom">Custom type…</option>
+                </select>
+                {!knownEventType && <input className={INPUT} value={form.eventType} onChange={(event) => setForm({ ...form, eventType: event.target.value })} placeholder="Enter a custom event type" />}
+              </label>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Event period
+                <select className={INPUT} value={form.eventPeriod} onChange={(event) => setForm({ ...form, eventPeriod: event.target.value, allDay: event.target.value === "full-day" })}>
+                  <option value="full-day">Full day</option><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="evening">Evening</option><option value="custom">Custom time</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Starts
+                <input type="datetime-local" required className={INPUT} value={form.startAt} onChange={(event) => setForm({ ...form, startAt: event.target.value })} />
+              </label>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Ends
+                <input type="datetime-local" required className={INPUT} value={form.endAt} onChange={(event) => setForm({ ...form, endAt: event.target.value })} />
+              </label>
+            </div>
+            {!block && <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Activity
+                  <select className={INPUT} value={form.activity} onChange={(event) => setForm({ ...form, activity: event.target.value })}>
+                    <option value="">Select activity</option><option value="Preparation">Preparation</option><option value="Ceremony">Ceremony</option><option value="Reception">Reception</option><option value="Photo session">Photo session</option><option value="Consultation">Consultation</option><option value="Editing">Editing</option><option value="Delivery">Delivery</option><option value="Other">Other</option>
+                  </select>
+                </label>
+                <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Session type
+                  <select className={INPUT} value={form.serviceId} onChange={(event) => { const service = services.find((item) => item._id === event.target.value); setForm({ ...form, serviceId: event.target.value, serviceName: service?.name || "" }); }}>
+                    <option value="">Unassigned</option>{services.map((service) => <option key={service._id} value={service._id}>{service.name}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Client / contact
+                <select className={INPUT} value={form.contactId} onChange={(event) => {
+                  const contact = contacts.find((item) => item._id === event.target.value);
+                  setForm({ ...form, contactId: event.target.value, clientName: contact?.title || "", clientEmail: contact?.email || "", clientPhone: contact?.phone || "" });
+                }}>
+                  <option value="">No linked contact</option>{contacts.map((contact) => <option key={contact._id} value={contact._id}>{contact.title}{contact.email ? " · " + contact.email : ""}</option>)}
+                </select>
+              </label>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Client name
+                  <input className={INPUT} value={form.clientName} onChange={(event) => setForm({ ...form, clientName: event.target.value })} />
+                </label>
+                <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Client email
+                  <input className={INPUT} type="email" value={form.clientEmail} onChange={(event) => setForm({ ...form, clientEmail: event.target.value })} />
+                </label>
+              </div>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Client phone
+                <input className={INPUT} value={form.clientPhone} onChange={(event) => setForm({ ...form, clientPhone: event.target.value })} />
+              </label>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Link to project
+                  <select className={INPUT} value={form.projectId} onChange={(event) => setForm({ ...form, projectId: event.target.value })}>
+                    <option value="">No linked project</option>{projects.map((project) => <option key={project._id} value={project._id}>{project.title}</option>)}
+                  </select>
+                </label>
+                <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Previous client visit
+                  <select className={INPUT} value={form.relatedEventId} onChange={(event) => setForm({ ...form, relatedEventId: event.target.value })}>
+                    <option value="">No previous visit linked</option>{previousEvents.map((event) => <option key={event._id} value={event._id}>{event.title} · {when(event.startAt)}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Location
+                <input className={INPUT} value={form.location} onChange={(event) => setForm({ ...form, location: event.target.value })} placeholder="Event venue or address" />
+              </label>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Description
+                <textarea rows={4} maxLength={2000} className="w-full border border-[#e7e5eb] bg-white p-3 text-sm outline-none focus:border-[#6337d8]" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="Describe the event and what needs to happen…" />
+              </label>
+            </>}
+            <label className="flex items-center gap-2 text-xs font-medium text-[#696372]"><input type="checkbox" checked={form.allDay} onChange={(event) => setForm({ ...form, allDay: event.target.checked, eventPeriod: event.target.checked ? "full-day" : "custom" })} /> All-day event</label>
+          </div>
+        )}
+
+        {tab === "notes" && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-[#292532]">Private event notes</h3>
+            <p className="text-xs leading-5 text-[#8a8491]">These notes are stored with the event and are not included in collaborator emails.</p>
+            <textarea rows={10} maxLength={2000} className="w-full border border-[#e7e5eb] bg-white p-4 text-sm leading-6 outline-none focus:border-[#6337d8]" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Add private notes, reminders or instructions…" />
+          </div>
+        )}
+
+        {tab === "collaborators" && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-semibold text-[#292532]">Assigned collaborators</h3><p className="mt-1 text-xs text-[#898391]">Select collaborators, add phone numbers and agree an optional payment. Invitations are sent when you save the event.</p></div><button type="button" className={OUT} onClick={()=>setAddColleague(v=>!v)}><Plus className="size-4"/> Add collaborator</button></div>
+            {addColleague&&<div className="space-y-3 border border-[#eeeaf1] bg-[#faf9fc] p-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs font-medium">Name *<input className={INPUT} placeholder="Full name" value={colleagueForm.name} onChange={e=>setColleagueForm({...colleagueForm,name:e.target.value})}/></label>
+                <label className="space-y-1 text-xs font-medium">Email *<input className={INPUT} placeholder="Email address" type="email" value={colleagueForm.email} onChange={e=>setColleagueForm({...colleagueForm,email:e.target.value})}/></label>
+                <label className="space-y-1 text-xs font-medium">Phone (optional)<input className={INPUT} type="tel" maxLength={60} placeholder="+880..." value={colleagueForm.phone} onChange={e=>setColleagueForm({...colleagueForm,phone:e.target.value})}/></label>
+                <label className="space-y-1 text-xs font-medium">Role<input className={INPUT} placeholder="Photographer" value={colleagueForm.role} onChange={e=>setColleagueForm({...colleagueForm,role:e.target.value})}/></label>
+                <label className="space-y-1 text-xs font-medium">Agreed payment (optional) - {form.currency}<input className={INPUT} type="number" min="0" max="100000000" step="0.01" placeholder="No agreed payment" value={colleagueForm.payment} onChange={e=>setColleagueForm({...colleagueForm,payment:e.target.value})}/></label>
+              </div>
+              <div className="flex justify-end gap-2"><button type="button" className={OUT} onClick={()=>setAddColleague(false)}>Cancel</button><button type="button" className={BTN} disabled={!colleagueForm.name.trim()||!colleagueForm.email.trim()||addingColleague} onClick={()=>void createColleague()}>{addingColleague?"Adding...":"Add collaborator"}</button></div>
+            </div>}
+            {team.filter((person) => person.active || form.coworkerIds.includes(person._id)).length
+              ? <div className="grid gap-2 sm:grid-cols-2">{team.filter((person) => person.active || form.coworkerIds.includes(person._id)).map((person) =>
+                <div key={person._id} className="min-w-0 border border-[#eeeaf1] p-3 text-xs"><label className="flex cursor-pointer items-start gap-3">
+                  <input type="checkbox" checked={form.coworkerIds.includes(person._id)} onChange={(event) => {
+                    const coworkerIds = event.target.checked
+                      ? [...form.coworkerIds, person._id]
+                      : form.coworkerIds.filter((id) => id !== person._id);
+                    setForm({
+                      ...form,
+                      coworkerIds,
+                      collaboratorPayments: event.target.checked
+                        ? form.collaboratorPayments
+                        : form.collaboratorPayments.filter((payment) => payment.coworkerId !== person._id),
+                    });
+                  }} />
+                  <span className="min-w-0">
+                    <strong className="block truncate text-[#302b38]">{person.name}</strong>
+                    <span className="text-[#999]">{person.role || "Team member"}{person.email ? " · " + person.email : ""}{person.active ? "" : " · Inactive"}</span>
+                    {person.platformMember
+                      ? <span className="mt-1 block text-[10px] font-semibold text-[#167f83]">Gallerista account</span>
+                      : <span className="mt-1 block text-[10px] text-[#898391]">Email-only collaborator</span>}
+                    {(() => {
+                      const invitation = initial?.collaboratorStatuses?.find((status) => status.coworkerId === person._id);
+                      if (!invitation) return null;
+                      const statusLabel = invitation.status === "pending"
+                        ? invitation.recipientType === "member" ? "Awaiting acceptance" : "Invitation pending"
+                        : invitation.status === "accepted" ? "Accepted"
+                        : invitation.status === "declined" ? "Declined"
+                        : invitation.status === "sent" ? "Email sent — external collaborator"
+                        : invitation.status === "failed" ? "Email delivery failed" : invitation.status;
+                      return <span className="mt-1 block text-[10px] font-semibold text-[#6337d8]">
+                        {invitation.recipientEmail} · {statusLabel}
+                        {invitation.recipientType === "member" && invitation.emailStatus === "failed" ? " · Invitation email failed" : ""}
+                        {invitation.emailError ? " · " + invitation.emailError : ""}
+                      </span>;
+                    })()}
+                    {person.email && !initial?.collaboratorStatuses?.some((status) => status.coworkerId === person._id) && <span className="mt-1 block text-[10px] text-[#898391]">Invitation email will be sent when you save</span>}
+                  </span>
+                </label>
+                {form.coworkerIds.includes(person._id)&&<div className="mt-3 space-y-3 border-t border-[#eeeaf1] pt-3">
+                  <label className="block text-[11px] font-medium text-[#514b59]">Phone number (optional)
+                    <span className="mt-1 flex items-center gap-2"><input className={INPUT+" min-w-0"} type="tel" aria-label={"Phone for "+person.name} maxLength={60} placeholder="Add phone number" value={phoneDrafts[person._id]??person.phone??""} onChange={e=>setPhoneDrafts(current=>({...current,[person._id]:e.target.value}))}/>
+                    {phoneDrafts[person._id]!==undefined&&<button type="button" className={OUT+" shrink-0"} disabled={savingPhoneId!==null} onClick={()=>void saveCollaboratorPhone(person._id)}>{savingPhoneId===person._id?"Saving...":"Save"}</button>}</span>
+                  </label>
+                  <label className="block text-[11px] font-medium text-[#514b59]">
+                  Agreed payment (optional)
+                  <span className="mt-1 flex items-center gap-2"><span className="text-[#898391]">{form.currency}</span><input aria-label={"Payment for "+person.name} className={INPUT} type="number" min="0" max="100000000" step="0.01" placeholder="No payment" value={form.collaboratorPayments.find(payment=>payment.coworkerId===person._id)?.amount??""} onChange={e=>updateCollaboratorPayment(person._id,e.target.value)}/></span>
+                </label></div>}
+                </div>)}</div>
+              : <p className="border border-dashed border-[#e8e4ed] p-5 text-center text-xs text-[#999]">No colleagues assigned yet. Use Add collaborator to get started.</p>}
+            {form.coworkerIds.length>0&&<div className="flex flex-wrap items-center justify-between gap-2 border border-[#eeeaf1] bg-[#faf9fc] p-3 text-xs">
+              <span>Total agreed payments: <strong>{money(form.collaboratorPayments.filter(p=>form.coworkerIds.includes(p.coworkerId)).reduce((sum,p)=>sum+p.amount,0),form.currency)}</strong></span>
+              <button type="button" className="font-semibold text-[#6337d8] hover:underline" onClick={()=>setTab("finance")}>View financials</button>
+            </div>}
+            <div className="grid gap-4 border-t border-[#eeeaf1] pt-4 sm:grid-cols-2">
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Gallerista member invitation template
+                <select className={INPUT} value={form.collaboratorMemberTemplateId} onChange={(event) => setForm({ ...form, collaboratorMemberTemplateId: event.target.value })}>
+                  <option value="">Use account default{defaultMemberTemplate ? " · " + defaultMemberTemplate.title : " · built-in email"}</option>
+                  {collaboratorMemberTemplates.map((template) => <option key={template._id} value={template._id}>{template.title}</option>)}
+                </select>
+              </label>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">External collaborator email template
+                <select className={INPUT} value={form.collaboratorExternalTemplateId} onChange={(event) => setForm({ ...form, collaboratorExternalTemplateId: event.target.value })}>
+                  <option value="">Use account default{defaultExternalTemplate ? " · " + defaultExternalTemplate.title : " · built-in email"}</option>
+                  {collaboratorExternalTemplates.map((template) => <option key={template._id} value={template._id}>{template.title}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="text-[11px] leading-5 text-[#898391]">Gallerista members receive a dashboard invitation button and must accept. External collaborators receive an email without a dashboard link or button. Events use your account default unless you choose another template. You can create and edit your default emails in Studio Manager / Templates.</p>
+
+          </section>
+        )}
+
+        {tab === "documents" && initial && (
+          <section className="space-y-5">
+            <div>
+              <h3 className="text-sm font-semibold text-[#292532]">Client documents for this event</h3>
+              <p className="mt-1 text-xs leading-5 text-[#898391]">Create an invoice, contract, quote or questionnaire from a reusable template. Documents and emails can be linked to this event and sent to its client.</p>
+            </div>
+            <div className="grid gap-3 border border-[#e8e4ed] bg-[#faf9fc] p-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Document template
+                <select className={INPUT} value={selectedDocumentTemplateId} onChange={(event) => setSelectedDocumentTemplateId(event.target.value)}>
+                  <option value="">Choose a reusable template</option>
+                  {documentTemplates.map((template) => <option key={template._id} value={template._id}>
+                    {template.title} · {template.type.charAt(0).toUpperCase() + template.type.slice(1)}
+                  </option>)}
+                </select>
+              </label>
+              <div className="flex items-end">
+                <button type="button" className={BTN} disabled={!selectedDocumentTemplateId || creatingFromTemplate} onClick={() => void createAndSendEventDocument()}>
+                  {creatingFromTemplate ? "Creating & sending…" : "Create & send"}
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] text-[#898391]">Client: {form.clientName || "Not selected"}{form.clientEmail ? " · " + form.clientEmail : ""}. If no client email is available, add one in Details before sending.</p>
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-[#514b59]">Documents and emails linked to this event</h4>
+              {linkedDocuments.length ? linkedDocuments.map((document) => (
+                <div key={document._id} className="flex flex-wrap items-center justify-between gap-3 border border-[#eeeaf1] px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[#302b38]">{document.title}</p>
+                    <p className="mt-1 text-[11px] text-[#898391]">{document.kind === "invoices" ? "Invoice" : document.kind === "messages" ? "Email" : document.type} · {document.email || form.clientEmail || "No recipient email"}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className={"inline-flex px-2.5 py-1 text-[10px] font-semibold " + (document.status === "sent" || document.status === "paid" || document.status === "completed" ? "bg-[#e8f6ef] text-[#16764a]" : "bg-[#f3effb] text-[#6337d8]")}>{document.status}</span>
+                    <p className="mt-1 text-[10px] text-[#999]">{new Date(document.createdAt).toLocaleDateString()}</p>
+                  </div>
+                </div>
+              )) : <p className="border border-dashed border-[#e8e4ed] p-5 text-center text-xs text-[#999]">No invoices, documents or emails have been linked to this event yet.</p>}
+            </div>
+          </section>
+        )}
+
+        {tab === "participants" && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-[#292532]">Event participants</h3><p className="mt-1 text-xs text-[#898391]">Add guests, family members or other people involved in the event.</p></div><button type="button" className={OUT} onClick={() => setForm((current) => ({ ...current, participants: [...current.participants, { name: "", email: "", phone: "", role: "Guest" }] }))}><Plus className="size-4" /> Add participant</button></div>
+            {form.participants.length ? <div className="space-y-3">{form.participants.map((person, index) => <div key={index} className="grid gap-2 border border-[#eeeaf1] p-3 sm:grid-cols-2">
+              <input className={INPUT} placeholder="Participant name *" value={person.name} onChange={(event) => updateParticipant(index, "name", event.target.value)} />
+              <input className={INPUT} placeholder="Email" type="email" value={person.email} onChange={(event) => updateParticipant(index, "email", event.target.value)} />
+              <input className={INPUT} placeholder="Phone" value={person.phone || ""} onChange={(event) => updateParticipant(index, "phone", event.target.value)} />
+              <div className="flex gap-2"><input className={INPUT} placeholder="Role (e.g. Guest)" value={person.role || ""} onChange={(event) => updateParticipant(index, "role", event.target.value)} /><button type="button" aria-label="Remove participant" className="grid size-11 shrink-0 place-items-center border border-[#eeeaf1] text-[#a29ba8] hover:text-red-600" onClick={() => setForm((current) => ({ ...current, participants: current.participants.filter((_, itemIndex) => itemIndex !== index) }))}><Trash2 className="size-4" /></button></div>
+            </div>)}</div> : <p className="border border-dashed border-[#e8e4ed] p-8 text-center text-xs text-[#999]">No participants added yet.</p>}
+          </section>
+        )}
+
+        {tab === "finance" && (
+          <section className="space-y-5">
+            <div><h3 className="text-sm font-semibold text-[#292532]">Event finances</h3><p className="mt-1 text-xs text-[#898391]">Track the event amount, client payments and agreed collaborator costs. This is event-level tracking, separate from invoice transactions.</p></div>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_130px]">
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Event amount
+                <input className={INPUT} type="number" min="0" step="0.01" value={form.amount} onChange={(event) => { const amount = Math.max(0, Number(event.target.value) || 0); setForm({ ...form, amount, depositAmount: Math.min(form.depositAmount, amount) }); }} />
+              </label>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Currency
+                <select className={INPUT} value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value })}>{["EUR", "USD", "GBP", "BDT", "SGD", "INR"].map((currency) => <option key={currency}>{currency}</option>)}</select>
+              </label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Payment status
+                <select className={INPUT} value={form.paymentStatus} onChange={(event) => setForm({ ...form, paymentStatus: event.target.value as "unpaid" | "deposit" | "paid" })}><option value="unpaid">Unpaid</option><option value="deposit">Deposit received</option><option value="paid">Paid in full</option></select>
+              </label>
+              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Deposit amount
+                <input className={INPUT} type="number" min="0" max={form.amount} step="0.01" value={form.depositAmount} onChange={(event) => setForm({ ...form, depositAmount: Math.min(form.amount, Math.max(0, Number(event.target.value) || 0)) })} />
+              </label>
+            </div>
+            <div className="grid gap-3 border border-[#eeeaf1] bg-[#faf9fc] p-4 sm:grid-cols-3">
+              <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Total</p><p className="mt-1 text-sm font-semibold text-[#292532]">{form.currency} {Number(form.amount || 0).toFixed(2)}</p></div>
+              <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Received</p><p className="mt-1 text-sm font-semibold text-[#292532]">{form.currency} {Number(form.paymentStatus === "paid" ? form.amount : form.paymentStatus === "deposit" ? form.depositAmount || 0 : 0).toFixed(2)}</p></div>
+              <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Remaining</p><p className="mt-1 text-sm font-semibold text-[#292532]">{form.currency} {Number(Math.max(0, form.amount - (form.paymentStatus === "paid" ? form.amount : form.paymentStatus === "deposit" ? form.depositAmount || 0 : 0))).toFixed(2)}</p></div>
+            </div>
+            {form.coworkerIds.length>0&&<div className="space-y-3 border border-[#eeeaf1] p-4">
+              <div className="flex items-center justify-between gap-3"><h4 className="text-xs font-semibold">Collaborator costs</h4><button type="button" className="text-xs font-medium text-[#6337d8] hover:underline" onClick={()=>setTab("collaborators")}>Edit collaborator details</button></div>
+              {team.filter(person=>form.coworkerIds.includes(person._id)).map(person=><label key={person._id} className="flex items-center justify-between gap-3 text-xs"><span className="min-w-0 truncate">{person.name}</span><span className="flex w-44 shrink-0 items-center gap-2"><span className="text-[#999]">{form.currency}</span><input className={INPUT+" min-w-0"} aria-label={"Agreed payment for "+person.name} type="number" min="0" max="100000000" step="0.01" placeholder="Optional" value={form.collaboratorPayments.find(p=>p.coworkerId===person._id)?.amount??""} onChange={e=>updateCollaboratorPayment(person._id,e.target.value)}/></span></label>)}
+              <div className="flex justify-between border-t border-[#eeeaf1] pt-3 text-xs font-semibold"><span>Total agreed collaborator costs</span><span>{money(form.collaboratorPayments.filter(p=>form.coworkerIds.includes(p.coworkerId)).reduce((sum,p)=>sum+p.amount,0),form.currency)}</span></div>
+              <p className="text-[11px] text-[#898391]">Agreed amounts only; this does not transfer money or mark it as paid.</p>
+            </div>}
+          </section>
+        )}
+
+        {error && <p className="bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">{error}</p>}
+        {confirmDelete && <div className="flex flex-wrap items-center justify-between gap-3 border border-red-100 bg-red-50 px-4 py-3">
+          <p className="text-xs font-medium text-red-700">Delete this event permanently?</p>
+          <div className="flex gap-2"><button type="button" className={OUT} onClick={() => setConfirmDelete(false)}>Keep Event</button><button type="button" className="inline-flex h-10 items-center gap-2 bg-red-600 px-4 text-xs font-semibold text-white disabled:opacity-50" disabled={deleting} onClick={() => void deleteEvent()}>{deleting ? "Deleting…" : "Delete Event"}</button></div>
+        </div>}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#eeeaf1] pt-4">
+          <div className="flex flex-wrap gap-2">
+            {initial && !block && <button type="button" className={OUT} disabled={notifying || saving} onClick={() => void notifyCollaborators()}><Bell className="size-4" />{notifying ? "Sending…" : "Notify Collaborators"}</button>}
+            {initial && !block && <button type="button" className="inline-flex h-10 items-center gap-2 px-3 text-xs font-semibold text-red-600 hover:bg-red-50" onClick={() => setConfirmDelete(true)}><Trash2 className="size-4" /> Delete</button>}
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className={OUT} onClick={onClose}>Return</button>
+            {initial && !block && form.status !== "completed" && <button type="button" className={OUT} disabled={completing || saving} onClick={() => void completeEvent()}>{completing ? "Completing…" : "Mark Complete"}</button>}
+            <button type="submit" className={BTN} disabled={saving || completing || deleting || addingColleague || savingPhoneId!==null}>{saving ? "Saving…" : block ? "Save Block" : "Save Event"}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
 }

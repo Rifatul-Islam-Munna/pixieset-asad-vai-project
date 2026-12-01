@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useMemo, useState } from "react";
 import { Edit3, Eye, ImagePlus, Loader2, Plus, Save, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -63,7 +64,7 @@ export function ClientBlogManager() {
 
   const remove = async () => {
     if (!draft || !posts.some((item) => item.localId === draft.id)) return;
-    if (!window.confirm(`Delete “${draft.title}”?`)) return;
+    if (!(await confirmAction(`Delete “${draft.title}”?`))) return;
     try {
       await blogSettings.deleteSetting.mutateAsync(draft.id);
       setDraft(null);

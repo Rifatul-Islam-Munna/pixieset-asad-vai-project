@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useEffect, useMemo, useState } from "react";
 import {
   addMonths,
@@ -321,7 +322,7 @@ function BookingShareLinksTab({ links, services, manager }: { links: BookingShar
     toast.success("Booking link copied");
   };
   const remove = async (item: BookingShareLinkRecord) => {
-    if (!window.confirm(`Delete this booking link${item.recipientEmail ? ` for ${item.recipientEmail}` : ""}? It will stop working immediately.`)) return;
+    if (!(await confirmAction(`Delete this booking link${item.recipientEmail ? ` for ${item.recipientEmail}` : ""}? It will stop working immediately.`))) return;
     try {
       await manager.deleteShareLink.mutateAsync(item._id);
       toast.success("Booking link deleted");
@@ -435,7 +436,7 @@ function BookingTypesTab({ services, coworkers, manager }: { services: BookingTy
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save booking type"); }
   };
   const remove = async (item: BookingTypeRecord) => {
-    if (!window.confirm(`Delete ${item.name}?`)) return;
+    if (!(await confirmAction(`Delete ${item.name}?`))) return;
     try { await manager.deleteService.mutateAsync(item._id); toast.success("Booking type deleted"); } catch (error) { toast.error(error instanceof Error ? error.message : "Could not delete booking type"); }
   };
   return (
@@ -464,7 +465,7 @@ function CoworkersTab({ coworkers, manager }: { coworkers: BookingCoworkerRecord
     try { if (editing) await manager.updateCoworker.mutateAsync({ id: editing._id, payload: draft }); else await manager.createCoworker.mutateAsync(draft); toast.success(editing ? "Co-worker updated" : "Co-worker added"); setOpen(false); } catch (error) { toast.error(error instanceof Error ? error.message : "Could not save co-worker"); }
   };
   const remove = async (item: BookingCoworkerRecord) => {
-    if (!window.confirm(`Remove ${item.name}?`)) return;
+    if (!(await confirmAction(`Remove ${item.name}?`))) return;
     try { await manager.deleteCoworker.mutateAsync(item._id); toast.success("Co-worker removed"); } catch (error) { toast.error(error instanceof Error ? error.message : "Could not remove co-worker"); }
   };
   return (

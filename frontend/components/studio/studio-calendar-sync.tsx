@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useEffect, useState } from "react";
 import { CalendarSync, CheckCircle2, Copy, Download, Link2, RotateCcw, ShieldAlert, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -22,14 +23,14 @@ export function StudioCalendarSync({onClose}:{onClose:()=>void}){
     catch{setError("Clipboard access was unavailable. Select and copy the URL below.");}
   };
   const rotate=async()=>{
-    if(!window.confirm("Regenerate the calendar subscription link? Existing subscribers will stop receiving updates."))return;
+    if(!(await confirmAction("Regenerate the calendar subscription link? Existing subscribers will stop receiving updates.")))return;
     setBusy(true);setError("");
     try{const next=await studioRotateCalendarSync();setFeed(next.url);setDisabled(false);toast.success("Calendar link regenerated");}
     catch(e){setError(e instanceof Error?e.message:"Could not regenerate link");}
     finally{setBusy(false);}
   };
   const revoke=async()=>{
-    if(!window.confirm("Disable this calendar subscription? Current subscribers will lose access."))return;
+    if(!(await confirmAction("Disable this calendar subscription? Current subscribers will lose access.")))return;
     setBusy(true);setError("");
     try{await studioRevokeCalendarSync();setFeed("");setDisabled(true);toast.success("Calendar subscription revoked");}
     catch(e){setError(e instanceof Error?e.message:"Could not revoke link");}

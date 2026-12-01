@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction, promptAction } from "@/lib/app-dialog";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {EditorContent, useEditor} from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -15,7 +16,7 @@ import {
 import {toast} from "sonner";
 import {
   studioCreate, studioDelete, studioDetail, studioList, studioSendContract, studioUpdate,
-  type StudioRecord,
+  type StudioRecord, type StudioSession,
 } from "@/actions/studio";
 import {
   CONTRACT_PRESETS, contractDocPlainText,
@@ -30,6 +31,7 @@ import {copyStudioPublicLink,previewStudioPublicDraft} from "./studio-public-lin
 const FIELD="min-h-10 w-full border border-[#e6e1eb] bg-white px-3 text-[13px] outline-none focus:border-[#6337d8]";
 const SECONDARY="inline-flex min-h-10 items-center justify-center gap-2 border border-[#ebe6f0] px-4 text-xs font-semibold text-[#453d4d] hover:bg-[#faf8fd] disabled:opacity-50";
 const PRIMARY="inline-flex min-h-10 items-center justify-center gap-2 bg-[#6337d8] px-4 text-xs font-semibold text-white hover:bg-[#5129b6] disabled:opacity-50";
+const EVENT_LOOKBACK_START = Date.now() - 20 * 86400000;
 const starter=CONTRACT_PRESETS[0];
 
 type EditorStatus="idle"|"saving"|"saved"|"error";
@@ -70,7 +72,7 @@ function ToolbarButton({title,active,disabled,onClick,children}:{
  * validates every node and link before a draft can be saved or sent.
  */
 export function StudioContractEditor({
-  initial,project,client,contacts,projects,studio,asTemplate=false,onClose,onSaved,
+  initial,project,client,contacts,projects,studio,events=[],asTemplate=false,onClose,onSaved,
 }:{
   initial?:StudioRecord|null;
   project?:StudioRecord|null;
@@ -78,6 +80,7 @@ export function StudioContractEditor({
   contacts:StudioRecord[];
   projects:StudioRecord[];
   studio?:StudioRecord|null;
+  events?:StudioSession[];
   asTemplate?:boolean;
   onClose:()=>void;
   onSaved:(record:StudioRecord)=>Promise<void>;
@@ -85,6 +88,12 @@ export function StudioContractEditor({
   const [record,setRecord]=useState<StudioRecord|null>(initial||null);
   const templateMode=asTemplate||initial?.kind==="templates";
   const [projectId,setProjectId]=useState(initial?.projectId||project?._id||"");
+  const [eventId,setEventId]=useState(String(initial?.details?.eventId||""));
+  const [linkType,setLinkType]=useState<"none"|"project"|"event">(
+    initial?.details?.eventId?"event":(initial?.projectId||project?._id)?"project":"none",
+  );
+  const availableEvents=events.filter(event=>!event.shared&&new Date(event.startAt).getTime()>=EVENT_LOOKBACK_START)
+    .sort((a,b)=>new Date(a.startAt).getTime()-new Date(b.startAt).getTime());
   const linkedProject=projects.find(p=>p._id===projectId)||(project?._id===projectId?project:null);
   const [contactId,setContactId]=useState(initial?.contactId||client?._id||linkedProject?.contactId||"");
   const [otherContacts,setOtherContacts]=useState<StudioRecord[]>([]);
@@ -200,7 +209,7 @@ export function StudioContractEditor({
     markDirty();
   };
   const selectProject=(id:string)=>{
-    setProjectId(id);
+    setProjectId(id);setEventId("");setLinkType(id?"project":"none");
     const next=projects.find(p=>p._id===id)||(project?._id===id?project:null);
     if(next){
       const event=next.date?new Date(next.date):null;
@@ -217,10 +226,30 @@ export function StudioContractEditor({
     }
     markDirty();
   };
-  const changeTemplate=(key:string)=>{
+  const selectEvent=(id:string)=>{
+    const next=availableEvents.find(event=>event._id===id);
+    setEventId(id);setProjectId("");setLinkType(id?"event":"none");
+    if(next){
+      setVariables(current=>({...current,
+        event_date:new Date(next.startAt).toLocaleDateString(undefined,{year:"numeric",month:"long",day:"numeric"}),
+        location:next.location||current.location,
+      }));
+      if(next.contactId)selectContact(next.contactId);
+      else if(next.clientEmail)setVariables(current=>({...current,client_email:next.clientEmail}));
+      setPreview(true);
+    }
+    markDirty();
+  };
+  const changeLinkType=(next:"none"|"project"|"event")=>{
+    setLinkType(next);
+    if(next!=="project")setProjectId("");
+    if(next!=="event")setEventId("");
+    markDirty();
+  };
+  const changeTemplate=async (key:string)=>{
     const next=presetOptions.find(t=>t.id===key);
     if(!next)return;
-    if(dirty&&!window.confirm("Replace the document content with "+next.title+"? Unsaved wording in this editor will be replaced."))return;
+    if(dirty&&!(await confirmAction("Replace the document content with "+next.title+"? Unsaved wording in this editor will be replaced.")))return;
     setSelectedTemplate(key);
     setShowTemplates(false);
     setTitle(next.title);
@@ -245,6 +274,7 @@ export function StudioContractEditor({
       contentDoc:doc,
       content:contractDocPlainText(doc).slice(0,20000),
       ...(templateMode?{}:{
+        eventId,
         variables,
         photographerName:variables.photographer_name||"",
         photographerEmail:variables.photographer_email||"",
@@ -265,6 +295,12 @@ export function StudioContractEditor({
       setError("Choose a client with an email address before saving the contract.");
       setStatus("error");
       return null;
+    }
+    if(!templateMode&&linkType==="project"&&!projectId){
+      setError("Choose the project to link to this contract.");setStatus("error");return null;
+    }
+    if(!templateMode&&linkType==="event"&&!eventId){
+      setError("Choose the session or event to link to this contract.");setStatus("error");return null;
     }
     if(!title.trim()){setError("A contract name is required.");setStatus("error");return null;}
     savingRef.current=true;
@@ -304,7 +340,7 @@ export function StudioContractEditor({
   const send=async()=>{
     if(templateMode){toast.error("Save the template, then use it to create a client contract.");return;}
     if(readonly){toast.info("This contract has already been sent.");return;}
-    if(!window.confirm("Send this contract to "+(variables.client_email||"your client")+"? Once sent, the document text is locked to protect the client's acknowledgement."))return;
+    if(!(await confirmAction("Send this contract to "+(variables.client_email||"your client")+"? Once sent, the document text is locked to protect the client's acknowledgement.")))return;
     let saved=record;
     if(!saved||dirty){saved=await saveDraft();}
     if(!saved)return;
@@ -322,17 +358,24 @@ export function StudioContractEditor({
   const saveTemplate=async()=>{
     setShowActions(false);setBusy(true);setError("");
     try{
-      const t=await studioCreate("templates",{
-        title:(title.trim()||"Photography Agreement")+" Template",
-        type:"contract",status:"active",description:"Custom reusable photography contract",
+      const templatePayload={
+        title:templateMode?(title.trim()||"Photography Agreement"):(title.trim()||"Photography Agreement")+" Template",
+        type:"contract",status:"active",description:description.trim()||"Custom reusable photography contract",
         details:{
           contentDoc:doc,content:contractDocPlainText(doc).slice(0,20000),
-          accentColor:accent,
-          defaultStudioSignature,
+          accentColor:accent,defaultStudioSignature,
         },
-      });
-      setSavedTemplates(old=>[...old,{id:t._id,title:t.title,description:t.description,contentDoc:doc,defaultStudioSignature}]);
-      toast.success("Saved in Studio Manager → Templates");
+      };
+      const t=templateMode&&record
+        ?await studioUpdate("templates",record._id,templatePayload)
+        :await studioCreate("templates",templatePayload);
+      if(templateMode){setRecord(t);setDirty(false);setStatus("saved");}
+      setSavedTemplates(old=>[...old.filter(item=>item.id!==t._id),{
+        id:t._id,title:t.title,description:t.description||"Saved Studio Manager template",
+        contentDoc:doc,defaultStudioSignature,
+      }]);
+      await onSaved(t);
+      toast.success(templateMode?"Contract template updated":"Saved in Studio Manager → Templates");
     }catch(err){setError(err instanceof Error?err.message:"Could not save template");}
     finally{setBusy(false);}
   };
@@ -351,7 +394,7 @@ export function StudioContractEditor({
   const removeDraft=async()=>{
     setShowActions(false);
     if(!record||(!templateMode&&record.status!=="draft"))return;
-    if(!window.confirm("Permanently delete this "+(templateMode?"contract template":"contract draft")+"?"))return;
+    if(!(await confirmAction("Permanently delete this "+(templateMode?"contract template":"contract draft")+"?")))return;
     setBusy(true);
     try{
       await studioDelete(templateMode?"templates":"documents",record._id);
@@ -360,9 +403,9 @@ export function StudioContractEditor({
       onClose();
     }catch(err){setError(err instanceof Error?err.message:"Could not delete contract");setBusy(false);}
   };
-  const close=()=>{
+  const close=async ()=>{
     if(busy)return;
-    if(dirty&&!window.confirm("You have unsaved changes. Close the contract editor anyway?"))return;
+    if(dirty&&!(await confirmAction("You have unsaved changes. Close the contract editor anyway?")))return;
     closedRef.current=true;
     onClose();
   };
@@ -395,8 +438,8 @@ export function StudioContractEditor({
     {icon:Undo2,label:"Undo",active:false,command:()=>editor?.chain().focus().undo().run()},
     {icon:Redo2,label:"Redo",active:false,command:()=>editor?.chain().focus().redo().run()},
   ];
-  const setLink=()=>{
-    const href=window.prompt("Paste a full https:// link");
+  const setLink=async ()=>{
+    const href=(await promptAction("Paste a full https:// link"));
     if(!href)return;
     try{
       const url=new URL(href);
@@ -462,11 +505,14 @@ export function StudioContractEditor({
           {status==="saved"&&<Check className="size-3 text-[#5a956d]"/>}{statusLabel}</span>
       </div>
       <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+        {!templateMode&&<button type="button" disabled={busy} className={SECONDARY} onClick={()=>void saveTemplate()}>
+          <Save className="size-4"/>Save as Template
+        </button>}
         <div className="relative">
           <button onClick={()=>setShowActions(!showActions)} className="flex min-h-10 items-center gap-1 px-2 text-xs font-semibold">Actions <ChevronDown className="size-3"/></button>
           {showActions&&<div className="absolute right-0 top-full z-40 w-52 border border-[#ece8f0] bg-white py-1 shadow-lg">
-            <button className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f8f5fe]" onClick={()=>void saveTemplate()}>Save as reusable template</button>
-            <button className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f8f5fe]" onClick={()=>void duplicate()}>Duplicate as draft</button>
+            {!templateMode&&<button className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f8f5fe]" onClick={()=>void saveTemplate()}>Save as reusable template</button>}
+            {!templateMode&&<button className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f8f5fe]" onClick={()=>void duplicate()}>Duplicate as draft</button>}
             {!templateMode&&<button className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f8f5fe]" onClick={()=>void copyLink()}>Copy signing link</button>}
             {((templateMode&&record)||record?.status==="draft")&&<button className="block w-full px-4 py-3 text-left text-xs text-red-600 hover:bg-red-50" onClick={()=>void removeDraft()}>{templateMode?"Delete template":"Delete draft"}</button>}
           </div>}
@@ -528,12 +574,24 @@ export function StudioContractEditor({
         <div className="mt-9 border-t border-[#eee9f1] pt-6">
           <h3 className="text-sm font-semibold">Contract details</h3>
           <p className="mt-2 text-[11px] leading-5 text-[#98919e]">These values fill placeholders within the contract.</p>
-          {!templateMode&&<label className="mt-4 block text-xs font-semibold">Linked project
+          {!templateMode&&<label className="mt-4 block text-xs font-semibold">Link to
+            <select className={FIELD+" mt-2"} disabled={readonly||ownerSignedDraft} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
+              <option value="none">No linked record</option><option value="project">Project</option><option value="event">Session / Event</option>
+            </select>
+          </label>}
+          {!templateMode&&linkType==="project"&&<label className="mt-4 block text-xs font-semibold">Project
             <select className={FIELD+" mt-2"} disabled={readonly||ownerSignedDraft} value={projectId} onChange={e=>selectProject(e.target.value)}>
-              <option value="">No project selected</option>
+              <option value="">Choose a project</option>
               {Array.from(new Map([...(linkedProject?[linkedProject]:[]),...projects].map(p=>[p._id,p])).values())
                 .map(p=><option value={p._id} key={p._id}>{p.title}</option>)}
             </select>
+          </label>}
+          {!templateMode&&linkType==="event"&&<label className="mt-4 block text-xs font-semibold">Session / Event
+            <select className={FIELD+" mt-2"} disabled={readonly||ownerSignedDraft} value={eventId} onChange={e=>selectEvent(e.target.value)}>
+              <option value="">Choose a session or event</option>
+              {availableEvents.map(event=><option value={event._id} key={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+            </select>
+            <span className="mt-1 block text-[10px] font-normal text-[#999]">Upcoming sessions/events and the previous 20 days</span>
           </label>}
           <label className="mt-4 block text-xs font-semibold">Internal summary
             <textarea className={FIELD+" mt-2 min-h-[78px] resize-y p-3"} disabled={readonly||ownerSignedDraft}
@@ -628,7 +686,7 @@ export function StudioContractEditor({
                 onStudioSignerNameChange={!templateMode&&!readonly&&!studioSignature?
                   name=>setVar("photographer_name",name):undefined}
                 onRemoveStudioSignature={!templateMode&&!readonly&&studioSignature?async()=>{
-                  if(!window.confirm("Remove your studio signature? The contract can then be edited and signed again."))return;
+                  if(!(await confirmAction("Remove your studio signature? The contract can then be edited and signed again.")))return;
                   const saved=await saveDraft(null);
                   if(!saved)throw new Error("Studio signature could not be removed.");
                   toast.success("Studio signature removed. You can edit the contract again.");

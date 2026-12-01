@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import {useEffect,useMemo,useRef,useState} from "react";
 import {
   ArrowLeft,CheckCircle2,ChevronDown,Copy,Eye,FileCheck2,
@@ -8,11 +9,13 @@ import {
 import {toast} from "sonner";
 import {StudioPublic} from "./studio-public";
 import {copyStudioPublicLink,previewStudioPublicDraft} from "./studio-public-links";
-import {studioCreate,studioDelete,studioDetail,studioSendContract,studioUpdate,type StudioRecord} from "@/actions/studio";
+import {studioCreate,studioDelete,studioDetail,studioSendContract,studioUpdate,type StudioRecord,type StudioSession} from "@/actions/studio";
 import {
   createQuoteItem,displayQuoteMoney,newQuoteId,quoteTotals,
   type QuoteItem,type QuoteItemType,type QuoteSelections,
 } from "./studio-quote-model";
+
+const EVENT_LOOKBACK_START = Date.now() - 20 * 86400000;
 
 type Kind="quote"|"questionnaire";
 type QuestionType="radio"|"checkbox"|"text"|"textarea"|"date"|"select";
@@ -21,10 +24,11 @@ type Question={
   options:string[];allowOther:boolean;
 };
 type Props={
-  kind:Kind;initial?:StudioRecord|null;
+  kind:Kind;initial?:StudioRecord|null;templateMode?:boolean;
   contacts:StudioRecord[];projects:StudioRecord[];
   contextClient?:StudioRecord|null;
   defaultContactId?:string;defaultProjectId?:string;defaultEmail?:string;
+  events?:StudioSession[];
   onClose:()=>void;onSaved:()=>Promise<void>;
 };
 const field="h-11 w-full border border-[#e4e4e4] bg-white px-3 text-sm outline-none focus:border-[#14b8a6] disabled:bg-[#f7f7f7]";
@@ -66,18 +70,25 @@ function initialQuote(raw:unknown):QuoteItem[]{
 function initialism(value:string){return value.split(/\s+/).map(x=>x.charAt(0)).join("").slice(0,2).toUpperCase()||"CL";}
 
 export function StudioDocumentDesigner({
-  kind,initial,contacts,projects,contextClient=null,
-  defaultContactId="",defaultProjectId="",defaultEmail="",onClose,onSaved,
+  kind,initial,templateMode=false,contacts,projects,contextClient=null,
+  defaultContactId="",defaultProjectId="",defaultEmail="",events=[],onClose,onSaved,
 }:Props){
   const details=initial?.details||{};
+  const isTemplate=templateMode||initial?.kind==="templates";
   const [saved,setSaved]=useState<StudioRecord|null>(initial||null);
   const [step,setStep]=useState<"choose"|"editor">(
-    kind==="quote"&&!initial&&!defaultContactId?"choose":"editor");
+    kind==="quote"&&!initial&&!defaultContactId&&!isTemplate?"choose":"editor");
   const [title,setTitle]=useState(initial?.title||(kind==="quote"?"New Quote":"New Questionnaire"));
   const [description,setDescription]=useState(initial?.description||"");
   const [contactId,setContactId]=useState(initial?.contactId||defaultContactId||"");
   const [extraContacts,setExtraContacts]=useState<StudioRecord[]>(contextClient?[contextClient]:[]);
   const [projectId,setProjectId]=useState(initial?.projectId||defaultProjectId||"");
+  const [eventId,setEventId]=useState(String(details.eventId||""));
+  const [linkType,setLinkType]=useState<"none"|"project"|"event">(
+    details.eventId?"event":(initial?.projectId||defaultProjectId)?"project":"none",
+  );
+  const availableEvents=events.filter(event=>!event.shared&&new Date(event.startAt).getTime()>=EVENT_LOOKBACK_START)
+    .sort((a,b)=>new Date(a.startAt).getTime()-new Date(b.startAt).getTime());
   const [email,setEmail]=useState(initial?.email||defaultEmail||"");
   const [currency,setCurrency]=useState(initial?.currency||"EUR");
   const [questions,setQuestions]=useState<Question[]>(()=>initialQuestions(details.fields));
@@ -88,7 +99,7 @@ export function StudioDocumentDesigner({
   const [autoInvoice,setAutoInvoice]=useState(details.autoCreateInvoice!==false);
   const [expiry,setExpiry]=useState(initial?.dueDate?new Date(initial.dueDate).toISOString().slice(0,10):"");
   const [accent,setAccent]=useState(/^#[a-f0-9]{6}$/i.test(details.accentColor||"")?details.accentColor:"#19bca5");
-  const [preview,setPreview]=useState(Boolean(initial&&initial.status!=="draft"));
+  const [preview,setPreview]=useState(Boolean(initial&&initial.status!=="draft"&&initial.kind!=="templates"));
   const [design,setDesign]=useState(false);
   const [addQuestion,setAddQuestion]=useState(false);
   const [addQuoteItem,setAddQuoteItem]=useState(false);
@@ -100,7 +111,7 @@ export function StudioDocumentDesigner({
   const [previewResponses,setPreviewResponses]=useState<Record<string,string>>({});
   const [previewSelections,setPreviewSelections]=useState<QuoteSelections>({});
   const savingRef=useRef(false);
-  const locked=!!saved&&saved.status!=="draft";
+  const locked=!!saved&&saved.status!=="draft"&&!isTemplate;
   const contactOptions=useMemo(()=>Array.from(new Map(
     [...contacts,...extraContacts].map(c=>[c._id,c]),
   ).values()),[contacts,extraContacts]);
@@ -124,8 +135,23 @@ export function StudioDocumentDesigner({
   };
   const changeProject=(id:string)=>{
     setProjectId(id);
+    setLinkType(id?"project":"none");
+    setEventId("");
     const proj=projects.find(x=>x._id===id);
     if(proj?.contactId)changeClient(proj.contactId);
+    markDirty();
+  };
+  const changeEvent=(id:string)=>{
+    const selected=availableEvents.find(event=>event._id===id);
+    setEventId(id);setProjectId("");setLinkType(id?"event":"none");
+    if(selected?.contactId)changeClient(selected.contactId);
+    else if(selected?.clientEmail){setContactId("");setEmail(selected.clientEmail);}
+    markDirty();
+  };
+  const changeLinkType=(next:"none"|"project"|"event")=>{
+    setLinkType(next);
+    if(next!=="project")setProjectId("");
+    if(next!=="event")setEventId("");
     markDirty();
   };
   const setQuestion=(index:number,patch:Partial<Question>)=>{
@@ -140,26 +166,31 @@ export function StudioDocumentDesigner({
   };
   const savePayload=()=>{
     const base={
-      title:title.trim(),description:description.trim(),type:kind,contactId,projectId,
-      email:email.trim(),currency,
-      dueDate:expiry||null,
+      title:title.trim(),description:description.trim(),type:kind,
+      ...(isTemplate?{}:{contactId,projectId:linkType==="project"?projectId:"",email:email.trim(),dueDate:expiry||null}),
+      currency,amount:kind==="quote"?totals.total:0,
+      ...(isTemplate?{status:"active"}:{}),
     };
     return kind==="questionnaire"?{
       ...base,details:{
+        ...(isTemplate?{}:{eventId:linkType==="event"?eventId:""}),
         fields:questions.map(q=>({...q,options:q.options.map(x=>x.trim()).filter(Boolean).join(",")})),
         content:"",accentColor:accent,
       },
     }:{
       ...base,details:{
+        ...(isTemplate?{}:{eventId:linkType==="event"?eventId:""}),
         quoteItems:items,notes,discountPercent:discount,taxPercent:tax,
         autoCreateInvoice:autoInvoice,accentColor:accent,content:"",
       },
     };
   };
-  const validate=()=>{
+  const validate=(forTemplate=false)=>{
     if(!title.trim())return "Add a document title";
-    if(!contactId||!email.trim())return "Select a client with an email address before saving";
-    if(!projectId&&kind==="quote")return "Choose a project before saving this quote";
+    if(!forTemplate&&(!contactId||!email.trim()))return "Select a client with an email address before saving";
+    if(!forTemplate&&linkType==="project"&&!projectId)return "Choose the project to link to this document";
+    if(!forTemplate&&linkType==="event"&&!eventId)return "Choose the session or event to link to this document";
+    if(!forTemplate&&!projectId&&!eventId&&kind==="quote")return "Link this quote to a project or session/event before saving";
     if(kind==="questionnaire"){
       if(!questions.length)return "Add at least one questionnaire question";
       if(questions.some(q=>!q.label.trim()))return "Every questionnaire question needs a title";
@@ -185,15 +216,15 @@ export function StudioDocumentDesigner({
   const persist=async(silent=false):Promise<StudioRecord|null>=>{
     if(savingRef.current)return null;
     if(locked)return saved;
-    const issue=validate();
+    const issue=validate(isTemplate);
     if(issue){if(!silent)setError(issue);return null;}
     savingRef.current=true;setBusy(true);setDraftStatus("saving");setError("");
     try{
       const record=saved?
-        await studioUpdate("documents",saved._id,savePayload()):
-        await studioCreate("documents",savePayload());
+        await studioUpdate(isTemplate?"templates":"documents",saved._id,savePayload()):
+        await studioCreate(isTemplate?"templates":"documents",savePayload());
       setSaved(record);setDirty(false);setDraftStatus("saved");
-      if(!silent)toast.success(kind==="quote"?"Quote saved":"Questionnaire saved");
+      if(!silent)toast.success(isTemplate?(kind==="quote"?"Quote template saved":"Questionnaire template saved"):(kind==="quote"?"Quote saved":"Questionnaire saved"));
       await onSaved();
       return record;
     }catch(e){
@@ -203,19 +234,38 @@ export function StudioDocumentDesigner({
   };
   // Only already-saved drafts auto-save. New documents require explicit Save.
   useEffect(()=>{
-    if(!saved||saved.status!=="draft"||!dirty||busy||step!=="editor")return;
+    if(!saved||(!isTemplate&&saved.status!=="draft")||!dirty||busy||step!=="editor")return;
     const id=window.setTimeout(()=>{void persist(true)},1300);
     return ()=>window.clearTimeout(id);
     // Persist deliberately captures the latest editor state on each dirty update.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[saved?._id,dirty,title,description,contactId,projectId,email,currency,questions,items,discount,tax,
-    notes,autoInvoice,expiry,accent,busy,step]);
+  },[saved?._id,dirty,title,description,contactId,projectId,eventId,email,currency,questions,items,discount,tax,
+    notes,autoInvoice,expiry,accent,busy,step,isTemplate]);
+  const saveAsTemplate=async()=>{
+    if(busy||locked)return;
+    const issue=validate(true);
+    if(issue){setError(issue);return;}
+    setBusy(true);setError("");
+    try{
+      const payload=savePayload();
+      const templatePayload={...payload,status:"active",contactId:"",projectId:"",email:"",dueDate:null,
+        details:{...payload.details,eventId:""}};
+      const record=isTemplate&&saved
+        ?await studioUpdate("templates",saved._id,templatePayload)
+        :await studioCreate("templates",templatePayload);
+      if(isTemplate){setSaved(record);setDirty(false);setDraftStatus("saved");}
+      toast.success(isTemplate?(kind==="quote"?"Quote template updated":"Questionnaire template updated"):(kind==="quote"?"Quote template saved":"Questionnaire template saved"));
+      await onSaved();
+    }catch(e){setError(e instanceof Error?e.message:"Could not save reusable template");}
+    finally{setBusy(false);}
+  };
   const send=async()=>{
+    if(isTemplate){toast.info("Save the template, then use it to create a client document.");return;}
     if(locked){toast.info("The document was already sent");return;}
     if(savingRef.current||busy)return;
     const record=(!saved||dirty)?await persist():saved;
     if(!record)return;
-    if(!window.confirm("Send this "+kind+" to "+email+"? The client will receive a secure link."))return;
+    if(!(await confirmAction("Send this "+kind+" to "+email+"? The client will receive a secure link.")))return;
     setBusy(true);setError("");
     try{
       const result=await studioSendContract(record._id);
@@ -226,6 +276,7 @@ export function StudioDocumentDesigner({
     finally{setBusy(false);}
   };
   const copy=async()=>{
+    if(isTemplate){toast.info("Templates do not have client links. Create a document from the template first.");return;}
     if(!saved?._id){toast.error("Save the draft before copying a public link");return;}
     try{await copyStudioPublicLink("documents",saved._id);
       toast.success(saved.status==="draft"?"Shareable draft preview link copied":"Client link copied");}
@@ -233,14 +284,17 @@ export function StudioDocumentDesigner({
   };
   const remove=async()=>{
     setActions(false);
-    if(!saved||locked||!window.confirm("Delete this draft? This cannot be undone."))return;
+    if(!saved||locked||!(await confirmAction("Delete this "+(isTemplate?"template":"draft")+"? This cannot be undone.")))return;
     setBusy(true);
-    try{await studioDelete("documents",saved._id);toast.success("Draft deleted");await onSaved();onClose();}
-    catch(e){setError(e instanceof Error?e.message:"Delete failed");setBusy(false);}
+    try{
+      await studioDelete(isTemplate?"templates":"documents",saved._id);
+      toast.success(isTemplate?"Template deleted":"Draft deleted");
+      await onSaved();onClose();
+    }catch(e){setError(e instanceof Error?e.message:"Delete failed");setBusy(false);}
   };
-  const close=()=>{
+  const close=async ()=>{
     if(busy)return;
-    if(dirty&&!window.confirm("Discard unsaved changes?"))return;
+    if(dirty&&!(await confirmAction("Discard unsaved changes?")))return;
     onClose();
   };
   const changePreviewChoice=(id:string,value:string,multiple=false)=>{
@@ -306,6 +360,7 @@ export function StudioDocumentDesigner({
   };
   const openClientPreview=()=>{
     if(busy)return;
+    if(isTemplate){setPreview(true);return;}
     void previewStudioPublicDraft("documents",async()=>{
       if(saved&&!dirty)return saved;
       return persist();
@@ -327,16 +382,30 @@ export function StudioDocumentDesigner({
           </select>
         </label>
         <label className="mt-7 block space-y-2">
+          {label("Link to")}
+          <select className={field} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
+            <option value="none">Choose a link type</option><option value="project">Project</option><option value="event">Session / Event</option>
+          </select>
+        </label>
+        {linkType==="project"&&<label className="mt-4 block space-y-2">
           {label("Project")}
           <select className={field} value={projectId} onChange={e=>changeProject(e.target.value)}>
             <option value="">Choose a project</option>
             {projects.filter(p=>!contactId||!p.contactId||p.contactId===contactId).map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
           </select>
-        </label>
+        </label>}
+        {linkType==="event"&&<label className="mt-4 block space-y-2">
+          {label("Session / Event")}
+          <select className={field} value={eventId} onChange={e=>changeEvent(e.target.value)}>
+            <option value="">Choose a session or event</option>
+            {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+          </select>
+          <span className="block text-[10px] text-[#999]">Upcoming sessions/events and the previous 20 days</span>
+        </label>}
         {error&&<p className="mt-5 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
         <button type="button" className={green+" mt-7 min-w-[105px]"} onClick={()=>{
           if(!contactId){setError("Select a client");return;}
-          if(!projectId){setError("Select a project");return;}
+          if(linkType==="none"||(linkType==="project"&&!projectId)||(linkType==="event"&&!eventId)){setError("Choose a project or session/event");return;}
           setError("");setStep("editor");
         }}>Next</button>
       </section>
@@ -352,10 +421,10 @@ export function StudioDocumentDesigner({
           <input className="block max-w-[260px] border-0 bg-transparent text-[15px] font-semibold outline-none focus:border-b"
             value={title} onChange={e=>{setTitle(e.target.value);markDirty();}} disabled={locked}
             aria-label={kind==="quote"?"Quote title":"Questionnaire title"} maxLength={220}/>
-          <p className="mt-1 truncate text-[11px] text-[#19a995]">{project?.title||"No project selected"}</p>
+          <p className="mt-1 truncate text-[11px] text-[#19a995]">{linkType==="event"?(availableEvents.find(event=>event._id===eventId)?.title||"No session/event selected"):project?.title||(isTemplate?"Reusable template":"No project selected")}</p>
         </div>
         <span className="rounded-full bg-[#f4f3f3] px-3 py-2 text-[10px] font-bold uppercase text-[#888]">
-          {saved?.status||"draft"}</span>
+          {isTemplate?"Template":saved?.status||"draft"}</span>
         <p role="status" className="hidden text-[11px] text-[#aaa] lg:block">
           {draftStatus==="saving"?"Saving changes…":dirty?"Unsaved changes":saved?"All changes saved":"New draft"}</p>
       </div>
@@ -363,8 +432,8 @@ export function StudioDocumentDesigner({
         <div className="relative hidden sm:block">
           <button type="button" className="flex items-center gap-1 px-2 text-xs" onClick={()=>setActions(!actions)}>Actions <ChevronDown className="size-3"/></button>
           {actions&&<div className="absolute right-0 top-7 z-30 min-w-[145px] border bg-white py-2 shadow-lg">
-            <button type="button" className="block w-full px-4 py-2 text-left text-xs hover:bg-[#eee]" onClick={()=>{setActions(false);void copy()}}>Copy Link</button>
-            {!locked&&saved&&<button type="button" className="block w-full px-4 py-2 text-left text-xs text-red-600 hover:bg-red-50" onClick={()=>void remove()}>Delete Draft</button>}
+            {!isTemplate&&<button type="button" className="block w-full px-4 py-2 text-left text-xs hover:bg-[#eee]" onClick={()=>{setActions(false);void copy()}}>Copy Link</button>}
+            {!locked&&saved&&<button type="button" className="block w-full px-4 py-2 text-left text-xs text-red-600 hover:bg-red-50" onClick={()=>void remove()}>{isTemplate?"Delete Template":"Delete Draft"}</button>}
           </div>}
         </div>
         <button type="button" className="hidden px-2 text-xs sm:block" onClick={()=>{setDesign(!design);setPreview(false);}}>
@@ -374,41 +443,59 @@ export function StudioDocumentDesigner({
         <button type="button" disabled={busy} onClick={openClientPreview}
           className={outline+(preview?" bg-[#f5f0ff] text-[#6337d8]":"")}>
           <Eye className="size-4"/>Preview</button>
-        {!locked&&<button type="button" className={outline+" hidden sm:inline-flex"} disabled={busy} onClick={()=>void persist()}>
-          <Save className="size-4"/>Save Draft</button>}
-        {!locked&&<button type="button" className={green} disabled={busy} onClick={()=>void send()}>
+        {!locked&&!isTemplate&&<button type="button" className={outline} disabled={busy} onClick={()=>void saveAsTemplate()}>
+          <Save className="size-4"/>Save as Template</button>}
+        {!locked&&<button type="button" className={outline+(isTemplate?"":" hidden sm:inline-flex")} disabled={busy} onClick={()=>void persist()}>
+          <Save className="size-4"/>{isTemplate?"Save Template":"Save Draft"}</button>}
+        {!locked&&!isTemplate&&<button type="button" className={green} disabled={busy} onClick={()=>void send()}>
           {busy?<Loader2 className="size-4 animate-spin"/>:<Mail className="size-4"/>}
           <span className="hidden sm:inline">Send {kind==="quote"?"Quote":"Questionnaire"}</span>
           <span className="sm:hidden">Send</span>
         </button>}
-        {locked&&<button type="button" className={outline} onClick={()=>void copy()}><Copy className="size-4"/>Copy Link</button>}
+        {locked&&!isTemplate&&<button type="button" className={outline} onClick={()=>void copy()}><Copy className="size-4"/>Copy Link</button>}
       </div>
     </header>
     <div className="flex min-h-0 flex-1">
       <aside className="hidden w-[265px] shrink-0 overflow-y-auto border-r border-[#e7e7e7] bg-white px-6 py-7 md:block lg:w-[295px]">
-        <h2 className="text-sm font-semibold">Client</h2>
-        <div className="mt-5 flex items-center gap-3">
-          <div className="grid size-9 shrink-0 place-items-center rounded-full bg-[#f1eef8] text-xs font-medium text-[#423856]">
-            {initialism(client?.title||"Client")}</div>
-          <div className="min-w-0">
-            <p className="truncate text-[13px] font-semibold">{client?.title||"Select client"}</p>
-            <p className="truncate text-[11px] text-[#888]">{client?.email||"Email required to send"}</p>
+        {!isTemplate&&<>
+          <h2 className="text-sm font-semibold">Client</h2>
+          <div className="mt-5 flex items-center gap-3">
+            <div className="grid size-9 shrink-0 place-items-center rounded-full bg-[#f1eef8] text-xs font-medium text-[#423856]">
+              {initialism(client?.title||"Client")}</div>
+            <div className="min-w-0">
+              <p className="truncate text-[13px] font-semibold">{client?.title||"Select client"}</p>
+              <p className="truncate text-[11px] text-[#888]">{client?.email||"Email required to send"}</p>
+            </div>
           </div>
-        </div>
-        <label className="mt-6 block space-y-2">
-          {label("Client")}
-          <select className={field} disabled={locked} value={contactId} onChange={e=>changeClient(e.target.value)}>
-            <option value="">Choose a client</option>
-            {contactOptions.map(c=><option key={c._id} value={c._id}>{c.title}</option>)}
-          </select>
-        </label>
-        <label className="mt-5 block space-y-2">
-          {label("Project")}
-          <select className={field} disabled={locked} value={projectId} onChange={e=>changeProject(e.target.value)}>
-            <option value="">No project</option>
-            {projects.map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
-          </select>
-        </label>
+          <label className="mt-6 block space-y-2">
+            {label("Client")}
+            <select className={field} disabled={locked} value={contactId} onChange={e=>changeClient(e.target.value)}>
+              <option value="">Choose a client</option>
+              {contactOptions.map(c=><option key={c._id} value={c._id}>{c.title}</option>)}
+            </select>
+          </label>
+          <label className="mt-5 block space-y-2">
+            {label("Link to")}
+            <select className={field} disabled={locked} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
+              <option value="none">No linked record</option><option value="project">Project</option><option value="event">Session / Event</option>
+            </select>
+          </label>
+          {linkType==="project"&&<label className="mt-4 block space-y-2">
+            {label("Project")}
+            <select className={field} disabled={locked} value={projectId} onChange={e=>changeProject(e.target.value)}>
+              <option value="">Choose a project</option>
+              {projects.map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
+            </select>
+          </label>}
+          {linkType==="event"&&<label className="mt-4 block space-y-2">
+            {label("Session / Event")}
+            <select className={field} disabled={locked} value={eventId} onChange={e=>changeEvent(e.target.value)}>
+              <option value="">Choose a session or event</option>
+              {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+            </select>
+            <span className="block text-[10px] text-[#999]">Upcoming sessions/events and the previous 20 days</span>
+          </label>}
+        </>}
         <h3 className="mt-9 text-sm font-semibold">Settings</h3>
         {kind==="quote"&&<>
           <label className="mt-6 flex items-center justify-between gap-3 text-xs font-semibold">Auto create invoice
@@ -431,18 +518,28 @@ export function StudioDocumentDesigner({
         {preview?<StudioPublic kind={kind} token="" ownerPreview data={clientPreviewData}/>:
           <div className="mx-auto w-full max-w-[740px]">
           <div className="mb-5 grid gap-4 border border-[#e5e5e5] bg-white p-5 md:hidden">
-            <label className="space-y-2">{label("Client")}
-              <select className={field} disabled={locked} value={contactId}
-                onChange={e=>changeClient(e.target.value)}>
-                <option value="">Choose a client</option>
-                {contactOptions.map(c=><option key={c._id} value={c._id}>{c.title}</option>)}
-              </select></label>
-            <label className="space-y-2">{label("Project")}
-              <select className={field} disabled={locked} value={projectId}
-                onChange={e=>changeProject(e.target.value)}>
-                <option value="">No linked project</option>
-                {projects.map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
-              </select></label>
+            {!isTemplate&&<>
+              <label className="space-y-2">{label("Client")}
+                <select className={field} disabled={locked} value={contactId}
+                  onChange={e=>changeClient(e.target.value)}>
+                  <option value="">Choose a client</option>
+                  {contactOptions.map(c=><option key={c._id} value={c._id}>{c.title}</option>)}
+                </select></label>
+              <label className="space-y-2">{label("Link to")}
+                <select className={field} disabled={locked} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
+                  <option value="none">No linked record</option><option value="project">Project</option><option value="event">Session / Event</option>
+                </select></label>
+              {linkType==="project"&&<label className="space-y-2">{label("Project")}
+                <select className={field} disabled={locked} value={projectId} onChange={e=>changeProject(e.target.value)}>
+                  <option value="">Choose a project</option>
+                  {projects.map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
+                </select></label>}
+              {linkType==="event"&&<label className="space-y-2">{label("Session / Event")}
+                <select className={field} disabled={locked} value={eventId} onChange={e=>changeEvent(e.target.value)}>
+                  <option value="">Choose a session or event</option>
+                  {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+                </select></label>}
+            </>}
             {kind==="quote"&&<>
               <label className="flex items-center gap-3 text-xs font-semibold">
                 <input type="checkbox" disabled={locked} checked={autoInvoice}

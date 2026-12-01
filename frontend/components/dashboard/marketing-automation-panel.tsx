@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock3, Loader2, MailCheck, PencilLine, Plus, Sparkles, Trash2, Users } from "lucide-react";
@@ -67,7 +68,7 @@ export function MarketingAutomationPanel() {
     }
   };
   const remove = async (id: string) => {
-    if (!window.confirm("Delete this automation? Future queued emails will be cancelled.")) return;
+    if (!(await confirmAction("Delete this automation? Future queued emails will be cancelled."))) return;
     try {
       await automations.remove.mutateAsync(id);
       toast.success("Automation deleted");

@@ -43,7 +43,7 @@ export class User {
   @Prop({ trim: true, maxlength: 2000 })
   biography?: string;
 
-  @Prop({ trim: true, lowercase: true })
+  @Prop({ trim: true, lowercase: true, index: true })
   email?: string;
 
   @Prop({ trim: true })

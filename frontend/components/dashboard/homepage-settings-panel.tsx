@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
@@ -150,9 +151,9 @@ export function HomepageSettingsPanel() {
     );
   };
 
-  const removeSite = (site: HomepageSite) => {
+  const removeSite = async (site: HomepageSite) => {
     if (site.isMain) return;
-    if (!window.confirm(`Delete ${site.slug}? Galleries assigned only to it will move back to the main subdomain.`)) return;
+    if (!(await confirmAction(`Delete ${site.slug}? Galleries assigned only to it will move back to the main subdomain.`))) return;
     deleteSubdomain.mutate(site.id, {
       onSuccess: () => toast.success("Subdomain deleted"),
       onError: (error) => toast.error(error.message),

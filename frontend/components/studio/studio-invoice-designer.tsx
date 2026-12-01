@@ -1,9 +1,10 @@
 "use client";
 
+import { confirmAction, promptAction } from "@/lib/app-dialog";
 import { useMemo, useState } from "react";
 import { ArrowLeft, Copy, Eye, Mail, Plus, Printer, Save, SlidersHorizontal, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { studioCreate,studioRecordPayment,studioSendInvoice,studioUpdate,type StudioRecord } from "@/actions/studio";
+import { studioCreate,studioRecordPayment,studioSendInvoice,studioUpdate,type StudioRecord,type StudioSession } from "@/actions/studio";
 import {StudioPublic} from "./studio-public";
 import {copyStudioPublicLink,previewStudioPublicDraft} from "./studio-public-links";
 
@@ -11,19 +12,27 @@ type Line = { name:string;description:string;quantity:number;unitPrice:number };
 const INPUT="h-11 w-full border border-[#e4e1e9] bg-white px-3 text-sm outline-none focus:border-[#6337d8]";
 const CTA="inline-flex min-h-10 items-center justify-center gap-2 bg-[#6337d8] px-5 text-xs font-bold text-white hover:bg-[#5427be] disabled:opacity-50";
 const OUT="inline-flex min-h-10 items-center justify-center gap-2 border border-[#e6e3e9] bg-white px-4 text-xs font-semibold hover:bg-[#f7f4fa] disabled:opacity-50";
+const EVENT_LOOKBACK_START = Date.now() - 20 * 86400000;
 function money(v:number,currency:string){return currency+" "+Number(v||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});}
 function safeDate(input?:string){return input?new Date(input).toISOString().slice(0,10):"";}
 function inColor(value:string){return /^#[a-f0-9]{6}$/i.test(value)?value:"#6337d8";}
 export function StudioInvoiceDesigner({
-  initial,contacts,projects,onClose,onSaved,defaultContactId="",defaultProjectId="",
+  initial,contacts,projects,events=[],templateMode=false,onClose,onSaved,defaultContactId="",defaultProjectId="",
 }:{
-  initial?:StudioRecord|null;contacts:StudioRecord[];projects:StudioRecord[];
+  initial?:StudioRecord|null;contacts:StudioRecord[];projects:StudioRecord[];events?:StudioSession[];templateMode?:boolean;
   onClose:()=>void;onSaved:()=>Promise<void>;defaultContactId?:string;defaultProjectId?:string;
 }) {
   const details=initial?.details||{};
+  const isTemplate=templateMode||initial?.kind==="templates";
   const [title,setTitle]=useState(initial?.title||"Photography Invoice");
   const [contactId,setContactId]=useState(initial?.contactId||defaultContactId);
   const [projectId,setProjectId]=useState(initial?.projectId||defaultProjectId);
+  const [eventId,setEventId]=useState(String(details.eventId||""));
+  const [linkType,setLinkType]=useState<"none"|"project"|"event">(
+    details.eventId?"event":(initial?.projectId||defaultProjectId)?"project":"none",
+  );
+  const availableEvents=events.filter(event=>!event.shared&&new Date(event.startAt).getTime()>=EVENT_LOOKBACK_START)
+    .sort((a,b)=>new Date(a.startAt).getTime()-new Date(b.startAt).getTime());
   const [email,setEmail]=useState(initial?.email||"");
   const [description,setDescription]=useState(initial?.description||"");
   const [currency,setCurrency]=useState(initial?.currency||"EUR");
@@ -51,25 +60,34 @@ export function StudioInvoiceDesigner({
   const project=projects.find(x=>x._id===projectId);
   const setLine=(index:number,field:keyof Line,value:string|number)=>setLines(prev=>prev.map((line,i)=>i===index?{...line,[field]:value}:line));
   const data=()=>({
-    title:title.trim(),type:"invoice",description,contactId,projectId,email,currency,
-    ...(dueDate?{dueDate}:{}),
-    details:{lines:lines.map(l=>({name:l.name.trim()||"Service",description:l.description,quantity:Number(l.quantity),unitPrice:Number(l.unitPrice)})),
-      discountPercent:Number(discount),taxPercent:Number(tax),notes,businessName,brandColor,footerText},
+    title:title.trim(),type:"invoice",description,
+    ...(isTemplate?{}:{contactId,projectId:linkType==="project"?projectId:"",email,currency}),
+    currency,amount:total.total,status:isTemplate?"active":undefined,
+    ...(!isTemplate&&dueDate?{dueDate}:{}),
+    details:{
+      ...(isTemplate?{}:{eventId:linkType==="event"?eventId:""}),
+      lines:lines.map(l=>({name:l.name.trim()||"Service",description:l.description,quantity:Number(l.quantity),unitPrice:Number(l.unitPrice)})),
+      discountPercent:Number(discount),taxPercent:Number(tax),notes,businessName,brandColor,footerText,
+    },
   });
   async function save(send=false):Promise<StudioRecord|null>{
     if(!title.trim()){setError("Please name this invoice.");return null;}
-    if(!contactId&&!email.trim()){setError("Choose a client or provide an email address.");return null;}
+    if(!isTemplate&&!contactId&&!email.trim()){setError("Choose a client or provide an email address.");return null;}
+    if(!isTemplate&&linkType==="project"&&!projectId){setError("Choose the project to link to this invoice.");return null;}
+    if(!isTemplate&&linkType==="event"&&!eventId){setError("Choose the session or event to link to this invoice.");return null;}
+    if(isTemplate&&send){setError("Save the template first, then use it to create a client invoice.");return null;}
     if(lines.some(x=>!Number.isFinite(x.quantity)||x.quantity<=0||!Number.isFinite(x.unitPrice)||x.unitPrice<0)){setError("All invoice items need valid quantities and prices.");return null;}
     if(locked){setError("Paid or cancelled invoices cannot be modified.");return null;}
     setBusy(true);setError("");
     try{
-      let record=saved?await studioUpdate("invoices",saved._id,data()):await studioCreate("invoices",data());
+      const kind=isTemplate?"templates":"invoices";
+      let record=saved?await studioUpdate(kind,saved._id,data()):await studioCreate(kind,data());
       setSaved(record);
-      if(send){
+      if(send&&!isTemplate){
         try{const result=await studioSendInvoice(record._id);record=result.record;setSaved(record);
           toast.success("SMTP accepted the invoice email. Check Inbox for its send log.");}
         catch(e){toast.error("Invoice saved, but email could not be sent");throw e;}
-      }else toast.success(record.status==="draft"?"Invoice saved as a draft":"Invoice changes saved");
+      }else toast.success(isTemplate?"Invoice template saved":record.status==="draft"?"Invoice saved as a draft":"Invoice changes saved");
       await onSaved();
       return record;
     }catch(e){setError(e instanceof Error?e.message:"Unable to save invoice");return null;}
@@ -90,15 +108,39 @@ export function StudioInvoiceDesigner({
   };
   const openClientPreview=()=>{
     if(busy)return;
+    if(isTemplate){setPreview(true);return;}
     void previewStudioPublicDraft("invoices",async()=>{
       if(locked)return saved;
       return save();
     }).catch(e=>toast.error(e instanceof Error?e.message:"Could not open invoice preview."));
   };
+  const saveAsTemplate=async()=>{
+    if(!title.trim()){setError("Name the invoice before saving it as a template.");return;}
+    if(lines.some(line=>!Number.isFinite(line.quantity)||line.quantity<=0||!Number.isFinite(line.unitPrice)||line.unitPrice<0)){
+      setError("All invoice items need valid quantities and prices.");return;
+    }
+    setBusy(true);setError("");
+    try{
+      const templateData={
+        title:title.trim(),type:"invoice",status:"active",description,currency,amount:total.total,
+        details:{
+          lines:lines.map(line=>({...line})),discountPercent:discount,taxPercent:tax,
+          notes,businessName,brandColor,footerText,
+        },
+      };
+      const record=isTemplate&&saved
+        ?await studioUpdate("templates",saved._id,templateData)
+        :await studioCreate("templates",templateData);
+      if(isTemplate)setSaved(record);
+      toast.success(isTemplate?"Invoice template updated":"Invoice template saved");
+      await onSaved();
+    }catch(e){setError(e instanceof Error?e.message:"Could not save invoice template");}
+    finally{setBusy(false);}
+  };
   const recordManualPayment=async()=>{
     if(!saved||saved.status==="paid"||saved.status==="cancelled")return;
-    const method=window.prompt("How did the client pay? (Cash, bank transfer, etc.)","Bank transfer");
-    if(!method||!window.confirm("Confirm that "+money(saved.amount,saved.currency)+" has actually been received?"))return;
+    const method=(await promptAction("How did the client pay? (Cash, bank transfer, etc.)", "Bank transfer"));
+    if(!method||!(await confirmAction("Confirm that "+money(saved.amount,saved.currency)+" has actually been received?")))return;
     setBusy(true);setError("");
     try{const result=await studioRecordPayment(saved._id,method);
       setSaved(result.invoice);toast.success("Invoice marked paid and transaction recorded");
@@ -110,22 +152,22 @@ export function StudioInvoiceDesigner({
     <header className="sticky top-0 z-20 flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-[#edeaf0] bg-white px-6 py-3 print:hidden sm:px-10">
       <div className="flex items-center gap-4"><button onClick={onClose} aria-label="Back to invoices"><ArrowLeft className="size-5"/></button>
         <div><h1 className="text-sm font-semibold">{saved?.details?.number?"Invoice #"+saved.details.number:title}</h1>
-          <p className="mt-1 text-xs text-[#6337d8]">{project?.title||"Studio invoice"} <span className="ml-2 bg-[#f0eef2] px-2 py-1 text-[10px] font-semibold uppercase text-[#8a8491]">{saved?.status==="sent"?"In Progress · Sent":saved?.status||"draft"}</span></p></div>
+          <p className="mt-1 text-xs text-[#6337d8]">{linkType==="event"?(availableEvents.find(event=>event._id===eventId)?.title||"Session / Event"):project?.title||(isTemplate?"Reusable invoice template":"Studio invoice")} <span className="ml-2 bg-[#f0eef2] px-2 py-1 text-[10px] font-semibold uppercase text-[#8a8491]">{isTemplate?"Template":saved?.status==="sent"?"In Progress · Sent":saved?.status||"draft"}</span></p></div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={OUT} onClick={()=>setDesign(v=>!v)}><SlidersHorizontal className="size-4"/>{design?"Edit Items":"Edit Design"}</button>
         {preview&&!locked&&<button type="button" className={OUT} onClick={()=>setPreview(false)}>Edit Invoice</button>}
         <button type="button" className={OUT} onClick={openClientPreview}>
           <Eye className="size-4"/>Preview</button>
-        {saved&&<button type="button" className={OUT} onClick={()=>void handleCopy()}><Copy className="size-4"/>Copy link</button>}
+        {saved&&!isTemplate&&<button type="button" className={OUT} onClick={()=>void handleCopy()}><Copy className="size-4"/>Copy link</button>}
         <button type="button" className={OUT} onClick={()=>window.print()}><Printer className="size-4"/> Print</button>
-        {saved&&!locked&&<select aria-label="Invoice status actions" className={OUT} disabled={busy} value=""
-          onChange={e=>{
+        {saved&&!locked&&!isTemplate&&<select aria-label="Invoice status actions" className={OUT} disabled={busy} value=""
+          onChange={async e=>{
             const action=e.target.value;
             e.target.value="";
             if(action==="paid"){void recordManualPayment();return;}
-            if(action==="cancel"&&!window.confirm("Cancel this invoice? The client will no longer be able to pay online."))return;
-            if(action==="draft"&&!window.confirm("Revert to draft? The payment button will stop working until you send it again."))return;
+            if(action==="cancel"&&!(await confirmAction("Cancel this invoice? The client will no longer be able to pay online.")))return;
+            if(action==="draft"&&!(await confirmAction("Revert to draft? The payment button will stop working until you send it again.")))return;
             if(!["cancel","draft"].includes(action))return;
             setBusy(true);
             void studioUpdate("invoices",saved._id,{status:action==="cancel"?"cancelled":"draft"})
@@ -138,8 +180,9 @@ export function StudioInvoiceDesigner({
           {saved.status==="sent"&&<option value="draft">Move Back to Draft</option>}
           <option value="cancel">Cancel Invoice</option>
         </select>}
-        {!locked&&<><button type="button" className={OUT} disabled={busy} onClick={()=>void save()}><Save className="size-4"/>Save {saved?.status==="sent"?"Changes":"Draft"}</button>
-        <button type="button" className={CTA} disabled={busy} onClick={()=>void save(true)}><Mail className="size-4"/>{busy?"Saving…":"Send Invoice"}</button></>}
+        {!locked&&<><button type="button" className={OUT} disabled={busy} onClick={()=>isTemplate?void save():void saveAsTemplate()}><Save className="size-4"/>{isTemplate?"Save Template":"Save as Template"}</button>
+        {!isTemplate&&<><button type="button" className={OUT} disabled={busy} onClick={()=>void save()}><Save className="size-4"/>Save {saved?.status==="sent"?"Changes":"Draft"}</button>
+        <button type="button" className={CTA} disabled={busy} onClick={()=>void save(true)}><Mail className="size-4"/>{busy?"Saving…":"Send Invoice"}</button></>}</>}
       </div>
     </header>
     {error&&<div role="alert" className="mx-auto mt-5 max-w-3xl bg-red-50 px-5 py-4 text-sm text-red-700 print:hidden">{error}</div>}
@@ -160,9 +203,36 @@ export function StudioInvoiceDesigner({
             <h2 className="text-2xl font-medium">Invoice details</h2>
             <div className="grid gap-5 sm:grid-cols-2">
               <label className="space-y-2 text-xs font-semibold">Invoice title <input className={INPUT} value={title} onChange={e=>setTitle(e.target.value)}/></label>
-              <label className="space-y-2 text-xs font-semibold">Client <select className={INPUT} value={contactId} onChange={e=>{setContactId(e.target.value);if(e.target.value)setEmail("");}}><option value="">Choose a client</option>{contacts.map(x=><option key={x._id} value={x._id}>{x.title}</option>)}</select></label>
-              <label className="space-y-2 text-xs font-semibold">Email (if no client selected)<input type="email" className={INPUT} value={email} onChange={e=>setEmail(e.target.value)} placeholder="client@example.com"/></label>
-              <label className="space-y-2 text-xs font-semibold">Project <select className={INPUT} value={projectId} onChange={e=>setProjectId(e.target.value)}><option value="">No linked project</option>{projects.map(x=><option key={x._id} value={x._id}>{x.title}</option>)}</select></label>
+              {!isTemplate&&<>
+                <label className="space-y-2 text-xs font-semibold">Client <select className={INPUT} value={contactId} onChange={e=>{setContactId(e.target.value);if(e.target.value)setEmail("");}}><option value="">Choose a client</option>{contacts.map(x=><option key={x._id} value={x._id}>{x.title}</option>)}</select></label>
+                <label className="space-y-2 text-xs font-semibold">Email (if no client selected)<input type="email" className={INPUT} value={email} onChange={e=>setEmail(e.target.value)} placeholder="client@example.com"/></label>
+                <label className="space-y-2 text-xs font-semibold">Link to
+                  <select className={INPUT} value={linkType} onChange={e=>{
+                    const next=e.target.value as "none"|"project"|"event";
+                    setLinkType(next);
+                    if(next!=="project")setProjectId("");
+                    if(next!=="event")setEventId("");
+                  }}>
+                    <option value="none">No linked record</option><option value="project">Project</option><option value="event">Session / Event</option>
+                  </select>
+                </label>
+                {linkType==="project"&&<label className="space-y-2 text-xs font-semibold">Project
+                  <select className={INPUT} value={projectId} onChange={e=>{
+                    const id=e.target.value;setProjectId(id);
+                    const project=projects.find(item=>item._id===id);
+                    if(project?.contactId){setContactId(project.contactId);setEmail("");}
+                  }}><option value="">Choose a project</option>{projects.map(x=><option key={x._id} value={x._id}>{x.title}</option>)}</select>
+                </label>}
+                {linkType==="event"&&<label className="space-y-2 text-xs font-semibold">Session / Event
+                  <select className={INPUT} value={eventId} onChange={e=>{
+                    const id=e.target.value;setEventId(id);
+                    const selected=availableEvents.find(item=>item._id===id);
+                    if(selected?.contactId){setContactId(selected.contactId);setEmail("");}
+                    else if(selected?.clientEmail){setContactId("");setEmail(selected.clientEmail);}
+                  }}><option value="">Choose a session or event</option>{availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}</select>
+                  <span className="block text-[10px] font-normal text-[#999]">Upcoming sessions/events and the previous 20 days</span>
+                </label>}
+              </>}
             </div>
             <label className="block space-y-2 text-xs font-semibold">Description <textarea className="min-h-20 w-full border p-3 text-sm" value={description} onChange={e=>setDescription(e.target.value)} placeholder="Description of work"/></label>
           </div>

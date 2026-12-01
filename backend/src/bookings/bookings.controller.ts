@@ -1,5 +1,6 @@
 ﻿import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard, type ExpressRequest } from 'src/lib/auth.guard';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { BookingsService } from './bookings.service';
 
 @Controller('bookings')
@@ -71,6 +72,27 @@ export class BookingsController {
   @Patch('events/:id')
   async updateEvent(@Req() req: ExpressRequest, @Param('id') id: string, @Body() body: Record<string, unknown>) {
     return { data: await this.bookings.updateEvent(req.user.id, id, body), message: 'Event updated' };
+  }
+
+  @Post('events/:id/notify-coworkers')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async notifyEventCollaborators(@Req() req: ExpressRequest, @Param('id') id: string) {
+    return { data: await this.bookings.notifyEventCollaborators(req.user.id, id), message: 'Collaborator notifications processed' };
+  }
+
+  @Post('collaboration-invitations/:id/accept')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  async acceptCollaborationInvitation(@Req() req: ExpressRequest, @Param('id') id: string) {
+    return { data: await this.bookings.acceptCollaborationInvitation(req.user.id, id), message: 'Collaboration invitation accepted' };
+  }
+
+  @Post('collaboration-invitations/:id/decline')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  async declineCollaborationInvitation(@Req() req: ExpressRequest, @Param('id') id: string) {
+    return { data: await this.bookings.declineCollaborationInvitation(req.user.id, id), message: 'Collaboration invitation declined' };
   }
 
   @Delete('events/:id')

@@ -43,6 +43,19 @@ describe('Public, tenant-scoped draft previews',()=>{
       preview:true,status:'draft',
     });
   });
+  it('uses the owners explicit primary website subdomain rather than an additional site',async()=>{
+    const {studio}=fixture(invoice,{
+      primarySite:{slug:'primary-studio',name:'Primary Studio'},
+      sites:[
+        {slug:'secondary-site',name:'Secondary Site'},
+        {slug:'primary-studio',name:'Primary Studio'},
+      ],
+      rootDomain:'gallerista.app',
+    });
+    const result=await studio.shareUrl('owner-A','invoices',id);
+    expect(result.url).toBe('https://primary-studio.gallerista.app/studio/invoice/'+token);
+  });
+
   it('uses the verified studio site route during localhost development',async()=>{
     const {studio}=fixture(invoice,{sites:[{slug:'rifat39',name:'Studio'}],rootDomain:'localhost'});
     (studio as any).config.get=(key:string)=>key==='FRONTEND_URL'?
@@ -55,10 +68,14 @@ describe('Public, tenant-scoped draft previews',()=>{
     const previous={
       public:process.env.STUDIO_PUBLIC_ROOT_DOMAIN,
       local:process.env.ROOT_DOMAIN,
+      frontend:process.env.FRONTEND_URL,
+      nextPublic:process.env.NEXT_PUBLIC_ROOT_DOMAIN,
     };
     try{
-      process.env.STUDIO_PUBLIC_ROOT_DOMAIN='gallerista.app';
+      delete process.env.STUDIO_PUBLIC_ROOT_DOMAIN;
       process.env.ROOT_DOMAIN='localhost';
+      process.env.NEXT_PUBLIC_ROOT_DOMAIN='http://localhost:3000';
+      process.env.FRONTEND_URL='https://gallerista.app';
       const {model,mail}=fixture(invoice);
       const homes:any={findOne:jest.fn().mockReturnValue(wrap({
         userId:'owner-A',slug:'test9582',enabled:true,
@@ -75,6 +92,10 @@ describe('Public, tenant-scoped draft previews',()=>{
       else process.env.STUDIO_PUBLIC_ROOT_DOMAIN=previous.public;
       if(previous.local===undefined)delete process.env.ROOT_DOMAIN;
       else process.env.ROOT_DOMAIN=previous.local;
+      if(previous.frontend===undefined)delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL=previous.frontend;
+      if(previous.nextPublic===undefined)delete process.env.NEXT_PUBLIC_ROOT_DOMAIN;
+      else process.env.NEXT_PUBLIC_ROOT_DOMAIN=previous.nextPublic;
     }
   });
   it('does not expose drafts through the legacy main-domain invoice API',async()=>{

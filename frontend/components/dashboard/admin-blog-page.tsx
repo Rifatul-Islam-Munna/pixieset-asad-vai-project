@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction, promptAction } from "@/lib/app-dialog";
 import { useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { Bold, ExternalLink, ImagePlus, Italic, Link2, List, Pencil, Plus, Trash2 } from "lucide-react";
@@ -103,8 +104,8 @@ export function AdminBlogPage({ initialBlogs }: { initialBlogs: AdminBlog[] }) {
     });
   };
 
-  const remove = (post: AdminBlog) => {
-    if (!window.confirm(`Delete "${post.title}"?`)) return;
+  const remove = async (post: AdminBlog) => {
+    if (!(await confirmAction(`Delete "${post.title}"?`))) return;
     startTransition(async () => {
       try { await deleteAdminBlog(post._id); setBlogs((items) => items.filter((item) => item._id !== post._id)); toast.success("Blog deleted"); }
       catch (error) { toast.error(error instanceof Error ? error.message : "Delete failed"); }
@@ -143,7 +144,7 @@ export function AdminBlogPage({ initialBlogs }: { initialBlogs: AdminBlog[] }) {
                     <button type="button" onClick={() => command("italic")} className="rounded border bg-white p-2"><Italic className="size-4" /></button>
                     <button type="button" onClick={() => command("insertUnorderedList")} className="rounded border bg-white p-2"><List className="size-4" /></button>
                     <button type="button" onClick={() => command("formatBlock", "h2")} className="rounded border bg-white px-3 py-2 text-xs font-bold">H2</button>
-                    <button type="button" onClick={() => { const url = window.prompt("Link URL"); if (url) command("createLink", url); }} className="rounded border bg-white p-2"><Link2 className="size-4" /></button>
+                    <button type="button" onClick={async () => { const url = (await promptAction("Link URL")); if (url) command("createLink", url); }} className="rounded border bg-white p-2"><Link2 className="size-4" /></button>
                   </div>
                   <div ref={editorRef} contentEditable suppressContentEditableWarning onInput={() => setDraft({ ...draft, content: editorRef.current?.innerHTML ?? "" })} dangerouslySetInnerHTML={{ __html: draft.content }} className="min-h-[360px] border bg-white p-5 text-base leading-7 outline-none focus:border-[#6337d8]" />
                 </div>

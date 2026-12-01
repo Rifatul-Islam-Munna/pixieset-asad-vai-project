@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { BookHeart, BookOpen, Download, Image as ImageIcon, Loader2, Plus, Save, Sparkles, Trash2, WandSparkles, X } from "lucide-react";
@@ -204,7 +205,7 @@ export function AlbumDesigner() {
 
   const deleteProject = async () => {
     if (!draft || !projects.some((item) => item.localId === draft.id)) return;
-    if (!window.confirm(`Delete "${draft.name}"?`)) return;
+    if (!(await confirmAction(`Delete "${draft.name}"?`))) return;
     try {
       await albumSettings.deleteSetting.mutateAsync(draft.id);
       setDraft(null);

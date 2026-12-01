@@ -11,6 +11,7 @@ import {quotePrice,validateQuoteItems,validateQuestionnaireAnswers,validateQuest
 import {validateStudioSignature} from './studio-signature';
 import {StudioPaymentLinksService} from './studio-payment-links.service';
 import { StudioSubscriptionService } from './studio-subscription.service';
+import { BookingEvent, BookingEventDocument } from '../bookings/entities/booking-event.entity';
 
 type Payload = Record<string, unknown>;
 const validStatuses: Partial<Record<StudioKind, string[]>> = {
@@ -96,6 +97,7 @@ export class StudioService {
     private readonly config: ConfigService,
     @Optional() private readonly studioSites?:StudioPaymentLinksService,
     private readonly subscriptions?: StudioSubscriptionService,
+    @Optional() @InjectModel(BookingEvent.name) private readonly bookingEventModel?: Model<BookingEventDocument>,
   ) {}
 
   kind(raw: string): StudioKind {
@@ -129,6 +131,8 @@ export class StudioService {
     else if (kind === 'projects' && query.archived !== 'all') filter.archived = false;
     if (query.projectId) filter.projectId = id(clean(query.projectId, 40));
     if (query.contactId) filter.contactId = id(clean(query.contactId, 40));
+    if (query.eventId && ['invoices', 'documents', 'messages'].includes(kind))
+      filter['details.eventId'] = id(clean(query.eventId, 40));
     const limit = Math.min(250, Math.max(10, Number(query.limit) || 100));
     const page = Math.max(1, Math.min(10000, Number(query.page) || 1));
     const order = kind === 'projects' && query.sort === 'oldest' ? 1 : -1;
@@ -187,6 +191,17 @@ export class StudioService {
     if (raw.details !== undefined) {
       data.details = details(raw.details,
         kind === 'documents' || kind === 'templates' ? 80000 : 40000);
+      if (['invoices', 'documents'].includes(kind)) {
+        const linkedEventId = clean((data.details as Payload).eventId, 50);
+        if (linkedEventId) {
+          id(linkedEventId);
+          if (!this.bookingEventModel || !(await this.bookingEventModel.exists({
+            _id: linkedEventId, userId,
+          }))) throw new BadRequestException('The linked calendar event does not belong to this studio');
+        } else if ((data.details as Payload).eventId !== undefined) {
+          (data.details as Payload).eventId = '';
+        }
+      }
       if (kind === 'projects' && (data.details as Payload).additionalClientIds !== undefined) {
         const ids = (data.details as Payload).additionalClientIds;
         if (!Array.isArray(ids) || ids.length > 20) throw new BadRequestException('Invalid additional clients');
@@ -319,6 +334,18 @@ export class StudioService {
     return data;
   }
 
+  private async ensureSingleDefaultCollaboratorTemplate(userId: string, record: {
+    _id: Types.ObjectId | string; kind?: string; type?: string; details?: Record<string, unknown>;
+  } | null) {
+    if (!record || record.kind !== 'templates' ||
+      !['collaborator-member', 'collaborator-external'].includes(String(record.type)) ||
+      record.details?.defaultFor !== true) return;
+    await this.model.updateMany(
+      { userId, kind: 'templates', type: record.type, _id: { $ne: record._id } },
+      { $set: { 'details.defaultFor': false } },
+    );
+  }
+
   async create(userId: string, rawKind: string, body: Payload) {
     const kind = this.kind(rawKind);
     if (kind === 'messages' || kind === 'transactions') throw new BadRequestException('Use the relevant workflow');
@@ -344,7 +371,9 @@ export class StudioService {
         number: 'INV-' + Date.now().toString(36).toUpperCase() + '-' + randomBytes(2).toString('hex').toUpperCase() } } : {}),
     });
     const record = quotaKey && this.subscriptions ? await this.subscriptions.withRecordQuota(userId,quotaKey,createRecord) : await createRecord();
-    return record.toObject();
+    const result = record.toObject();
+    await this.ensureSingleDefaultCollaboratorTemplate(userId, result);
+    return result;
   }
 
   async update(userId: string, rawKind: string, recordId: string, body: Payload) {
@@ -400,7 +429,11 @@ export class StudioService {
     const updateRecord = async () => this.model.findOneAndUpdate(
       { _id: old._id, userId, kind }, { $set: data }, { returnDocument: 'after', runValidators: true },
     ).lean();
-    return quotaKey && this.subscriptions ? this.subscriptions.withRecordQuota(userId,quotaKey,updateRecord) : updateRecord();
+    const updated = quotaKey && this.subscriptions
+      ? await this.subscriptions.withRecordQuota(userId,quotaKey,updateRecord)
+      : await updateRecord();
+    await this.ensureSingleDefaultCollaboratorTemplate(userId, updated);
+    return updated;
   }
 
   async remove(userId: string, rawKind: string, recordId: string) {
@@ -516,8 +549,14 @@ export class StudioService {
         title: template.title, type: 'invoice', email: clientEmail,
         contactId, projectId, currency: clean(payload.currency, 3) || template.currency || 'EUR',
         description: template.description,
-        details: { lines: original.lines || [], notes: original.notes || '',
-          discountPercent: original.discountPercent || 0, taxPercent: original.taxPercent || 0 },
+        details: {
+          lines: original.lines || [], notes: original.notes || '',
+          discountPercent: original.discountPercent || 0, taxPercent: original.taxPercent || 0,
+          businessName: clean(original.businessName, 180),
+          brandColor: clean(original.brandColor, 20) || '#6337d8',
+          footerText: clean(original.footerText, 500),
+          eventId: clean(payload.eventId, 50),
+        },
       });
     }
     return this.create(userId, 'documents', {
@@ -526,7 +565,19 @@ export class StudioService {
       currency: clean(payload.currency, 3) || template.currency || 'EUR',
       amount: Number(template.amount || 0),
       details: { content: clean(template.details?.content, 20000), notes: clean(template.details?.notes, 5000),
+        eventId: clean(payload.eventId, 50),
         fields: template.details?.fields || [],
+        ...(template.type === 'quote' ? {
+          ...(Array.isArray(template.details?.quoteItems) && template.details.quoteItems.length
+            ? { quoteItems: template.details.quoteItems } : {}),
+          discountPercent: Number(template.details?.discountPercent || 0),
+          taxPercent: Number(template.details?.taxPercent || 0),
+          autoCreateInvoice: template.details?.autoCreateInvoice === true,
+          accentColor: template.details?.accentColor || '#14b8a6',
+        } : {}),
+        ...(template.type === 'questionnaire' ? {
+          accentColor: template.details?.accentColor || '#14b8a6',
+        } : {}),
         ...(template.type === 'contract' && template.details?.contentDoc
           ? { contentDoc: contractDocument(template.details.contentDoc),
             variables: contractVariables(template.details.variables),
@@ -540,7 +591,7 @@ export class StudioService {
     });
   }
 
-  private async sendStudioEmail(userId: string, payload: { to: string; subject: string; text: string; html?: string }, meta: { sourceKind: string; sourceId?: string; sourceTitle?: string; contactId?: string; projectId?: string }) {
+  private async sendStudioEmail(userId: string, payload: { to: string; subject: string; text: string; html?: string }, meta: { sourceKind: string; sourceId?: string; sourceTitle?: string; contactId?: string; projectId?: string; eventId?: string }) {
     const recipient = email(payload.to);
     const attemptedAt = new Date().toISOString();
     const log = await this.model.create({
@@ -548,7 +599,7 @@ export class StudioService {
       email: recipient, contactId: meta.contactId || '', projectId: meta.projectId || '',
       description: payload.text || payload.subject,
       details: { channel: 'smtp', sourceKind: meta.sourceKind, sourceId: meta.sourceId || '',
-        sourceTitle: meta.sourceTitle || '', attemptedAt, smtpStatus: 'sending' },
+        sourceTitle: meta.sourceTitle || '', eventId: meta.eventId || '', attemptedAt, smtpStatus: 'sending' },
     });
     let outcome: Awaited<ReturnType<MailService['send']>>;
     let reservation: string | undefined;
@@ -585,6 +636,10 @@ export class StudioService {
   async sendEmail(userId: string, body: Payload) {
     const contactId = await this.relation(userId, 'contacts', clean(body.contactId, 50));
     const projectId = await this.relation(userId, 'projects', clean(body.projectId, 50));
+    const eventId = clean(body.eventId, 50);
+    if (eventId && (!this.bookingEventModel || !(await this.bookingEventModel.exists({
+      _id: id(eventId), userId,
+    })))) throw new BadRequestException('The linked calendar event does not belong to this studio');
     const contact = contactId
       ? await this.model.findOne({ _id: contactId, userId, kind: 'contacts' }).select('email title').lean()
       : null;
@@ -594,7 +649,7 @@ export class StudioService {
     if (!recipient || !subject || !content)
       throw new BadRequestException('Recipient, subject, and message are required');
     const outcome = await this.sendStudioEmail(userId, { to: recipient, subject, text: content },
-      { sourceKind: 'manual-message', sourceTitle: subject, contactId, projectId });
+      { sourceKind: 'manual-message', sourceTitle: subject, contactId, projectId, eventId });
     return outcome.log;
   }
 
@@ -611,8 +666,10 @@ export class StudioService {
   private async studioDocumentUrl(userId:string,route:string,token:string){
     if(!this.studioSites)
       return this.frontendUrl('/studio/'+route+'/'+token); // Unit-test fallback.
-    const {sites,rootDomain}=await this.studioSites.ownerSites(userId);
-    const selected=sites[0];
+    const ownerSites=await this.studioSites.ownerSites(userId);
+    const {sites,rootDomain}=ownerSites;
+    // Always publish from the owner's primary enabled website subdomain.
+    const selected=ownerSites.primarySite||sites[0];
     if(!selected?.slug)
       throw new BadRequestException('Enable your website subdomain in Website Settings before sharing or sending a studio document');
     if(!/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/.test(selected.slug)||
@@ -674,8 +731,8 @@ export class StudioService {
     const route = kind === 'invoices' ? 'invoice' : record.type;
     const url = await this.studioDocumentUrl(userId,route,record.token);
     const message = (kind === 'invoices' ? 'Invoice' : 'Document to review') + ': ' + record.title;
-    const studioName=this.studioSites?
-      (await this.studioSites.ownerSites(userId)).sites[0]?.name||'Your Studio':'Gallerista Studio';
+    const siteSettings=this.studioSites?await this.studioSites.ownerSites(userId):null;
+    const studioName=siteSettings?.primarySite?.name||siteSettings?.sites[0]?.name||'Gallerista Studio';
     const buttonText=kind==='invoices'?'View Invoice & Pay Now':
       record.type==='contract'?'Review & Sign Contract':
       record.type==='quote'?'Review & Accept Quote':'Complete Questionnaire';

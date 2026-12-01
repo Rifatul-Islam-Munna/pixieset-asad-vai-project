@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Copy, Link2, Mail, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -123,7 +124,7 @@ export function StudioSessionShare({
     finally{setBusy(false);}
   };
   const revoke=async(id:string)=>{
-    if(!window.confirm("Revoke this private booking link?"))return;
+    if(!(await confirmAction("Revoke this private booking link?")))return;
     try{await studioDeleteBookingInvite(id);toast.success("Invitation revoked");await onChanged();}
     catch(e){setError(e instanceof Error?e.message:"Could not revoke invitation");}
   };

@@ -10,6 +10,7 @@ import { BookingEvent, BookingEventDocument } from './entities/booking-event.ent
 import { BookingService, BookingServiceDocument } from './entities/booking-service.entity';
 import { BookingBusinessHour, BookingSetting, BookingSettingDocument } from './entities/booking-setting.entity';
 import { BookingShareLink, BookingShareLinkDocument } from './entities/booking-share-link.entity';
+import { BookingCollaborationInvitation, BookingCollaborationInvitationDocument } from './entities/booking-collaboration-invitation.entity';
 import { StudioRecord, StudioRecordDocument } from '../studio/studio-record.entity';
 import { Homepage, HomepageDocument } from 'src/homepage/entities/homepage.entity';
 import { StudioSubscriptionService } from '../studio/studio-subscription.service';
@@ -23,6 +24,7 @@ export class BookingsService {
     @InjectModel(BookingCoworker.name) private readonly coworkerModel: Model<BookingCoworkerDocument>,
     @InjectModel(BookingEvent.name) private readonly eventModel: Model<BookingEventDocument>,
     @InjectModel(BookingShareLink.name) private readonly shareLinkModel: Model<BookingShareLinkDocument>,
+    @InjectModel(BookingCollaborationInvitation.name) private readonly collaborationInvitationModel: Model<BookingCollaborationInvitationDocument>,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     private readonly mailService: MailService,
     private readonly configService: ConfigService,
@@ -37,19 +39,153 @@ export class BookingsService {
     if (!owner) throw new NotFoundException('Account not found');
     const start = this.safeDate(from) ?? new Date(Date.now() - 45 * 86400000);
     const end = this.safeDate(to) ?? new Date(Date.now() + 370 * 86400000);
-    const [services, coworkers, events, shareLinks, homepage] = await Promise.all([
+    const [services, coworkers, events, shareLinks, homepage, recipientInvitations, templates] = await Promise.all([
       this.serviceModel.find({ userId }).sort({ active: -1, createdAt: 1 }).lean(),
       this.coworkerModel.find({ userId }).sort({ active: -1, name: 1 }).lean(),
       this.eventModel.find({ userId, startAt: { $lt: end }, endAt: { $gt: start } }).sort({ startAt: 1 }).lean(),
       this.shareLinkModel.find({ userId }).sort({ createdAt: -1 }).limit(200).lean(),
       this.homepageModel.findOne({ userId }).select('brandName logoUrl website email phone address socialLinks').lean(),
+      this.collaborationInvitationModel.find({
+        recipientUserId: userId,
+        status: { $in: ['pending', 'accepted'] },
+        $or: [{ recipientType: 'member' }, { recipientType: { $exists: false } }],
+      }).sort({ createdAt: -1 }).limit(200).lean(),
+      this.studioRecordModel.find({
+        userId, kind: 'templates', status: 'active',
+        type: { $in: ['contract', 'invoice', 'questionnaire', 'quote', 'collaborator-member', 'collaborator-external'] },
+      }).select('_id title type description details currency').sort({ createdAt: -1 }).limit(200).lean(),
     ]);
+    const ownerInvitations = events.length
+      ? await this.collaborationInvitationModel.find({
+        ownerUserId: userId,
+        eventId: { $in: events.map((event) => String(event._id)) },
+        status: { $in: ['pending', 'accepted', 'declined', 'sent', 'failed'] },
+      }).lean()
+      : [];
+
+    const coworkerEmails = [...new Set(coworkers.map((person) => this.email(person.email)).filter(Boolean))];
+    const platformAccounts = coworkerEmails.length
+      ? await this.userModel.find({ email: { $in: coworkerEmails }, _id: { $ne: userId } }).select('email').lean()
+      : [];
+    const platformEmails = new Set(platformAccounts.map((account) => this.email(account.email)));
+    const enrichedCoworkers = coworkers.map((person) => ({
+      ...person,
+      platformMember: Boolean(this.email(person.email) && platformEmails.has(this.email(person.email))),
+    }));
+
+    const incomingConditions = recipientInvitations.map((invitation) => ({
+      _id: invitation.eventId,
+      userId: invitation.ownerUserId,
+    }));
+    const incomingEvents = incomingConditions.length
+      ? await this.eventModel.find({ $or: incomingConditions }).lean()
+      : [];
+    const incomingEventById = new Map(incomingEvents.map((event) => [String(event._id), event]));
+    const ownerIds = [...new Set(recipientInvitations.map((invitation) => invitation.ownerUserId))];
+    const invitationOwners = ownerIds.length
+      ? await this.userModel.find({ _id: { $in: ownerIds } }).select('_id name businessName').lean()
+      : [];
+    const ownerById = new Map(invitationOwners.map((account) => [String(account._id), account]));
+    const colorPalette = ['#6652bd', '#167f83', '#a64e78', '#a56a2b', '#3f72a5', '#64813b'];
+    const sharedColorFor = (ownerId: string) => {
+      const hash = [...ownerId].reduce((total, character) => total + character.charCodeAt(0), 0);
+      return colorPalette[hash % colorPalette.length];
+    };
+    const invitationOwnerName = (ownerId: string) => {
+      const account = ownerById.get(ownerId);
+      return account?.businessName || account?.name || 'Gallerista studio';
+    };
+
+    const pendingInvitations = recipientInvitations
+      .filter((invitation) => invitation.status === 'pending')
+      .map((invitation) => {
+        const event = incomingEventById.get(String(invitation.eventId));
+        if (!event || event.status === 'cancelled') return null;
+        return {
+          _id: String(invitation._id),
+          eventId: String(event._id),
+          eventTitle: event.title,
+          eventType: event.eventType,
+          ownerName: invitationOwnerName(invitation.ownerUserId),
+          startAt: event.startAt,
+          endAt: event.endAt,
+          location: event.location || '',
+          description: event.description || '',
+          invitedAt: invitation.invitedAt,
+        };
+      })
+      .filter(Boolean);
+
+    const sharedEvents = recipientInvitations
+      .filter((invitation) => invitation.status === 'accepted')
+      .map((invitation) => {
+        const event = incomingEventById.get(String(invitation.eventId));
+        if (!event || new Date(event.startAt).getTime() >= end.getTime() ||
+          new Date(event.endAt).getTime() <= start.getTime()) return null;
+        const ownerName = invitationOwnerName(invitation.ownerUserId);
+        return {
+          ...event,
+          _id: String(event._id),
+          userId: '',
+          shared: true,
+          sharedBy: ownerName,
+          sharedColor: sharedColorFor(invitation.ownerUserId),
+          invitationId: String(invitation._id),
+          notes: '',
+          intakeResponses: {},
+          clientEmail: '',
+          clientPhone: '',
+          contactId: '',
+          projectId: '',
+          relatedEventId: '',
+          serviceId: '',
+          coworkerIds: [],
+          collaboratorPayments: [],
+          participants: [],
+          amount: 0,
+          depositAmount: 0,
+          paymentStatus: 'unpaid',
+          currency: 'EUR',
+          source: 'shared',
+        };
+      })
+      .filter((sharedEvent): sharedEvent is NonNullable<typeof sharedEvent> => sharedEvent !== null);
+
+    const statusesByEvent = new Map<string, Array<{
+      coworkerId: string; recipientName: string; recipientEmail: string;
+      recipientType: 'member' | 'external';
+      status: 'pending' | 'accepted' | 'declined' | 'sent' | 'failed';
+      emailStatus: 'pending' | 'sent' | 'failed'; emailError?: string;
+    }>>();
+    for (const invitation of ownerInvitations) {
+      const eventId = String(invitation.eventId);
+      const list = statusesByEvent.get(eventId) || [];
+      list.push({
+        coworkerId: String(invitation.coworkerId),
+        recipientName: invitation.recipientName || invitation.recipientEmail,
+        recipientEmail: invitation.recipientEmail,
+        recipientType: invitation.recipientType || 'member',
+        status: invitation.status as 'pending' | 'accepted' | 'declined' | 'sent' | 'failed',
+        emailStatus: invitation.emailStatus || 'pending',
+        emailError: invitation.emailError || '',
+      });
+      statusesByEvent.set(eventId, list);
+    }
+    const ownEvents = events.map((event) => ({
+      ...event,
+      collaboratorStatuses: statusesByEvent.get(String(event._id)) || [],
+    }));
+    const calendarEvents = [...ownEvents, ...sharedEvents].sort(
+      (left, right) => new Date(left.startAt).getTime() - new Date(right.startAt).getTime(),
+    );
     const publicIdentifier = owner.username || owner._id.toString();
     return {
       settings,
       services,
-      coworkers,
-      events,
+      coworkers: enrichedCoworkers,
+      events: calendarEvents,
+      invitations: pendingInvitations,
+      templates,
       shareLinks: shareLinks.map((item) => ({ ...item, url: this.shareLinkUrl(publicIdentifier, item.token) })),
       publicIdentifier,
       owner: {
@@ -83,7 +219,7 @@ export class BookingsService {
     return this.settingModel.findOneAndUpdate({ userId }, { $set: patch }, { returnDocument: 'after', upsert: true }).lean();
   }
 
-  private async sendStudioEmail(userId: string, payload: { to: string; subject: string; text: string; replyTo?: string }, meta: { sourceKind: string; sourceId?: string; sourceTitle?: string }) {
+  private async sendStudioEmail(userId: string, payload: { to: string; subject: string; text: string; html?: string; replyTo?: string }, meta: { sourceKind: string; sourceId?: string; sourceTitle?: string }) {
     const attemptedAt = new Date().toISOString();
     const log = await this.studioRecordModel.create({
       userId, kind: 'messages', title: payload.subject, status: 'sending', type: 'outbound',
@@ -252,7 +388,12 @@ export class BookingsService {
   async createCoworker(userId: string, body: Record<string, unknown>) {
     const data = this.coworkerPayload(body);
     if (!data.name) throw new BadRequestException('Co-worker name is required');
-    return (await this.coworkerModel.create({ userId, ...data })).toObject();
+    if (!data.email) throw new BadRequestException('Co-worker email is required');
+    const created = (await this.coworkerModel.create({ userId, ...data })).toObject();
+    const platformAccount = data.email
+      ? await this.userModel.findOne({ email: data.email, _id: { $ne: userId } }).select('_id').lean()
+      : null;
+    return { ...created, platformMember: Boolean(platformAccount) };
   }
 
   async updateCoworker(userId: string, id: string, body: Record<string, unknown>) {
@@ -260,39 +401,48 @@ export class BookingsService {
     const data = this.coworkerPayload(body, true);
     const item = await this.coworkerModel.findOneAndUpdate({ _id: id, userId }, { $set: data }, { returnDocument: 'after' }).lean();
     if (!item) throw new NotFoundException('Co-worker not found');
-    return item;
+    const assignedEvents = await this.eventModel.find({ userId, coworkerIds: id }).lean();
+    for (const event of assignedEvents) {
+      await this.syncEventInvitations(userId, event).catch((error) =>
+        this.logger.warn('Could not refresh event collaboration invitation: ' + String(error)));
+    }
+    const platformAccount = item.email
+      ? await this.userModel.findOne({ email: item.email, _id: { $ne: userId } }).select('_id').lean()
+      : null;
+    return { ...item, platformMember: Boolean(platformAccount) };
   }
 
   async deleteCoworker(userId: string, id: string) {
     this.objectId(id, 'Co-worker');
+    const assignedEvents = await this.eventModel.find({ userId, coworkerIds: id }).lean();
     const item = await this.coworkerModel.findOneAndDelete({ _id: id, userId }).lean();
     if (!item) throw new NotFoundException('Co-worker not found');
     await Promise.all([
       this.serviceModel.updateMany({ userId }, { $pull: { coworkerIds: id } }),
-      this.eventModel.updateMany({ userId }, { $pull: { coworkerIds: id } }),
+      this.eventModel.updateMany({ userId }, { $pull: { coworkerIds: id, collaboratorPayments: { coworkerId: id } } }),
     ]);
+    for (const event of assignedEvents) {
+      const coworkerIds = (event.coworkerIds || []).map(String).filter((coworkerId) => coworkerId !== id);
+      await this.syncEventInvitations(userId, { ...event, coworkerIds }).catch((error) =>
+        this.logger.warn('Could not revoke removed collaborator invitation: ' + String(error)));
+    }
     return { deleted: true, id };
   }
 
   async createEvent(userId: string, body: Record<string, unknown>) {
     const data = this.eventPayload(body);
+    data.depositAmount = Math.min(Number(data.depositAmount || 0), Number(data.amount || 0));
     if (!data.title) throw new BadRequestException('Event title is required');
     if (!data.startAt || !data.endAt || data.endAt <= data.startAt) throw new BadRequestException('A valid event start and end time are required');
-    if (body.projectId) {
-      const projectId = String(body.projectId);
-      this.objectId(projectId, 'Project');
-      if (!(await this.studioRecordModel.exists({ userId, kind: 'projects', _id: projectId })))
-        throw new BadRequestException('Selected project does not belong to this studio');
-      data.projectId = projectId;
+    if (data.coworkerIds?.length) {
+      const assigned = await this.coworkerModel.find({ _id: { $in: data.coworkerIds }, userId }).select('_id').lean();
+      if (assigned.length !== data.coworkerIds.length) throw new BadRequestException('One or more selected colleagues are unavailable');
     }
-    if (body.contactId) {
-      const contactId = String(body.contactId);
-      this.objectId(contactId, 'Contact');
-      if (!(await this.studioRecordModel.exists({ userId, kind: 'contacts', _id: contactId })))
-        throw new BadRequestException('Selected contact does not belong to this studio');
-      data.contactId = contactId;
-    }
-    return (await this.eventModel.create({ userId, ...data, source: 'dashboard' })).toObject();
+    await this.validateEventReferences(userId, data);
+    const created = (await this.eventModel.create({ userId, ...data, source: 'dashboard' })).toObject();
+    await this.syncEventInvitations(userId, created).catch((error) =>
+      this.logger.warn('Could not create event collaboration invitations: ' + String(error)));
+    return created;
   }
 
   async updateEvent(userId: string, id: string, body: Record<string, unknown>) {
@@ -300,6 +450,17 @@ export class BookingsService {
     const existing = await this.eventModel.findOne({ _id: id, userId }).lean();
     if (!existing) throw new NotFoundException('Event not found');
     const data = this.eventPayload(body, true);
+    if (data.collaboratorPayments !== undefined && data.coworkerIds === undefined)
+      data.coworkerIds = existing.coworkerIds || [];
+    if (data.amount !== undefined && data.depositAmount === undefined)
+      data.depositAmount = Math.min(Number(existing.depositAmount || 0), Number(data.amount));
+    if (data.depositAmount !== undefined)
+      data.depositAmount = Math.min(Number(data.depositAmount), Number(data.amount ?? existing.amount ?? 0));
+    await this.validateEventReferences(userId, data, id);
+    if (data.coworkerIds?.length) {
+      const assigned = await this.coworkerModel.find({ _id: { $in: data.coworkerIds }, userId }).select('_id').lean();
+      if (assigned.length !== data.coworkerIds.length) throw new BadRequestException('One or more selected colleagues are unavailable');
+    }
     const startAt = (data.startAt as Date | undefined) ?? existing.startAt;
     const endAt = (data.endAt as Date | undefined) ?? existing.endAt;
     if (endAt <= startAt) throw new BadRequestException('Event end time must be after the start time');
@@ -322,18 +483,322 @@ export class BookingsService {
         ).catch((error) => this.logger.warn('Contact status sync failed: ' + String(error)));
       }
     }
+    if (updated) {
+      await this.syncEventInvitations(userId, updated).catch((error) =>
+        this.logger.warn('Could not refresh event collaboration invitations: ' + String(error)));
+    }
     return updated;
+  }
+
+  async notifyEventCollaborators(userId: string, id: string) {
+    this.objectId(id, 'Event');
+    const event = await this.eventModel.findOne({ _id: id, userId }).lean();
+    if (!event) throw new NotFoundException('Event not found');
+    if (!this.ids(event.coworkerIds).length)
+      throw new BadRequestException('Assign at least one colleague before sending invitations');
+    await this.syncEventInvitations(userId, event, true);
+    const invitations = await this.collaborationInvitationModel.find({ ownerUserId: userId, eventId: id }).lean();
+    const relevant = invitations.filter((item) => item.status !== 'revoked');
+    const sent = relevant.filter((item) => item.emailStatus === 'sent').length;
+    const failed = relevant.filter((item) => item.emailStatus === 'failed').length;
+    const pending = relevant.filter((item) => item.recipientType === 'member' && item.status === 'pending').length;
+    return { total: relevant.length, sent, failed, pending };
   }
 
   async deleteEvent(userId: string, id: string) {
     this.objectId(id, 'Event');
     const item = await this.eventModel.findOneAndDelete({ _id: id, userId }).lean();
     if (!item) throw new NotFoundException('Event not found');
+    await this.collaborationInvitationModel.updateMany(
+      { ownerUserId: userId, eventId: id, status: { $in: ['pending', 'accepted', 'declined', 'sent', 'failed'] } },
+      { $set: { status: 'revoked', respondedAt: new Date() } },
+    );
     if (item.projectId) await this.studioRecordModel.updateOne(
       { _id: item.projectId, userId, kind: 'projects', 'details.bookingEventId': id },
       { $set: { status: 'cancelled' } },
     ).catch((error) => this.logger.warn('Deleted-booking project sync failed: ' + String(error)));
     return { deleted: true, id };
+  }
+
+  private async syncEventInvitations(
+    ownerUserId: string,
+    event: Record<string, any>,
+    retryFailed = false,
+  ) {
+    const eventId = String(event._id);
+    const coworkerIds = this.ids(event.coworkerIds);
+    const assignedCoworkers = !coworkerIds.length || event.status === 'cancelled'
+      ? []
+      : await this.coworkerModel.find({
+        _id: { $in: coworkerIds }, userId: ownerUserId, active: true,
+      }).select('_id name email').lean();
+    const emails = [...new Set(assignedCoworkers.map((person) => this.email(person.email)).filter(Boolean))];
+    const accounts = emails.length
+      ? await this.userModel.find({ email: { $in: emails }, _id: { $ne: ownerUserId } }).select('_id name email').lean()
+      : [];
+    const accountByEmail = new Map<string, any>();
+    for (const account of accounts) {
+      const address = this.email(account.email);
+      if (address && !accountByEmail.has(address)) accountByEmail.set(address, account);
+    }
+
+    const desired = new Map<string, {
+      coworkerId: string; email: string; name: string; recipientType: 'member' | 'external';
+    }>();
+    for (const coworker of assignedCoworkers) {
+      const address = this.email(coworker.email);
+      if (!address) continue;
+      const account = accountByEmail.get(address);
+      const recipientType = account ? 'member' : 'external';
+      const recipientUserId = account ? String(account._id) : 'external:' + address;
+      desired.set(recipientUserId, {
+        coworkerId: String(coworker._id),
+        email: address,
+        name: this.text(account?.name || coworker.name, 120),
+        recipientType,
+      });
+    }
+
+    const existing = await this.collaborationInvitationModel.find({ ownerUserId, eventId }).lean();
+    const existingByRecipient = new Map(existing.map((invitation) => [String(invitation.recipientUserId), invitation]));
+    for (const invitation of existing) {
+      const status = invitation.status;
+      const stillAssigned = desired.has(String(invitation.recipientUserId));
+      const shouldRevoke = !stillAssigned ||
+        (event.status === 'cancelled' && ['pending', 'accepted', 'declined', 'sent', 'failed'].includes(status));
+      if (shouldRevoke && status !== 'revoked') {
+        await this.collaborationInvitationModel.updateOne(
+          { _id: invitation._id, status },
+          { $set: { status: 'revoked', respondedAt: new Date() } },
+        );
+      }
+    }
+    if (event.status === 'cancelled' || desired.size === 0) return;
+
+    const [defaultMemberTemplate, defaultExternalTemplate] = await Promise.all([
+      event.collaboratorMemberTemplateId ? Promise.resolve(null) : this.studioRecordModel.findOne({
+        userId: ownerUserId, kind: 'templates', type: 'collaborator-member',
+        status: 'active', 'details.defaultFor': true,
+      }).lean(),
+      event.collaboratorExternalTemplateId ? Promise.resolve(null) : this.studioRecordModel.findOne({
+        userId: ownerUserId, kind: 'templates', type: 'collaborator-external',
+        status: 'active', 'details.defaultFor': true,
+      }).lean(),
+    ]);
+    const memberTemplateId = this.text(event.collaboratorMemberTemplateId, 80) || String(defaultMemberTemplate?._id || '');
+    const externalTemplateId = this.text(event.collaboratorExternalTemplateId, 80) || String(defaultExternalTemplate?._id || '');
+
+    const newlyInvited: Array<{
+      invitationId: string; recipientUserId: string; coworkerId: string;
+      email: string; name: string; recipientType: 'member' | 'external';
+    }> = [];
+    for (const [recipientUserId, recipient] of desired) {
+      const previous = existingByRecipient.get(recipientUserId);
+      const selectedTemplateId = recipient.recipientType === 'member'
+        ? memberTemplateId
+        : externalTemplateId;
+      const templateChanged = Boolean(previous) &&
+        String(previous?.emailTemplateId || '') !== selectedTemplateId;
+      if (previous && ['pending', 'accepted'].includes(previous.status)) {
+        await this.collaborationInvitationModel.updateOne(
+          { _id: previous._id },
+          { $set: {
+            coworkerId: recipient.coworkerId,
+            recipientEmail: recipient.email,
+            recipientName: recipient.name,
+            recipientType: recipient.recipientType,
+          } },
+        );
+        const retryPendingDelivery = retryFailed && previous.status === 'pending' && previous.emailStatus !== 'sent';
+        if (!(previous.status === 'pending' && (retryPendingDelivery || templateChanged)))
+          continue;
+      }
+      if (previous?.status === 'sent' && !templateChanged) continue;
+      if (previous?.status === 'declined' && String(previous.coworkerId) === recipient.coworkerId)
+        continue;
+      if (previous?.status === 'failed' && !retryFailed && !templateChanged) continue;
+      const invitation = await this.collaborationInvitationModel.findOneAndUpdate(
+        { ownerUserId, eventId, recipientUserId },
+        { $set: {
+          coworkerId: recipient.coworkerId,
+          recipientEmail: recipient.email,
+          recipientName: recipient.name,
+          recipientType: recipient.recipientType,
+          status: 'pending',
+          emailStatus: 'pending',
+          emailError: '',
+          emailTemplateId: selectedTemplateId,
+          invitedAt: new Date(),
+          respondedAt: null,
+        } },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
+      ).lean();
+      if (invitation) newlyInvited.push({
+        invitationId: String(invitation._id),
+        recipientUserId,
+        coworkerId: recipient.coworkerId,
+        email: recipient.email,
+        name: recipient.name,
+        recipientType: recipient.recipientType,
+      });
+    }
+
+    if (!newlyInvited.length) return;
+    const [owner, memberTemplate, externalTemplate] = await Promise.all([
+      this.userModel.findById(ownerUserId).select('name businessName').lean(),
+      memberTemplateId
+        ? this.studioRecordModel.findOne({
+          _id: memberTemplateId, userId: ownerUserId,
+          kind: 'templates', type: 'collaborator-member', status: 'active',
+        }).lean()
+        : Promise.resolve(null),
+      externalTemplateId
+        ? this.studioRecordModel.findOne({
+          _id: externalTemplateId, userId: ownerUserId,
+          kind: 'templates', type: 'collaborator-external', status: 'active',
+        }).lean()
+        : Promise.resolve(null),
+    ]);
+    const studioName = owner?.businessName || owner?.name || 'A Gallerista studio';
+    const frontendBase = (
+      this.configService.get<string>('FRONTEND_URL') ||
+      this.configService.get<string>('APP_URL') ||
+      'https://gallerista.app'
+    ).replace(/\/+$/, '');
+    const calendarUrl = frontendBase + '/dashboard/studio-management/collaborations';
+    const startsAt = new Date(event.startAt).toLocaleString();
+    const endsAt = new Date(event.endAt).toLocaleString();
+    const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[character] || character));
+    const render = (value: unknown, recipient: { name: string; email: string }, isMember: boolean) => {
+      const variables: Record<string, string> = {
+        collaborator_name: recipient.name,
+        collaborator_email: recipient.email,
+        studio_name: studioName,
+        event_title: this.text(event.title, 180),
+        event_type: this.text(event.eventType, 100),
+        event_date: startsAt,
+        event_start: startsAt,
+        event_end: endsAt,
+        event_location: this.text(event.location, 240) || 'Not specified',
+        event_description: this.text(event.description, 2000),
+        dashboard_url: isMember ? calendarUrl : '',
+      };
+      return String(value || '').replace(/\{\{\s*([a-z_]+)\s*\}\}/gi,
+        (_match, key: string) => variables[key.toLowerCase()] ?? '');
+    };
+
+    for (const recipient of newlyInvited) {
+      const isMember = recipient.recipientType === 'member';
+      const template = isMember ? memberTemplate : externalTemplate;
+      const defaultSubject = studioName + ' invited you to collaborate on ' + this.text(event.title, 180);
+      const defaultBody = isMember
+        ? 'Hello {{collaborator_name}},\n\n{{studio_name}} invited you to collaborate on "{{event_title}}".\nDate and time: {{event_date}}\nLocation: {{event_location}}\n\nSign in to Gallerista using this email address to accept or decline the invitation on your Studio Manager Collaborations page.'
+        : 'Hello {{collaborator_name}},\n\n{{studio_name}} would like to collaborate with you on "{{event_title}}".\nDate and time: {{event_date}}\nLocation: {{event_location}}\n\nPlease reply to this email or contact the studio if you need more information.';
+      const subject = render(template?.details?.subject || defaultSubject, recipient, isMember).slice(0, 180);
+      const body = render(template?.details?.content || defaultBody, recipient, isMember).slice(0, 12000);
+      const text = isMember ? body + '\n\nOpen your Gallerista dashboard: ' + calendarUrl : body;
+      const htmlBody = '<div style="font-family:Arial,sans-serif;line-height:1.7;color:#292530;white-space:pre-wrap;">' +
+        escapeHtml(body).replace(/\n/g, '<br>') +
+        (isMember
+          ? '<p style="margin:28px 0 8px;"><a href="' + escapeHtml(calendarUrl) +
+            '" style="display:inline-block;padding:13px 22px;background:#6337d8;color:#fff;text-decoration:none;font-weight:bold;">See in dashboard</a></p>'
+          : '') +
+        '</div>';
+      try {
+        const result = await this.sendStudioEmail(ownerUserId, {
+          to: recipient.email,
+          subject,
+          text,
+          html: htmlBody,
+        }, {
+          sourceKind: 'booking-collaboration-invitation',
+          sourceId: eventId,
+          sourceTitle: event.title,
+        });
+        const sent = Boolean(result.sent);
+        await this.collaborationInvitationModel.updateOne(
+          { _id: recipient.invitationId, ownerUserId, eventId },
+          { $set: {
+            status: isMember ? 'pending' : sent ? 'sent' : 'failed',
+            emailStatus: sent ? 'sent' : 'failed',
+            emailError: sent ? '' : this.text(result.reason || 'SMTP_SEND_FAILED', 500),
+          } },
+        );
+        if (!sent) this.logger.warn('Collaboration invitation email was not accepted by SMTP for ' + recipient.email);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        await this.collaborationInvitationModel.updateOne(
+          { _id: recipient.invitationId, ownerUserId, eventId },
+          { $set: {
+            status: isMember ? 'pending' : 'failed',
+            emailStatus: 'failed',
+            emailError: this.text(reason, 500),
+          } },
+        ).catch(() => undefined);
+        this.logger.warn('Could not send collaboration invitation email: ' + reason);
+      }
+    }
+  }
+
+  async acceptCollaborationInvitation(userId: string, id: string) {
+    this.objectId(id, 'Collaboration invitation');
+    const invitation = await this.collaborationInvitationModel.findOne({
+      _id: id, recipientUserId: userId,
+    }).lean();
+    if (!invitation) throw new NotFoundException('Collaboration invitation not found');
+    if (invitation.status === 'accepted') return { accepted: true };
+    if (invitation.status !== 'pending')
+      throw new GoneException('This collaboration invitation is no longer available');
+
+    const event = await this.eventModel.findOne({
+      _id: invitation.eventId,
+      userId: invitation.ownerUserId,
+      coworkerIds: invitation.coworkerId,
+      status: { $ne: 'cancelled' },
+    }).lean();
+    if (!event) {
+      await this.collaborationInvitationModel.updateOne(
+        { _id: id, recipientUserId: userId, status: 'pending' },
+        { $set: { status: 'revoked', respondedAt: new Date() } },
+      );
+      throw new GoneException('The studio removed this invitation or cancelled the event');
+    }
+
+    const accepted = await this.collaborationInvitationModel.findOneAndUpdate(
+      { _id: id, recipientUserId: userId, status: 'pending' },
+      { $set: { status: 'accepted', respondedAt: new Date() } },
+      { returnDocument: 'after' },
+    ).lean();
+    if (!accepted) {
+      const current = await this.collaborationInvitationModel.findOne({ _id: id, recipientUserId: userId }).lean();
+      if (current?.status === 'accepted') return { accepted: true };
+      throw new BadRequestException('This collaboration invitation has already been answered');
+    }
+    return { accepted: true };
+  }
+
+  async declineCollaborationInvitation(userId: string, id: string) {
+    this.objectId(id, 'Collaboration invitation');
+    const invitation = await this.collaborationInvitationModel.findOne({
+      _id: id, recipientUserId: userId,
+    }).lean();
+    if (!invitation) throw new NotFoundException('Collaboration invitation not found');
+    if (invitation.status === 'declined') return { declined: true };
+    if (invitation.status !== 'pending')
+      throw new GoneException('This collaboration invitation is no longer pending');
+    const declined = await this.collaborationInvitationModel.findOneAndUpdate(
+      { _id: id, recipientUserId: userId, status: 'pending' },
+      { $set: { status: 'declined', respondedAt: new Date() } },
+      { returnDocument: 'after' },
+    ).lean();
+    if (!declined) {
+      const current = await this.collaborationInvitationModel.findOne({ _id: id, recipientUserId: userId }).lean();
+      if (current?.status === 'declined') return { declined: true };
+      throw new BadRequestException('This collaboration invitation has already been answered');
+    }
+    return { declined: true };
   }
 
   async publicDetails(identifier: string, inviteToken?: string, requestedServiceId?: string) {
@@ -500,6 +965,8 @@ export class BookingsService {
       this.logger.warn('Booking was saved, but Studio Manager contact/project sync failed: ' +
         (error instanceof Error ? error.message : 'unknown error'));
     }
+    await this.syncEventInvitations(userId, event.toObject()).catch((error) =>
+      this.logger.warn('Could not create public booking collaboration invitations: ' + String(error)));
     void this.sendBookingEmails(owner, event.toObject(), service.timezone || settings.timezone).catch((error) => {
       this.logger.error('Booking email workflow failed: ' + (error instanceof Error ? error.message : String(error)));
     });
@@ -796,6 +1263,10 @@ export class BookingsService {
     const set = (key: string, value: unknown) => { if (!partial || body[key] !== undefined) data[key] = value; };
     set('title', this.text(body.title, 180));
     set('kind', ['booking', 'event'].includes(String(body.kind)) ? String(body.kind) : 'event');
+    set('eventType', this.text(body.eventType, 100) || 'Other');
+    set('eventPeriod', ['full-day', 'morning', 'afternoon', 'evening', 'custom'].includes(String(body.eventPeriod)) ? String(body.eventPeriod) : 'custom');
+    set('activity', this.text(body.activity, 120));
+    set('description', this.text(body.description, 2000));
     set('status', ['pending', 'awaiting-client', 'confirmed', 'completed', 'cancelled'].includes(String(body.status)) ? String(body.status) : 'confirmed');
     set('startAt', this.safeDate(body.startAt));
     set('endAt', this.safeDate(body.endAt));
@@ -805,10 +1276,87 @@ export class BookingsService {
     set('clientName', this.text(body.clientName, 120));
     set('clientEmail', this.email(body.clientEmail));
     set('clientPhone', this.text(body.clientPhone, 60));
+    set('contactId', this.text(body.contactId, 80));
+    set('projectId', this.text(body.projectId, 80));
+    set('relatedEventId', this.text(body.relatedEventId, 80));
     set('serviceId', this.text(body.serviceId, 80));
     set('serviceName', this.text(body.serviceName, 120));
     set('coworkerIds', this.ids(body.coworkerIds));
+    if (!partial || body.collaboratorPayments !== undefined) {
+      const rows = Array.isArray(body.collaboratorPayments) ? body.collaboratorPayments.slice(0, 50) : [];
+      const seen = new Set<string>();
+      set('collaboratorPayments', rows.map((entry) => {
+        const row = (entry ?? {}) as Record<string, unknown>;
+        const coworkerId = this.text(row.coworkerId, 80);
+        const rawAmount = Number(row.amount);
+        if (!coworkerId || seen.has(coworkerId) || !Number.isFinite(rawAmount) || rawAmount < 0 || rawAmount > 100000000)
+          throw new BadRequestException('Collaborator payments need a valid colleague and nonnegative amount');
+        seen.add(coworkerId);
+        const currency = this.text(row.currency || body.currency, 3).toUpperCase() || 'EUR';
+        if (!/^[A-Z]{3}$/.test(currency)) throw new BadRequestException('Invalid collaborator payment currency');
+        return { coworkerId, amount: Math.round(rawAmount * 100) / 100, currency };
+      }));
+    }
+    set('collaboratorMemberTemplateId', this.text(body.collaboratorMemberTemplateId, 80));
+    set('collaboratorExternalTemplateId', this.text(body.collaboratorExternalTemplateId, 80));
+    set('participants', this.eventParticipants(body.participants));
+    set('amount', this.clampNumber(body.amount, 0, 100000000, 0, false));
+    set('currency', /^[A-Z]{3}$/.test(String(body.currency || '').toUpperCase()) ? String(body.currency).toUpperCase() : 'EUR');
+    set('paymentStatus', ['unpaid', 'deposit', 'paid'].includes(String(body.paymentStatus)) ? String(body.paymentStatus) : 'unpaid');
+    set('depositAmount', this.clampNumber(body.depositAmount, 0, 100000000, 0, false));
     return data;
+  }
+
+  private async validateEventReferences(userId: string, data: Record<string, any>, currentEventId?: string) {
+    if (data.projectId) {
+      this.objectId(data.projectId, 'Project');
+      if (!(await this.studioRecordModel.exists({ userId, kind: 'projects', _id: data.projectId })))
+        throw new BadRequestException('Selected project does not belong to this studio');
+    }
+    if (data.contactId) {
+      this.objectId(data.contactId, 'Contact');
+      if (!(await this.studioRecordModel.exists({ userId, kind: 'contacts', _id: data.contactId })))
+        throw new BadRequestException('Selected contact does not belong to this studio');
+    }
+    if (data.relatedEventId) {
+      this.objectId(data.relatedEventId, 'Previous event');
+      if (data.relatedEventId === currentEventId || !(await this.eventModel.exists({ _id: data.relatedEventId, userId })))
+        throw new BadRequestException('The linked previous event is invalid');
+    }
+    if (Array.isArray(data.collaboratorPayments) && data.collaboratorPayments.length) {
+      const selectedCoworkers = new Set((data.coworkerIds || []).map(String));
+      const paymentCoworkerIds = data.collaboratorPayments.map((payment: { coworkerId: string }) => payment.coworkerId);
+      if (paymentCoworkerIds.some((coworkerId: string) => !selectedCoworkers.has(coworkerId)))
+        throw new BadRequestException('A collaborator payment can only be assigned to a selected collaborator');
+      const validCoworkers = await this.coworkerModel.find({
+        userId, _id: { $in: paymentCoworkerIds },
+      }).select('_id').lean();
+      if (validCoworkers.length !== paymentCoworkerIds.length)
+        throw new BadRequestException('One or more collaborators with payments are unavailable');
+    }
+    for (const [field, type] of [
+      ['collaboratorMemberTemplateId', 'collaborator-member'],
+      ['collaboratorExternalTemplateId', 'collaborator-external'],
+    ] as const) {
+      if (!data[field]) continue;
+      this.objectId(data[field], 'Collaborator email template');
+      if (!(await this.studioRecordModel.exists({
+        _id: data[field], userId, kind: 'templates', type,
+      }))) throw new BadRequestException('The selected collaborator email template is unavailable');
+    }
+  }
+
+  private eventParticipants(value: unknown) {
+    if (!Array.isArray(value)) return [];
+    return value.slice(0, 50).map((entry) => {
+      const row = (entry ?? {}) as Record<string, unknown>;
+      return {
+        name: this.text(row.name, 120),
+        email: this.email(row.email),
+        phone: this.text(row.phone, 60),
+        role: this.text(row.role, 80),
+      };
+    }).filter((person) => person.name);
   }
 
   private businessHours(value: unknown[]) {

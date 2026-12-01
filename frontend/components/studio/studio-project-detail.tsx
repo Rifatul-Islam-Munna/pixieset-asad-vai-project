@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction, promptAction } from "@/lib/app-dialog";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
@@ -168,7 +169,7 @@ export function StudioProjectDetail({
     finally{setBusy(false);}
   };
   const removeProject=async()=>{
-    if(!project||!window.confirm("Permanently delete "+project.title+"? This cannot be undone."))return;
+    if(!project||!(await confirmAction("Permanently delete "+project.title+"? This cannot be undone.")))return;
     setBusy(true);setActions(null);
     try{await studioDelete("projects",projectId);toast.success("Project deleted");router.push(BASE+"/projects");}
     catch(e){toast.error(e instanceof Error?e.message:"Could not delete project");setBusy(false);}
@@ -189,7 +190,7 @@ export function StudioProjectDetail({
     finally{setBusy(false);}
   };
   const deleteNote=async(id:string)=>{
-    if(!window.confirm("Delete this private note?"))return;
+    if(!(await confirmAction("Delete this private note?")))return;
     setBusy(true);
     try{await studioDeleteProjectNote(projectId,id);await reload();toast.success("Note removed");}
     catch(e){toast.error(e instanceof Error?e.message:"Could not delete note");}
@@ -203,7 +204,7 @@ export function StudioProjectDetail({
     finally{setBusy(false);}
   };
   const unlinkGallery=async(id:string)=>{
-    if(!window.confirm("Unlink this gallery from the project? The collection itself will not be deleted."))return;
+    if(!(await confirmAction("Unlink this gallery from the project? The collection itself will not be deleted.")))return;
     setBusy(true);
     try{await studioUnlinkProjectGallery(projectId,id);await reload();toast.success("Gallery unlinked");}
     catch(e){toast.error(e instanceof Error?e.message:"Could not unlink gallery");}
@@ -220,8 +221,8 @@ export function StudioProjectDetail({
   };
   const paidDocument=async(doc:StudioRecord)=>{
     setDocumentMenu(null);
-    if(!window.confirm("Record receipt of "+money(doc.amount,doc.currency)+" for this invoice?"))return;
-    const method=window.prompt("Payment method", "Bank transfer");
+    if(!(await confirmAction("Record receipt of "+money(doc.amount,doc.currency)+" for this invoice?")))return;
+    const method=(await promptAction("Payment method", "Bank transfer"));
     if(!method?.trim())return;
     setBusy(true);
     try{await studioRecordPayment(doc._id,method);toast.success("Payment recorded");await reload();}
@@ -230,7 +231,7 @@ export function StudioProjectDetail({
   };
   const removeDocument=async(doc:StudioRecord)=>{
     setDocumentMenu(null);
-    if(!window.confirm("Delete "+doc.title+"?"))return;
+    if(!(await confirmAction("Delete "+doc.title+"?")))return;
     setBusy(true);
     try{await studioDelete(doc.kind,doc._id);toast.success("Document deleted");await reload();}
     catch(e){toast.error(e instanceof Error?e.message:"Could not delete document");}
@@ -244,7 +245,7 @@ export function StudioProjectDetail({
   };
   const removeSession=async(session:StudioSession)=>{
     setSessionMenu(null);
-    if(!window.confirm("Delete this session?"))return;
+    if(!(await confirmAction("Delete this session?")))return;
     setBusy(true);
     try{await studioDeleteBookingEvent(session._id);toast.success("Session deleted");await reload();}
     catch(e){toast.error(e instanceof Error?e.message:"Could not delete session");}

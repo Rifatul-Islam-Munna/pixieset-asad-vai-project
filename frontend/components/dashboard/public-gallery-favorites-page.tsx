@@ -1,5 +1,6 @@
 "use client";
 
+import { promptAction } from "@/lib/app-dialog";
 import { startGalleryDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -139,10 +140,10 @@ export function PublicGalleryFavoritesPage({
   const selectAll = () => setSelectedIds(new Set(favoriteImages.map((image) => image._id)));
   const clearSelection = () => setSelectedIds(new Set());
 
-  const ensureDownloadEmail = () => {
+  const ensureDownloadEmail = async () => {
     let clientEmail = (window.localStorage.getItem("pixieset-download-email") || email || "").trim().toLowerCase();
     if (!/^\S+@\S+\.\S+$/.test(clientEmail)) {
-      clientEmail = window.prompt("Where should we email your secure download link?", clientEmail)?.trim().toLowerCase() || "";
+      clientEmail = (await promptAction("Where should we email your secure download link?", clientEmail))?.trim().toLowerCase() || "";
     }
     if (!/^\S+@\S+\.\S+$/.test(clientEmail)) {
       setNotice("A valid email is required for downloads");
@@ -155,7 +156,7 @@ export function PublicGalleryFavoritesPage({
   };
 
   const requestDownload = async (scope: "single" | "favorites", imageIds: string[]) => {
-    const clientEmail = ensureDownloadEmail();
+    const clientEmail = await ensureDownloadEmail();
     if (!clientEmail) return null;
     const apiBase = process.env.NEXT_PUBLIC_BASE_URL || "https://ai-photo-book-moment-backend.wrtsxa.easypanel.host";
     const pin = window.sessionStorage.getItem(`collection-access-pin:${galary}`) || "";
@@ -220,7 +221,7 @@ export function PublicGalleryFavoritesPage({
     if (!printShopHandoffEnabled || printShopBusy || !favoriteIds.size) return;
     let clientEmail = email.trim().toLowerCase();
     if (!/^\S+@\S+\.\S+$/.test(clientEmail)) {
-      clientEmail = window.prompt("Enter the email used for your favorites", clientEmail)?.trim().toLowerCase() || "";
+      clientEmail = (await promptAction("Enter the email used for your favorites", clientEmail))?.trim().toLowerCase() || "";
     }
     if (!/^\S+@\S+\.\S+$/.test(clientEmail)) {
       setNotice("A valid email is required to finish the selection");

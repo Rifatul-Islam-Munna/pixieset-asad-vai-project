@@ -46,6 +46,19 @@ describe('Studio Manager tenant-safe workflows', () => {
     expect(model.find).toHaveBeenCalledWith({ userId: 'owner-A', kind: 'contacts' });
     expect(chain.limit).toHaveBeenCalledWith(250);
   });
+  it('keeps one default collaborator email template per recipient type', async () => {
+    const { service, model } = fixture();
+    (model as any).updateMany = jest.fn().mockResolvedValue({ modifiedCount: 1 });
+    await service.create('owner-A', 'templates', {
+      title: 'Default member invitation',
+      type: 'collaborator-member',
+      details: { subject: 'Join us', content: 'Hello {{collaborator_name}}', defaultFor: true },
+    });
+    expect(model.updateMany).toHaveBeenCalledWith(
+      { userId: 'owner-A', kind: 'templates', type: 'collaborator-member', _id: { $ne: id } },
+      { $set: { 'details.defaultFor': false } },
+    );
+  });
   it('requires a related contact to belong to the same studio owner', async () => {
     const { service, model } = fixture();
     model.exists.mockResolvedValue(null);
@@ -86,6 +99,36 @@ describe('Studio Manager tenant-safe workflows', () => {
     model.findOne.mockResolvedValue(null as any);
     await expect(service.signContract(token, { signerName: 'Jane Smith', accept: true })).rejects.toBeInstanceOf(GoneException);
   });
+  it('stores a manual email against the selected studio-owned calendar event', async () => {
+    const { model, mail } = fixture();
+    const eventModel = { exists: jest.fn().mockResolvedValue({ _id: otherId }) };
+    const config = { get: jest.fn(() => 'https://gallerista.app') };
+    const service = new StudioService(model as any, mail as any, config as any, undefined, undefined, eventModel as any);
+
+    const result = await service.sendEmail('owner-A', {
+      email: 'client@example.com', subject: 'Event details', content: 'Your session details',
+      eventId: otherId,
+    }) as any;
+
+    expect(eventModel.exists).toHaveBeenCalledWith({ _id: otherId, userId: 'owner-A' });
+    expect(result.details.eventId).toBe(otherId);
+    expect(result.details.sourceKind).toBe('manual-message');
+    expect(mail.send).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'client@example.com', subject: 'Event details', text: 'Your session details',
+    }));
+  });
+  it('rejects manual email links to an event owned by another studio', async () => {
+    const { model, mail } = fixture();
+    const eventModel = { exists: jest.fn().mockResolvedValue(null) };
+    const config = { get: jest.fn(() => 'https://gallerista.app') };
+    const service = new StudioService(model as any, mail as any, config as any, undefined, undefined, eventModel as any);
+
+    await expect(service.sendEmail('owner-A', {
+      email: 'client@example.com', subject: 'Event details', content: 'Message',
+      eventId: otherId,
+    })).rejects.toBeInstanceOf(BadRequestException);
+    expect(mail.send).not.toHaveBeenCalled();
+  });
   it('requires SMTP success before moving a contract into sent status', async () => {
     const { service, model, mail } = fixture();
     const record = {
@@ -98,5 +141,32 @@ describe('Studio Manager tenant-safe workflows', () => {
     await expect(service.sendContract('owner-A', id)).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(record.status).toBe('draft');
     expect(record.save).not.toHaveBeenCalled();
+  });
+  it('allows an invoice or document to link only to an event owned by the same studio', async () => {
+    const { model, mail } = fixture();
+    const eventModel = { exists: jest.fn().mockResolvedValue({ _id: otherId }) };
+    const config = { get: jest.fn(() => 'https://gallerista.app') };
+    const service = new StudioService(model as any, mail as any, config as any, undefined, undefined, eventModel as any);
+
+    const record = await service.create('owner-A', 'documents', {
+      title: 'Wedding contract', type: 'contract', email: 'client@example.com',
+      details: { eventId: otherId, content: 'Terms' },
+    }) as any;
+
+    expect(eventModel.exists).toHaveBeenCalledWith({ _id: otherId, userId: 'owner-A' });
+    expect(record.details.eventId).toBe(otherId);
+    expect(record.userId).toBe('owner-A');
+  });
+  it('rejects a linked event that belongs to another studio or does not exist', async () => {
+    const { model, mail } = fixture();
+    const eventModel = { exists: jest.fn().mockResolvedValue(null) };
+    const config = { get: jest.fn(() => 'https://gallerista.app') };
+    const service = new StudioService(model as any, mail as any, config as any, undefined, undefined, eventModel as any);
+
+    await expect(service.create('owner-A', 'invoices', {
+      title: 'Invoice', email: 'client@example.com',
+      details: { eventId: otherId, lines: [{ name: 'Session', quantity: 1, unitPrice: 100 }] },
+    })).rejects.toBeInstanceOf(BadRequestException);
+    expect(model.create).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,7 @@ function setup() {
   const eventModel={
     create:jest.fn().mockResolvedValue({toObject:()=>event}),
   };
-  Object.assign(svc,{studioRecordModel,eventModel});
+  Object.assign(svc,{studioRecordModel,eventModel,logger:{warn:jest.fn()}});
   return {svc,studioRecordModel,eventModel};
 }
 describe('Project-linked manual studio sessions',()=>{

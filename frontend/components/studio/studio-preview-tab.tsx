@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmAction } from "@/lib/app-dialog";
 import {useEffect,useState} from "react";
 import {ArrowLeft,Loader2,ShieldAlert} from "lucide-react";
 import {studioCreate,studioDetail,studioUpdate} from "@/actions/studio";
@@ -153,7 +154,7 @@ export function StudioPreviewTab(){
           catch(e){const message=e instanceof Error?e.message:"Could not sign the draft";
             setError(message);throw e;}}:undefined}
       onRemoveStudioSignature={snapshot.kind==="contract"&&snapshot.contract?.canSign&&showStudioSignatureTools?
-        async()=>{if(!window.confirm("Remove your saved studio signature and unlock the draft?"))return;
+        async()=>{if(!(await confirmAction("Remove your saved studio signature and unlock the draft?")))return;
           try{await persistStudioSignature(null);setError("");}
           catch(e){const message=e instanceof Error?e.message:"Could not remove the signature";
             setError(message);throw e;}}:undefined}/>

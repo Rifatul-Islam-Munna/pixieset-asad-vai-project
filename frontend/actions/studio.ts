@@ -69,8 +69,28 @@ export type StudioSessionType = {
   bookingRules?: { minNoticeHours?: number; maxAdvanceDays?: number; slotIntervalMinutes?: number; autoConfirm?: boolean };
   confirmationMessage?: string;
 };
+export type StudioCoworker = { _id: string; name: string; email: string; phone?: string; role: string; active: boolean; platformMember?: boolean };
+export type StudioCollaborationStatus = {
+  coworkerId: string; recipientName: string; recipientEmail: string;
+  recipientType: "member" | "external";
+  status: "pending" | "accepted" | "declined" | "sent" | "failed";
+  emailStatus: "pending" | "sent" | "failed"; emailError?: string;
+};
+export type StudioCollaborationInvitation = {
+  _id: string; eventId: string; eventTitle: string; eventType?: string; ownerName: string;
+  startAt: string; endAt: string; location: string; description?: string; invitedAt: string;
+};
+export type StudioEventParticipant = { name: string; email: string; phone?: string; role?: string };
+export type StudioCollaboratorPayment = { coworkerId: string; amount: number; currency: string };
 export type StudioSession = {
-  _id: string; title: string; kind: "booking" | "event";
+  _id: string; title: string; kind: "booking" | "event"; eventType?: string; coworkerIds?: string[];
+  collaboratorPayments?: StudioCollaboratorPayment[];
+  description?: string; eventPeriod?: string; activity?: string; amount?: number; currency?: string;
+  paymentStatus?: "unpaid" | "deposit" | "paid"; depositAmount?: number; participants?: StudioEventParticipant[];
+  contactId?: string; projectId?: string; relatedEventId?: string;
+  shared?: boolean; sharedBy?: string; sharedColor?: string; invitationId?: string;
+  collaboratorMemberTemplateId?: string; collaboratorExternalTemplateId?: string;
+  collaboratorStatuses?: StudioCollaborationStatus[];
   status: "pending" | "awaiting-client" | "confirmed" | "completed" | "cancelled";
   startAt: string; endAt: string; allDay: boolean; location: string; notes: string;
   clientName: string; clientEmail: string; clientPhone: string;
@@ -78,11 +98,14 @@ export type StudioSession = {
 };
 export type StudioBookings = {
   services: StudioSessionType[];
+  coworkers: StudioCoworker[];
   shareLinks?: Array<{
     _id: string; url: string; serviceId: string; serviceName: string; contactId?: string;
     recipientName: string; recipientEmail: string; expiresAt: string; bookingEventId?: string;
   }>;
   events: StudioSession[];
+  invitations?: StudioCollaborationInvitation[];
+  templates?: StudioRecord[];
   settings: {
     enabled: boolean; timezone: string; minNoticeHours: number; maxAdvanceDays: number;
     slotIntervalMinutes: number; autoConfirm: boolean; confirmationMessage: string;
@@ -132,7 +155,7 @@ export type StudioProjectOverview = {
 };
 
 export async function studioOverview() { return request<StudioOverview>("/studio/overview"); }
-export async function studioList(kind: StudioKind, options: { archived?: string; status?: string; page?: number; limit?: number; search?: string; type?: string; sort?: "newest"|"oldest" } = {}) {
+export async function studioList(kind: StudioKind, options: { archived?: string; status?: string; page?: number; limit?: number; search?: string; type?: string; eventId?: string; sort?: "newest"|"oldest" } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== "") query.set(key, String(value));
   return request<StudioList>("/studio/" + kind + (query.size ? "?" + query.toString() : ""));
@@ -181,7 +204,7 @@ export async function studioUnlinkProjectGallery(id:string,collectionId:string) 
 export async function studioFinancialReport() {
   return request<StudioFinancialReport>("/studio/reports/summary");
 }
-export async function studioSendEmail(payload: { contactId?: string; projectId?: string; email?: string; subject: string; content: string }) {
+export async function studioSendEmail(payload: { contactId?: string; projectId?: string; eventId?: string; email?: string; subject: string; content: string }) {
   return request<StudioRecord>("/studio/messages/send", "POST", payload);
 }
 export async function studioSendContract(id: string) {
@@ -214,6 +237,21 @@ export async function studioSendBookingInviteEmail(id: string, frontendOrigin: s
 }
 export async function studioDeleteBookingInvite(id: string) {
   return request<{ deleted: boolean }>("/bookings/share-links/" + encodeURIComponent(id), "DELETE");
+}
+export async function studioNotifyBookingCoworkers(id: string) {
+  return request<{ total: number; sent: number; failed: number; pending: number }>("/bookings/events/" + encodeURIComponent(id) + "/notify-coworkers", "POST", {});
+}
+export async function studioAcceptBookingCollaboration(id: string) {
+  return request<{ accepted: boolean }>("/bookings/collaboration-invitations/" + encodeURIComponent(id) + "/accept", "POST", {});
+}
+export async function studioDeclineBookingCollaboration(id: string) {
+  return request<{ declined: boolean }>("/bookings/collaboration-invitations/" + encodeURIComponent(id) + "/decline", "POST", {});
+}
+export async function studioCreateBookingCoworker(payload: { name: string; email?: string; phone?: string; role?: string }) {
+  return request<StudioCoworker>("/bookings/coworkers", "POST", payload);
+}
+export async function studioUpdateBookingCoworker(id: string, payload: { phone?: string; name?: string; email?: string; role?: string }) {
+  return request<StudioCoworker>("/bookings/coworkers/" + encodeURIComponent(id), "PATCH", payload);
 }
 export async function studioCreateBookingService(payload: Record<string, unknown>) {
   return request<StudioSessionType>("/bookings/services", "POST", payload);

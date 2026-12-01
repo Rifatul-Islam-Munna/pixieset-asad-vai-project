@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import QueryClint from "@/lib/queryclient";
 import { Toaster } from "@/components/ui/sonner";
+import { AppDialogHost } from "@/components/ui/app-dialog-host";
 import { GoogleTranslate } from "@/components/translation/google-translate";
 import { ChatwootWidget } from "@/components/chatwoot-widget";
 import { getHomeCms } from "@/lib/home-cms-server";
@@ -117,6 +118,7 @@ export default async function RootLayout({
         <QueryClint>
           <TooltipProvider>{children}</TooltipProvider>
         </QueryClint>
+        <AppDialogHost />
         <Toaster position="top-right" richColors />
       </body>
     </html>
