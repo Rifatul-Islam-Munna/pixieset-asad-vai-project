@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { apiBaseUrl } from "@/lib/api-base-url";
 import { BackendRequestError, fetchBackendJson } from "@/lib/backend-request";
 
-export type StudioKind = "contacts" | "projects" | "invoices" | "payment-links" |
+export type StudioKind = "contacts" | "projects" | "todos" | "invoices" | "payment-links" |
   "transactions" | "documents" | "templates" | "forms" | "messages" | "discounts" | "settings";
 
 export type StudioRecord = {
@@ -155,7 +155,7 @@ export type StudioProjectOverview = {
 };
 
 export async function studioOverview() { return request<StudioOverview>("/studio/overview"); }
-export async function studioList(kind: StudioKind, options: { archived?: string; status?: string; page?: number; limit?: number; search?: string; type?: string; eventId?: string; sort?: "newest"|"oldest" } = {}) {
+export async function studioList(kind: StudioKind, options: { archived?: string; status?: string; page?: number; limit?: number; search?: string; type?: string; projectId?: string; eventId?: string; sort?: "newest"|"oldest" } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== "") query.set(key, String(value));
   return request<StudioList>("/studio/" + kind + (query.size ? "?" + query.toString() : ""));
@@ -214,6 +214,15 @@ export async function studioRecordPayment(id: string, method: string, note = "")
   return request<{ invoice: StudioRecord }>("/studio/invoices/" + encodeURIComponent(id) + "/record-payment", "POST", { method, note });
 }
 
+export type StudioSessionList = { items: StudioSession[]; total: number; page: number; limit: number };
+export async function studioListBookingEvents(options: { page?: number; limit?: number; search?: string; ids?: string[] } = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) {
+    if (key === 'ids' && Array.isArray(value) && value.length) query.set('ids', value.join(','));
+    else if (value !== undefined && value !== '') query.set(key, String(value));
+  }
+  return request<StudioSessionList>("/bookings/events" + (query.size ? "?" + query.toString() : ""));
+}
 export async function studioBookingOverview() { return request<StudioBookings>("/bookings/overview"); }
 export async function studioCalendarSync() {
   return request<{ url: string; enabled: boolean; kind: string }>("/studio/calendar-sync");

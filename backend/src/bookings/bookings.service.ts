@@ -445,6 +445,38 @@ export class BookingsService {
     return created;
   }
 
+  async listEvents(userId: string, query: Record<string, unknown> = {}) {
+    const filter: Record<string, unknown> = { userId };
+    const rawIds = this.text(query.ids, 6000);
+    if (rawIds) {
+      const ids = [...new Set(rawIds.split(',').map((value) => value.trim()).filter(Boolean))];
+      if (ids.length > 100 || ids.some((value) => !Types.ObjectId.isValid(value)))
+        throw new BadRequestException('Invalid session selection');
+      filter._id = { $in: ids };
+    } else {
+      const term = this.text(query.search, 100);
+      if (term) {
+        const pattern = term.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+        filter.$or = [
+          { title: { $regex: pattern, $options: 'i' } },
+          { clientName: { $regex: pattern, $options: 'i' } },
+          { clientEmail: { $regex: pattern, $options: 'i' } },
+          { serviceName: { $regex: pattern, $options: 'i' } },
+          { eventType: { $regex: pattern, $options: 'i' } },
+        ];
+      }
+    }
+    const page = Math.max(1, Math.min(10000, Number(query.page) || 1));
+    const limit = Math.min(100, Math.max(10, Number(query.limit) || (rawIds ? 100 : 50)));
+    const [items, total] = await Promise.all([
+      this.eventModel.find(filter)
+        .select('_id title kind eventType status startAt endAt clientName clientEmail serviceName location projectId contactId')
+        .sort({ startAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      this.eventModel.countDocuments(filter),
+    ]);
+    return { items, total, page, limit };
+  }
+
   async updateEvent(userId: string, id: string, body: Record<string, unknown>) {
     this.objectId(id, 'Event');
     const existing = await this.eventModel.findOne({ _id: id, userId }).lean();

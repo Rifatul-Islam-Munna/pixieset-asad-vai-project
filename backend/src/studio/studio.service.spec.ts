@@ -59,6 +59,69 @@ describe('Studio Manager tenant-safe workflows', () => {
       { $set: { 'details.defaultFor': false } },
     );
   });
+  it('creates tenant-scoped todo records with a validated workflow and priority', async () => {
+    const { service, model } = fixture();
+    const result = await service.create('owner-A', 'todos', {
+      title: 'Prepare client preview', description: 'Select and review the final images',
+      status: 'in-progress', dueDate: '2027-01-18', details: { priority: 'urgent' },
+    }) as any;
+    expect(result.kind).toBe('todos');
+    expect(result.userId).toBe('owner-A');
+    expect(result.status).toBe('in-progress');
+    expect(result.details.priority).toBe('urgent');
+    expect(result.dueDate).toBeInstanceOf(Date);
+    expect(model.create).toHaveBeenCalledTimes(1);
+  });
+  it('validates todo session links against the authenticated studio owner', async () => {
+    const { model, mail } = fixture();
+    const eventModel = { exists: jest.fn().mockResolvedValue({ _id: otherId }) };
+    const config = { get: jest.fn(() => 'https://gallerista.app') };
+    const service = new StudioService(model as any, mail as any, config as any, undefined, undefined, eventModel as any);
+    const result = await service.create('owner-A', 'todos', {
+      title: 'Prepare the session gallery', details: { priority: 'high', eventId: otherId },
+    }) as any;
+    expect(eventModel.exists).toHaveBeenCalledWith({ _id: otherId, userId: 'owner-A' });
+    expect(result.details.eventId).toBe(otherId);
+  });
+  it('rejects a todo session link owned by another studio', async () => {
+    const { model, mail } = fixture();
+    const eventModel = { exists: jest.fn().mockResolvedValue(null) };
+    const config = { get: jest.fn(() => 'https://gallerista.app') };
+    const service = new StudioService(model as any, mail as any, config as any, undefined, undefined, eventModel as any);
+    await expect(service.create('owner-A', 'todos', {
+      title: 'Prepare the session gallery', details: { eventId: otherId },
+    })).rejects.toBeInstanceOf(BadRequestException);
+    expect(model.create).not.toHaveBeenCalled();
+  });
+  it('paginates and filters todos on the server by status, project and session', async () => {
+    const { service, model } = fixture();
+    const chain: any = { sort: jest.fn(), skip: jest.fn(), limit: jest.fn(), lean: jest.fn().mockResolvedValue([]) };
+    chain.sort.mockReturnValue(chain);
+    chain.skip.mockReturnValue(chain);
+    chain.limit.mockReturnValue(chain);
+    (model as any).find = jest.fn(() => chain);
+    const result = await service.list('owner-A', 'todos', {
+      page: 2, limit: 20, status: 'todo', projectId: otherId, eventId: id, search: 'Preview',
+    });
+    expect((model as any).find).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'owner-A', kind: 'todos', status: 'todo', projectId: otherId, 'details.eventId': id,
+      $or: expect.arrayContaining([
+        { title: { $regex: 'Preview', $options: 'i' } },
+        { description: { $regex: 'Preview', $options: 'i' } },
+      ]),
+    }));
+    expect(chain.skip).toHaveBeenCalledWith(20);
+    expect(chain.limit).toHaveBeenCalledWith(20);
+    expect(result).toEqual({ items: [], total: 0, page: 2, limit: 20 });
+  });
+  it('rejects invalid todo status and priority values', async () => {
+    const { service, model } = fixture();
+    await expect(service.create('owner-A', 'todos', { title: 'Task', status: 'blocked' }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create('owner-A', 'todos', { title: 'Task', details: { priority: 'critical' } }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(model.create).not.toHaveBeenCalled();
+  });
   it('requires a related contact to belong to the same studio owner', async () => {
     const { service, model } = fixture();
     model.exists.mockResolvedValue(null);

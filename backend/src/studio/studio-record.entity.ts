@@ -2,7 +2,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 
 export const STUDIO_KINDS = [
-  'contacts', 'projects', 'invoices', 'payment-links', 'transactions',
+  'contacts', 'projects', 'todos', 'invoices', 'payment-links', 'transactions',
   'documents', 'templates', 'forms', 'messages', 'discounts',
   'settings',
 ] as const;
@@ -68,6 +68,8 @@ export class StudioRecord {
 
 export const StudioRecordSchema = SchemaFactory.createForClass(StudioRecord);
 StudioRecordSchema.index({ userId: 1, kind: 1, createdAt: -1 });
+StudioRecordSchema.index({ userId: 1, kind: 1, status: 1, dueDate: 1 }, { partialFilterExpression: { kind: 'todos' } });
+StudioRecordSchema.index({ userId: 1, kind: 1, 'details.eventId': 1 }, { partialFilterExpression: { kind: 'todos' } });
 StudioRecordSchema.index(
   { userId: 1, kind: 1 },
   { unique: true, partialFilterExpression: { kind: 'settings' } },

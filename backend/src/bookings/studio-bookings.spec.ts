@@ -28,6 +28,31 @@ function fixture() {
 }
 
 describe('Studio Manager booking service settings', () => {
+  it('returns owner-scoped sessions with server-side search and pagination', async () => {
+    const svc = fixture();
+    const chain: any = {
+      select: jest.fn(), sort: jest.fn(), skip: jest.fn(), limit: jest.fn(), lean: jest.fn().mockResolvedValue([]),
+    };
+    chain.select.mockReturnValue(chain);
+    chain.sort.mockReturnValue(chain);
+    chain.skip.mockReturnValue(chain);
+    chain.limit.mockReturnValue(chain);
+    svc.eventModel = {
+      find: jest.fn(() => chain),
+      countDocuments: jest.fn().mockResolvedValue(0),
+    };
+    const result = await svc.listEvents(ownerId, { search: 'Jane', page: 2, limit: 20 });
+    expect(svc.eventModel.find).toHaveBeenCalledWith(expect.objectContaining({
+      userId: ownerId,
+      $or: expect.arrayContaining([
+        { title: { $regex: 'Jane', $options: 'i' } },
+        { clientName: { $regex: 'Jane', $options: 'i' } },
+      ]),
+    }));
+    expect(chain.skip).toHaveBeenCalledWith(20);
+    expect(chain.limit).toHaveBeenCalledWith(20);
+    expect(result).toEqual({ items: [], total: 0, page: 2, limit: 20 });
+  });
   it('persists and validates per-session availability, booking rules and intake fields', () => {
     const svc = fixture();
     const data: any = svc.servicePayload({

@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import {
   Archive, ArrowLeft, ArrowRight, BarChart3, Bell, CalendarDays, Check, ChevronDown,
   CircleDollarSign, ClipboardList, Copy, CreditCard, Ellipsis, ExternalLink, FileCheck2,
-  FilePenLine, FilePlus2, FileText, Folder, Inbox, LayoutGrid, List, Loader2,
+  FilePenLine, FilePlus2, FileText, Folder, Inbox, LayoutGrid, List, ListChecks, Loader2,
   Images, Mail, Menu, Plus, Search, Settings, ShieldCheck, SlidersHorizontal, Smartphone, SquareStack,
   Store, Tag, Trash2, Users, WalletCards, X,
 } from "lucide-react";
@@ -29,6 +29,7 @@ import { StudioEmailComposer } from "./studio-email";
 import { StudioProjectDetail } from "./studio-project-detail";
 import { StudioProjectCreate } from "./studio-project-create";
 import { StudioProjectSheet } from "./studio-project-sheet";
+import { StudioTodosPage } from "./studio-todos";
 import { StudioContractEditor } from "./studio-contract-editor";
 import { StudioDocumentDesigner } from "./studio-document-designer";
 import { StudioStageDialog } from "./studio-stage-dialog";
@@ -48,6 +49,7 @@ const nav: StudioNavItem[] = [
   { label: "Calendar", page: "calendar", icon: CalendarDays },
   { label: "Analytics", page: "analytics", icon: BarChart3 },
   { label: "Projects", page: "projects", icon: Folder },
+  { label: "To-dos", page: "todos", icon: ListChecks },
   { label: "Contacts", page: "contacts", icon: Users, children: [
     { label: "Contacts", page: "contacts", icon: Users },
     { label: "Contact Forms", page: "contact-forms", icon: FilePenLine },
@@ -132,6 +134,7 @@ function array(data: RecordMap, kind: StudioKind) {return data[kind]||[];}
 function recordKinds(page:string):StudioKind[] {
   if(page==="analytics")return ["projects","invoices","messages","contacts"];
   if(page==="projects")return ["projects","contacts","settings"];
+  if(page==="todos")return ["projects"];
   if(page==="contacts")return ["contacts","projects"];
   if(["calendar","sessions","collaborations"].includes(page))return ["contacts","projects"];
   if(page==="contact-forms")return ["forms"];
@@ -155,7 +158,7 @@ const recordPage = (page: string): StudioKind | null => {
 };
 const typeForPage = (page:string) => page==="contracts"?"contract":page==="quotes"?"quote":page==="questionnaires"?"questionnaire":undefined;
 const titleForPage:Record<string,string> = {
-  "home":"Calendar","analytics":"Analytics","projects":"Projects","contacts":"Contacts","contact-forms":"Contact Forms",
+  "home":"Calendar","analytics":"Analytics","projects":"Projects","todos":"To-dos","contacts":"Contacts","contact-forms":"Contact Forms",
   "inbox":"Inbox","invoices":"Invoices","payment-links":"Payment Links","transactions":"Transactions",
   "reports":"Reports","session-types":"Session Types","sessions":"Sessions","calendar":"Calendar",
   "booking-site":"Booking Site","discounts":"Discounts","contracts":"Contracts",
@@ -377,6 +380,7 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
           {page==="subscription"&&<StudioSubscription/>}
           {page==="analytics"&&<AnalyticsPage overview={overview} bookings={bookings} records={records} financial={financialReport}/>}
           {page==="reports"&&<ReportsPage financial={financialReport}/>}
+          {page==="todos"&&<StudioTodosPage projects={array(records,"projects")} loading={loading} refresh={refresh} notify={notify}/>}
           {["session-types","sessions","collaborations","calendar","booking-site"].includes(page)&&
             <StudioBookingsPage page={page} data={bookings} refresh={refresh} notify={notify} sessionTypeId={sessionTypeId}
               contacts={array(records,"contacts")} projects={array(records,"projects")}/>}

@@ -64,6 +64,11 @@ export class BookingsController {
     return { data: await this.bookings.deleteCoworker(req.user.id, id), message: 'Co-worker removed' };
   }
 
+  @Get('events')
+  async listEvents(@Req() req: ExpressRequest, @Query() query: Record<string, unknown>) {
+    return { data: await this.bookings.listEvents(req.user.id, query) };
+  }
+
   @Post('events')
   async createEvent(@Req() req: ExpressRequest, @Body() body: Record<string, unknown>) {
     return { data: await this.bookings.createEvent(req.user.id, body), message: 'Event created' };

@@ -1,14 +1,14 @@
 "use client";
 
 import { confirmAction } from "@/lib/app-dialog";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
 import { StudioCalendarSync } from "./studio-calendar-sync";
 import { StudioSessionShare } from "./studio-session-share";
 import {
   ArrowLeft, ArrowRight, Bell, CalendarDays, Check, CircleDollarSign, Clock3, Copy, ExternalLink,
-  FileText, ImagePlus, ListChecks, Loader2, Mail, Plus, Trash2, UploadCloud, UserRound, Users, X,
+  FileText, GripVertical, ImagePlus, LayoutGrid, List, ListChecks, Loader2, Mail, Plus, Trash2, UploadCloud, UserRound, Users, X,
 } from "lucide-react";
 import {
   studioCreateBookingEvent, studioCreateBookingService, studioDeleteBookingEvent,
@@ -25,6 +25,13 @@ const BTN = "inline-flex h-10 items-center justify-center gap-2 bg-[#6337d8] px-
 const OUT = "inline-flex h-10 items-center justify-center gap-2 border border-[#e6e3ea] px-4 text-sm hover:bg-[#f8f7fa]";
 const heading = "text-xl font-medium tracking-tight text-[#211f28]";
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const SESSION_COLUMNS: Array<{status: StudioSession["status"]; label: string; dot: string}> = [
+  {status: "pending", label: "Inquiry", dot: "bg-[#d6a23c]"},
+  {status: "awaiting-client", label: "Awaiting Client", dot: "bg-[#8b72c8]"},
+  {status: "confirmed", label: "Confirmed", dot: "bg-[#4b9b83]"},
+  {status: "completed", label: "Completed", dot: "bg-[#62966d]"},
+  {status: "cancelled", label: "Cancelled", dot: "bg-[#c46b78]"},
+];
 function dateValue(value?: string) {
   if (!value) return "";
   const date = new Date(value);
@@ -67,6 +74,9 @@ export function StudioBookingsPage({
   const [sessionEditor, setSessionEditor] = useState<StudioSession | "new" | "event" | "block" | null>(null);
   const [newSessionServiceId, setNewSessionServiceId] = useState("");
   const [selectedTab, setSelectedTab] = useState("All Sessions");
+  const [sessionView, setSessionView] = useState<"board" | "list">("board");
+  const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
+  const [dragOverSessionStatus, setDragOverSessionStatus] = useState<StudioSession["status"] | null>(null);
   const [view, setView] = useState<"month" | "week" | "day">("month");
   const [monthDate, setMonthDate] = useState(() => new Date());
   const [filter, setFilter] = useState("");
@@ -103,6 +113,8 @@ export function StudioBookingsPage({
     const searchOk = !filter || [s.title, s.clientName, s.clientEmail].join(" ").toLowerCase().includes(filter.toLowerCase());
     return statusOk && searchOk;
   });
+  const boardSessions = sessions.filter((session) =>
+    !filter || [session.title, session.clientName, session.clientEmail, session.serviceName].join(" ").toLowerCase().includes(filter.toLowerCase()));
   const awaitingServices = selectedTab === "Awaiting Client"
     ? services.filter((service) => service.active && service.status !== "draft" &&
       (!filter || [service.name, service.description, service.bookingVisibility].join(" ").toLowerCase().includes(filter.toLowerCase())))
@@ -225,36 +237,136 @@ export function StudioBookingsPage({
       {page === "sessions" && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-6"><h1 className={heading}>Sessions</h1><input className={INPUT+" max-w-xs"} placeholder="Search email or client name" value={filter} onChange={(e)=>setFilter(e.target.value)}/></div>
-            <button className={BTN} onClick={()=>{setNewSessionServiceId("");setSessionEditor("new");}}><Plus className="size-4"/> New Session</button>
+            <div className="flex min-w-0 items-center gap-6">
+              <h1 className={heading}>Sessions</h1>
+              <input className={INPUT + " max-w-xs"} placeholder="Search email or client name" value={filter} onChange={(e)=>setFilter(e.target.value)}/>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <div role="group" aria-label="Session view" className="flex border border-[#e8e5ed] bg-white p-1">
+                <button type="button" aria-pressed={sessionView === "board"} onClick={()=>setSessionView("board")} className={"inline-flex h-8 items-center gap-1.5 px-3 text-xs font-semibold transition " + (sessionView === "board" ? "bg-[#f2edff] text-[#6337d8]" : "text-[#77717f] hover:bg-[#faf9fc]")}>
+                  <LayoutGrid className="size-3.5"/> Board
+                </button>
+                <button type="button" aria-pressed={sessionView === "list"} onClick={()=>setSessionView("list")} className={"inline-flex h-8 items-center gap-1.5 px-3 text-xs font-semibold transition " + (sessionView === "list" ? "bg-[#f2edff] text-[#6337d8]" : "text-[#77717f] hover:bg-[#faf9fc]")}>
+                  <List className="size-3.5"/> List
+                </button>
+              </div>
+              <button className={BTN} onClick={()=>{setNewSessionServiceId("");setSessionEditor("new");}}><Plus className="size-4"/> New Session</button>
+            </div>
           </div>
           <CollaborationInvitations invitations={data?.invitations || []} respondingId={respondingInvitationId} onRespond={respondToCollaborationInvitation}/>
-          <div className="flex flex-wrap gap-7 border-b border-[#f0eef1]">
-            {["All Sessions","Upcoming","Inquiry","Awaiting Client","Past","Cancelled"].map((tab) =>
-              <button key={tab} onClick={()=>setSelectedTab(tab)} className={"border-b-2 pb-3 text-[13px] " + (tab===selectedTab?"border-[#6337d8] font-semibold text-[#18151e]":"border-transparent text-[#777]")}>{tab}</button>)}
-          </div>
-          {!filtered.length && !awaitingServices.length ? <EmptyBooking icon="sessions" title={selectedTab === "Awaiting Client" ? "Nothing awaiting a client" : "No sessions found"} text={selectedTab === "Awaiting Client" ? "Published session types and bookings waiting for a client will appear here." : "Bookings matching this tab will appear here. You can also schedule a session manually."} action="New Session" onClick={()=>{setNewSessionServiceId("");setSessionEditor("new");}}/> :
-            <div className="overflow-x-auto"><table className="w-full text-left text-[13px]">
-              <thead><tr className="border-b text-[10px] uppercase tracking-[.12em] text-[#92909b]"><th className="pb-3 font-medium">Session</th><th className="pb-3 font-medium">Client</th><th className="pb-3 font-medium">Date</th><th className="pb-3 font-medium">Status</th><th className="pb-3 text-right font-medium">Actions</th></tr></thead>
-              <tbody>
-                {awaitingServices.map((service)=><tr key={"service-"+service._id} className="border-b border-[#eee]">
-                  <td className="py-5 font-medium">{service.name}<div className="text-xs font-normal text-[#999]">Published session type · {service.durationMinutes} min · {money(service.price,service.currency)}</div></td>
-                  <td className="text-[#888]">Waiting for a client</td><td className="text-[#888]">Booking link active</td>
-                  <td><span className="inline-flex bg-[#f3efff] px-2.5 py-1.5 text-xs font-medium text-[#6337d8]">Awaiting Client</span></td>
-                  <td className="space-x-3 text-right whitespace-nowrap"><button className="text-[#6337d8]" onClick={()=>router.push(BASE+"/session-types/"+encodeURIComponent(service._id))}>Edit type</button><button className="text-[#6337d8]" onClick={()=>setSharingService(service)}>{service.bookingVisibility==="private"?"Invite":"Share"}</button></td>
-                </tr>)}
-                {filtered.map((s)=><tr key={s._id} className="border-b border-[#eee]">
-                  <td className="py-5 font-medium">{s.title}<div className="text-xs font-normal text-[#999]">{s.shared ? "Shared by " + s.sharedBy : s.serviceName || s.kind}</div></td>
-                  <td>{s.clientName||"—"}</td><td>{when(s.startAt)}</td>
-                  <td>{s.shared
-                    ? <span className="inline-flex px-2.5 py-1.5 text-xs font-semibold text-white" style={{backgroundColor:s.sharedColor || "#6652bd"}}>Shared event</span>
-                    : <select value={s.status} onChange={(e)=>void changeStatus(s,e.target.value)} className="border-0 bg-[#f7f6fa] px-2 py-2 text-xs"><option value="pending">Inquiry</option><option value="awaiting-client">Awaiting Client</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select>}</td>
-                  <td className="space-x-3 text-right">{s.shared
-                    ? <button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>View</button>
-                    : <><button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>Edit</button><button className="text-[#aa9faf]" onClick={async()=>{if((await confirmAction("Delete this event?"))){await studioDeleteBookingEvent(s._id);await refresh();}}}>Delete</button></>}</td>
-                </tr>)}
-              </tbody>
-            </table></div>}
+          {sessionView === "board" ? (
+            <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-5">
+              {SESSION_COLUMNS.map((column) => {
+                const columnSessions = boardSessions.filter((session) => session.status === column.status);
+                return (
+                  <section
+                    key={column.status}
+                    onDragOver={(event) => { event.preventDefault(); setDragOverSessionStatus(column.status); }}
+                    onDragLeave={() => setDragOverSessionStatus((current) => current === column.status ? null : current)}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const id = event.dataTransfer.getData("text/plain");
+                      const session = sessions.find((item) => item._id === id);
+                      if (session && !session.shared && session.status !== column.status) void changeStatus(session, column.status);
+                      setDraggingSessionId(null);
+                      setDragOverSessionStatus(null);
+                    }}
+                    className={"min-h-[360px] border border-[#ebe8f0] bg-[#faf9fc] p-3 transition " + (dragOverSessionStatus === column.status ? "border-[#b6a3e6] bg-[#f5f0ff] ring-2 ring-[#cbbcf0] ring-inset" : "")}
+                  >
+                    <div className="flex items-center justify-between gap-2 px-1 py-2">
+                      <h2 className="flex items-center gap-2 text-xs font-semibold text-[#302b38]">
+                        <span className={"size-2 rounded-full " + column.dot}/>
+                        {column.label}
+                      </h2>
+                      <span className="grid size-7 place-items-center rounded-full bg-white text-[11px] font-semibold tabular-nums text-[#77717f]">{columnSessions.length}</span>
+                    </div>
+                    <div className="mt-3 space-y-3">
+                      {columnSessions.map((session) => (
+                        <article
+                          key={session._id}
+                          draggable={!session.shared}
+                          onDragStart={(event) => {
+                            if (session.shared) { event.preventDefault(); return; }
+                            event.dataTransfer.setData("text/plain", session._id);
+                            event.dataTransfer.effectAllowed = "move";
+                            setDraggingSessionId(session._id);
+                          }}
+                          onDragEnd={() => { setDraggingSessionId(null); setDragOverSessionStatus(null); }}
+                          className={"border border-[#e8e4ed] bg-white p-3.5 shadow-[0_1px_2px_rgba(30,22,45,.03)] transition hover:border-[#c8b7eb] hover:shadow-[0_5px_18px_rgba(44,30,72,.06)] " + (draggingSessionId === session._id ? "opacity-45" : "") + (session.shared ? " cursor-default" : " cursor-grab active:cursor-grabbing")}
+                        >
+                          <div className="flex items-start gap-2">
+                            <button type="button" onClick={()=>setSessionEditor(session)} className="min-w-0 flex-1 text-left">
+                              <span className="block break-words text-[12px] font-semibold leading-5 text-[#292532]">{session.title}</span>
+                              <span className="mt-1 block truncate text-[11px] text-[#85808d]">{session.clientName || session.clientEmail || "No client details"}</span>
+                            </button>
+                            {!session.shared && <GripVertical className="mt-1 size-4 shrink-0 text-[#b5afbd]" aria-label="Draggable session"/>}
+                          </div>
+                          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                            <span className="bg-[#f5f3f8] px-2 py-1 text-[9px] font-medium text-[#77717f]">{session.serviceName || session.eventType || (session.kind === "booking" ? "Booking" : "Event")}</span>
+                            {session.shared && <span className="px-2 py-1 text-[9px] font-semibold text-white" style={{backgroundColor:session.sharedColor || "#6652bd"}}>Shared by {session.sharedBy}</span>}
+                          </div>
+                          <p className="mt-3 flex items-center gap-1.5 text-[10px] text-[#898391]"><CalendarDays className="size-3.5 shrink-0"/>{when(session.startAt)}</p>
+                          <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#f0edf3] pt-2.5">
+                            {session.shared ? (
+                              <span className="text-[9px] font-medium text-[#8f8995]">Shared · read only</span>
+                            ) : (
+                              <select
+                                aria-label={"Move " + session.title}
+                                value={session.status}
+                                onChange={(event)=>void changeStatus(session,event.target.value as StudioSession["status"])}
+                                className="h-8 min-w-0 max-w-[145px] border-0 bg-[#f8f7fa] px-2 text-[10px] font-medium text-[#5f5968] outline-none focus:ring-1 focus:ring-[#a995df]"
+                              >
+                                <option value="pending">Inquiry</option>
+                                <option value="awaiting-client">Awaiting Client</option>
+                                <option value="confirmed">Confirmed</option>
+                                <option value="completed">Completed</option>
+                                <option value="cancelled">Cancelled</option>
+                              </select>
+                            )}
+                            <button type="button" onClick={()=>setSessionEditor(session)} className="text-[10px] font-semibold text-[#6337d8] hover:underline">{session.shared ? "View" : "Open"}</button>
+                          </div>
+                        </article>
+                      ))}
+                      {!columnSessions.length && (
+                        <div className="grid min-h-24 place-items-center border border-dashed border-[#e2dee8] bg-white/70 px-3 text-center text-[10px] text-[#a09aa6]">
+                          {filter ? "No matching sessions" : "Drop a session here"}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-7 border-b border-[#f0eef1]">
+                {["All Sessions","Upcoming","Inquiry","Awaiting Client","Past","Cancelled"].map((tab) =>
+                  <button key={tab} onClick={()=>setSelectedTab(tab)} className={"border-b-2 pb-3 text-[13px] " + (tab===selectedTab?"border-[#6337d8] font-semibold text-[#18151e]":"border-transparent text-[#777]")}>{tab}</button>)}
+              </div>
+              {!filtered.length && !awaitingServices.length ? <EmptyBooking icon="sessions" title={selectedTab === "Awaiting Client" ? "Nothing awaiting a client" : "No sessions found"} text={selectedTab === "Awaiting Client" ? "Published session types and bookings waiting for a client will appear here." : "Bookings matching this tab will appear here. You can also schedule a session manually."} action="New Session" onClick={()=>{setNewSessionServiceId("");setSessionEditor("new");}}/> :
+                <div className="overflow-x-auto"><table className="w-full text-left text-[13px]">
+                  <thead><tr className="border-b text-[10px] uppercase tracking-[.12em] text-[#92909b]"><th className="pb-3 font-medium">Session</th><th className="pb-3 font-medium">Client</th><th className="pb-3 font-medium">Date</th><th className="pb-3 font-medium">Status</th><th className="pb-3 text-right font-medium">Actions</th></tr></thead>
+                  <tbody>
+                    {awaitingServices.map((service)=><tr key={"service-"+service._id} className="border-b border-[#eee]">
+                      <td className="py-5 font-medium">{service.name}<div className="text-xs font-normal text-[#999]">Published session type · {service.durationMinutes} min · {money(service.price,service.currency)}</div></td>
+                      <td className="text-[#888]">Waiting for a client</td><td className="text-[#888]">Booking link active</td>
+                      <td><span className="inline-flex bg-[#f3efff] px-2.5 py-1.5 text-xs font-medium text-[#6337d8]">Awaiting Client</span></td>
+                      <td className="space-x-3 text-right whitespace-nowrap"><button className="text-[#6337d8]" onClick={()=>router.push(BASE+"/session-types/"+encodeURIComponent(service._id))}>Edit type</button><button className="text-[#6337d8]" onClick={()=>setSharingService(service)}>{service.bookingVisibility==="private"?"Invite":"Share"}</button></td>
+                    </tr>)}
+                    {filtered.map((s)=><tr key={s._id} className="border-b border-[#eee]">
+                      <td className="py-5 font-medium">{s.title}<div className="text-xs font-normal text-[#999]">{s.shared ? "Shared by " + s.sharedBy : s.serviceName || s.kind}</div></td>
+                      <td>{s.clientName||"—"}</td><td>{when(s.startAt)}</td>
+                      <td>{s.shared
+                        ? <span className="inline-flex px-2.5 py-1.5 text-xs font-semibold text-white" style={{backgroundColor:s.sharedColor || "#6652bd"}}>Shared event</span>
+                        : <select value={s.status} onChange={(e)=>void changeStatus(s,e.target.value)} className="border-0 bg-[#f7f6fa] px-2 py-2 text-xs"><option value="pending">Inquiry</option><option value="awaiting-client">Awaiting Client</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select>}</td>
+                      <td className="space-x-3 text-right">{s.shared
+                        ? <button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>View</button>
+                        : <><button className="text-[#6337d8]" onClick={()=>setSessionEditor(s)}>Edit</button><button className="text-[#aa9faf]" onClick={async()=>{if((await confirmAction("Delete this event?"))){await studioDeleteBookingEvent(s._id);await refresh();}}}>Delete</button></>}</td>
+                    </tr>)}
+                  </tbody>
+                </table></div>}
+            </>
+          )}
         </>
       )}
 

@@ -17,6 +17,7 @@ type Payload = Record<string, unknown>;
 const validStatuses: Partial<Record<StudioKind, string[]>> = {
   contacts: ['client', 'lead', 'other'],
   projects: ['inquiry', 'booked', 'post-production', 'completed', 'cancelled'],
+  todos: ['todo', 'in-progress', 'done'],
   invoices: ['draft', 'sent', 'paid', 'cancelled'],
   'payment-links': ['draft', 'active', 'expired', 'cancelled'],
   transactions: ['paid', 'refunded', 'pending'],
@@ -27,7 +28,7 @@ const validStatuses: Partial<Record<StudioKind, string[]>> = {
   discounts: ['active', 'inactive'],
 };
 const defaults: Partial<Record<StudioKind, string>> = {
-  contacts: 'client', projects: 'inquiry', invoices: 'draft', 'payment-links': 'draft',
+  contacts: 'client', projects: 'inquiry', todos: 'todo', invoices: 'draft', 'payment-links': 'draft',
   transactions: 'paid', documents: 'draft', templates: 'active',
   forms: 'draft', messages: 'unread', discounts: 'active',
 };
@@ -109,7 +110,7 @@ export class StudioService {
   async list(userId: string, rawKind: string, query: Payload = {}) {
     const kind = this.kind(rawKind);
     const filter: Record<string, unknown> = { userId, kind };
-    if ((kind === 'contacts' || kind === 'projects') && query.search !== undefined) {
+    if (['contacts', 'projects', 'todos'].includes(kind) && query.search !== undefined) {
       const term = clean(query.search, 100).trim();
       if (term) {
         // Treat typed search terms literally, not as regular expression operators.
@@ -118,10 +119,11 @@ export class StudioService {
           { title: { $regex: pattern, $options: 'i' } },
         ];
         if (kind === 'contacts') searchable.push({ email: { $regex: pattern, $options: 'i' } });
-        else searchable.push(
+        else if (kind === 'projects') searchable.push(
           { type: { $regex: pattern, $options: 'i' } },
           { status: { $regex: pattern, $options: 'i' } },
         );
+        else searchable.push({ description: { $regex: pattern, $options: 'i' } });
         filter.$or = searchable;
       }
     }
@@ -131,9 +133,9 @@ export class StudioService {
     else if (kind === 'projects' && query.archived !== 'all') filter.archived = false;
     if (query.projectId) filter.projectId = id(clean(query.projectId, 40));
     if (query.contactId) filter.contactId = id(clean(query.contactId, 40));
-    if (query.eventId && ['invoices', 'documents', 'messages'].includes(kind))
+    if (query.eventId && ['invoices', 'documents', 'messages', 'todos'].includes(kind))
       filter['details.eventId'] = id(clean(query.eventId, 40));
-    const limit = Math.min(250, Math.max(10, Number(query.limit) || 100));
+    const limit = Math.min(kind === 'todos' ? 100 : 250, Math.max(10, Number(query.limit) || 100));
     const page = Math.max(1, Math.min(10000, Number(query.page) || 1));
     const order = kind === 'projects' && query.sort === 'oldest' ? 1 : -1;
     const [items, total] = await Promise.all([
@@ -191,7 +193,7 @@ export class StudioService {
     if (raw.details !== undefined) {
       data.details = details(raw.details,
         kind === 'documents' || kind === 'templates' ? 80000 : 40000);
-      if (['invoices', 'documents'].includes(kind)) {
+      if (['invoices', 'documents', 'todos'].includes(kind)) {
         const linkedEventId = clean((data.details as Payload).eventId, 50);
         if (linkedEventId) {
           id(linkedEventId);
@@ -214,6 +216,13 @@ export class StudioService {
       if (kind === 'projects' &&
           Object.keys(data.details as Payload).some(key => !['location', 'additionalClientIds'].includes(key)))
         throw new BadRequestException('Use project workflows to manage notes and linked galleries');
+    }
+    if (kind === 'todos' && (data.details !== undefined || !old)) {
+      const rawDetails = (data.details as Payload | undefined) || {};
+      const priority = clean(rawDetails.priority ?? old?.details?.priority ?? 'medium', 20).toLowerCase();
+      if (!['low', 'medium', 'high', 'urgent'].includes(priority))
+        throw new BadRequestException('Invalid task priority');
+      data.details = { ...(old?.details || {}), ...rawDetails, priority };
     }
     if (raw.amount !== undefined) data.amount = amount(raw.amount);
     if (kind === 'invoices') {
