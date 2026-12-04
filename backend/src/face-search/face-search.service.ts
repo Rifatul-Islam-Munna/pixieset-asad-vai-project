@@ -1947,7 +1947,10 @@ export class FaceSearchService implements OnModuleInit {
     return Number.isFinite(quality.minPixels) && quality.minPixels >= this.sidebarMinPixels() &&
       Number.isFinite(quality.confidence) && quality.confidence >= this.configNumber('FACE_SIDEBAR_MIN_CONFIDENCE', 0.75, 0.55, 0.99) &&
       Number.isFinite(quality.sharpness) && quality.sharpness >= this.configNumber('FACE_SIDEBAR_MIN_SHARPNESS', 70, 35, 1000) &&
-      Number.isFinite(quality.visibleFraction) && quality.visibleFraction >= this.configNumber('FACE_SIDEBAR_MIN_VISIBLE', 0.98, 0.90, 1);
+      Number.isFinite(quality.visibleFraction) && quality.visibleFraction >= 0 && quality.visibleFraction <= 1.001 &&
+      // Respect the configured sidebar visibility threshold across its full
+      // valid range. The image-model has a separate detection-time gate.
+      quality.visibleFraction >= this.configNumber('FACE_SIDEBAR_MIN_VISIBLE', 0.98, 0, 1);
   }
 
   private hasSidebarFaceDetail(box: NonNullable<NonNullable<FacePoint['payload']>['box']>, image: { width?: number; height?: number; originalObjectKey?: string; metadata?: Record<string, unknown> }, quality?: FaceQuality) {

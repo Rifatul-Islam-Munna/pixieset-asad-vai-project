@@ -527,6 +527,24 @@ describe('Face-search accuracy safeguards', () => {
     expect(internals.hasSidebarFaceDetail(box, { width: 1800, height: 1200 }, { minPixels: 12, confidence: .99, sharpness: 200, visibleFraction: 1 })).toBe(false);
   });
 
+  it.each([0, 0.5, 0.7, 0.85, 0.9, 0.98, 1])('honors the configured sidebar visibility threshold %s', threshold => {
+    const { internals } = setup({ FACE_SIDEBAR_MIN_VISIBLE: String(threshold) });
+    const quality = { ...clearQuality, visibleFraction: threshold };
+    expect(internals.hasClearPreviewQuality(quality)).toBe(true);
+    expect(internals.hasSidebarFaceDetail(box, { width: 1800, height: 1200 }, quality)).toBe(true);
+    expect(internals.hasClearPreviewQuality({ ...quality, visibleFraction: threshold - .001 })).toBe(false);
+    expect(internals.hasClearPreviewQuality({ ...quality, confidence: .1 })).toBe(false);
+    expect(internals.hasClearPreviewQuality({ ...quality, visibleFraction: 1.1 })).toBe(false);
+  });
+
+  it('keeps the default sidebar visibility threshold for missing or invalid configuration', () => {
+    for (const settings of [{}, { FACE_SIDEBAR_MIN_VISIBLE: '' }, { FACE_SIDEBAR_MIN_VISIBLE: 'invalid' }]) {
+      const { internals } = setup(settings as Record<string, string>);
+      expect(internals.hasClearPreviewQuality({ ...clearQuality, visibleFraction: .97 })).toBe(false);
+      expect(internals.hasClearPreviewQuality({ ...clearQuality, visibleFraction: .98 })).toBe(true);
+    }
+  });
+
   it('prefers clear, usable preview quality and validates model metadata', () => {
     const { internals } = setup();
     const clear = { minPixels: 60, confidence: .92, sharpness: 150, visibleFraction: 1 };

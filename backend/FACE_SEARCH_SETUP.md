@@ -162,3 +162,18 @@ threshold against the selected reference. It does not blindly include every
 stored group member. Indexed group counts remain candidate counts; the selected
 card and gallery show the actual verified result count. Active selection is
 refreshed as indexing advances, with throttling and reindex invalidation.
+
+
+## Sidebar visibility tuning
+
+FACE_SIDEBAR_MIN_VISIBLE accepts the full fractional range 0 to 1 (default
+0.98); the backend no longer imposes a 0.90 floor. This controls eligibility
+of existing, measured sidebar representatives, not similarity or detection.
+Restart the backend to apply the changed environment. Other preview quality
+checks remain in force. FACE_QUALITY_MIN_VISIBLE in the image-model is a
+separate detection-time in-frame bounding-box threshold (default 0.90).
+Faces rejected by that earlier gate have no indexed embeddings to recover
+by lowering the sidebar setting. If the detector threshold is changed,
+restart the image-model and reindex only the affected galleries to recover
+eligible detections. Visibility here measures the fraction of the bounding
+rectangle within the image, not actual facial occlusion.
