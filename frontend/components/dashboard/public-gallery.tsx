@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/image-watermark-overlay";
 import { usePublicGalleryFavorites } from "./public-gallery-favorites";
 import { PublicFaceOption } from "./public-face-option";
+import { galleryFaceView, faceMatchesBySet } from "@/lib/gallery-face-filter";
 import { FaceIndexProgressBar } from "./face-index-progress";
 import { validFaceIndexProgress, type FaceIndexProgress } from "@/lib/face-index-progress";
 
@@ -421,6 +422,8 @@ export function PublicGallery({
     faceListInFlightRef.current?.abort();
     faceListInFlightRef.current = null;
     setFaceResults(null);
+    setSelectedFace(null);
+    setFaceScope(null);
     setFaceMatchThreshold(null);
     setFaces([]);
     facePageCursorRef.current = undefined;
@@ -461,6 +464,11 @@ export function PublicGallery({
   const [faceBusy, setFaceBusy] = useState(false);
   const [faceError, setFaceError] = useState("");
   const [faceResults, setFaceResults] = useState<PublicImage[] | null>(null);
+  const [selectedFace, setSelectedFace] = useState<PublicFace | null>(null);
+  // null means every set; this is a view scope, not a new search.
+  const [faceScope, setFaceScope] = useState<string | null>(null);
+  const faceFilterActive = faceResults !== null;
+  const matchesBySet = useMemo(() => faceMatchesBySet(faceResults), [faceResults]);
   const [faceMatchThreshold, setFaceMatchThreshold] = useState<number | null>(null);
   const faceSearchInFlightRef = useRef<AbortController | null>(null);
   const faceListInFlightRef = useRef<AbortController | null>(null);
@@ -589,9 +597,17 @@ export function PublicGallery({
     () => galleryImages.filter((image) => favoriteImageIds.has(image._id)),
     [favoriteImageIds, galleryImages],
   );
-  const visibleImages = favoritesPanelOpen
-    ? favoriteGalleryImages
-    : faceResults ?? activeGalleryImages;
+  const visibleImages = useMemo(() => [...galleryFaceView(
+    faceResults, activeGalleryImages, favoriteGalleryImages, faceScope, favoritesPanelOpen, favoriteImageIds,
+  )], [faceResults, activeGalleryImages, favoriteGalleryImages, faceScope, favoritesPanelOpen, favoriteImageIds]);
+  const faceSetTabs = useMemo(() => {
+    const tabs = [...gallerySets];
+    const known = new Set(tabs.map(set => set.id));
+    if (faceFilterActive) for (const id of matchesBySet.keys()) {
+      if (!known.has(id)) tabs.push({ id, name: id === "highlights" ? "Featured" : "Photos" });
+    }
+    return tabs;
+  }, [gallerySets, matchesBySet, faceFilterActive]);
   const activeSetLoadedCount = loadedImages.filter(
     (image) => imageSetId(image) === activeSetId,
   ).length;
@@ -896,13 +912,17 @@ export function PublicGallery({
   // Automatic album tab changes must never discard a face-search result.
   useEffect(() => {
     setSlideshowIndex(null);
-  }, [activeSetId]);
+    setActiveImage(null);
+  }, [activeSetId, faceScope, favoritesPanelOpen]);
   const clearFaceSearch = () => {
     faceSearchInFlightRef.current?.abort();
     faceSearchInFlightRef.current = null;
     setFaceBusy(false);
     setFaceError("");
     setFaceResults(null);
+    setSelectedFace(null);
+    setFaceScope(null);
+    setFavoritesPanelOpen(false);
     setFaceMatchThreshold(null);
     setSlideshowIndex(null);
     setActiveImage(null);
@@ -1278,6 +1298,7 @@ export function PublicGallery({
     request: (signal: AbortSignal) => Promise<Response>,
     timeoutMs: number,
     fromSidebar: boolean,
+    options: { selected?: PublicFace; refresh?: boolean } = {},
   ) => {
     if (faceSearchInFlightRef.current) return;
     const controller = new AbortController();
@@ -1285,11 +1306,15 @@ export function PublicGallery({
     // An empty result array is an active filter, not the unfiltered gallery.
     // Never leave a previous person's results visible during a new request.
     manualSetSelectionRef.current = true;
-    setFavoritesPanelOpen(false);
-    setFaceResults([]);
-    setFaceMatchThreshold(null);
-    setSlideshowIndex(null);
-    setActiveImage(null);
+    if (!options.refresh) {
+      setSelectedFace(options.selected ?? null);
+      setFaceScope(null);
+      setFavoritesPanelOpen(false);
+      setFaceResults([]);
+      setFaceMatchThreshold(null);
+      setSlideshowIndex(null);
+      setActiveImage(null);
+    }
     setFaceBusy(true);
     setFaceError("");
     let refreshReference = false;
@@ -1316,13 +1341,12 @@ export function PublicGallery({
           new Set(data.images.map((image: PublicImage) => image._id)).size !== data.images.length) {
         throw new Error("The face-search results could not be verified. Please retry.");
       }
-      setFavoritesPanelOpen(false);
       setFaceMatchThreshold(threshold);
       setFaceResults(data.images);
       setSlideshowIndex(null);
       setActiveImage(null);
       if (payload.data.truncated) setFaceError("The search reached its configured result limit.");
-      if (fromSidebar) setFaceSheetOpen(false);
+      if (fromSidebar && !options.refresh) setFaceSheetOpen(false);
     } catch (error) {
       if (faceSearchInFlightRef.current !== controller) return;
       setFaceError(controller.signal.aborted ? "Face search took too long. Please try again." : error instanceof Error ? error.message : "Face search failed.");
@@ -1338,7 +1362,7 @@ export function PublicGallery({
       }
     }
   };
-  const filterBySavedFace = (face: PublicFace) => {
+  const filterBySavedFace = (face: PublicFace, refresh = false) => {
     if (!face.reference) return;
     // Always ask the backend. The reference ensures the selected point still
     // represents the face shown in the card, even during a gallery re-index.
@@ -1346,7 +1370,7 @@ export function PublicGallery({
       (signal) => fetch(
         `${apiBase}/public/face-search/${encodeURIComponent(collection?._id || galary)}/faces/${encodeURIComponent(face.id)}?reference=${encodeURIComponent(face.reference)}`,
         { cache: "no-store", signal },
-      ), 30000, true,
+      ), 30000, true, { selected: face, refresh },
     );
   };
   const searchByFace = (file?: File) => {
@@ -1364,7 +1388,7 @@ export function PublicGallery({
 
   useEffect(() => {
     const collectionId = collection?._id;
-    if (!faceSheetOpen || !advancedFaceSearchEnabled || !collectionId) return;
+    if ((!faceSheetOpen && !faceFilterActive) || !advancedFaceSearchEnabled || !collectionId) return;
     let stopped = false;
     let timer: number | undefined;
     let controller: AbortController | undefined;
@@ -1393,7 +1417,7 @@ export function PublicGallery({
         faceProgressRef.current = payload.data;
         setFaceProgress(payload.data);
         setFaceProgressStale(false);
-        delay = payload.data.indexing ? 2000 : 3000;
+        delay = payload.data.indexing ? 2000 : faceSheetOpen ? 3000 : 15000;
       } catch {
         if (!stopped) setFaceProgressStale(true);
       } finally {
@@ -1407,7 +1431,7 @@ export function PublicGallery({
       controller?.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [faceSheetOpen, advancedFaceSearchEnabled, collection?._id, apiBase]);
+  }, [faceSheetOpen, faceFilterActive, advancedFaceSearchEnabled, collection?._id, apiBase]);
 
   // Refresh as soon as a completed scan changes the authoritative revision,
   // without waiting for the whole gallery or interrupting an active search.
@@ -1732,28 +1756,35 @@ export function PublicGallery({
             </div>
           </div>
           <div className="public-gallery-scroll-row -mx-1 flex min-w-0 gap-4 overflow-x-auto px-1 pb-1 font-semibold uppercase tracking-[0.1em] sm:gap-5 sm:tracking-[0.12em] md:justify-center" style={{ fontSize: responsiveGalleryFont(design.galleryNavigationFontSizePx, 12, 12, 24), color: design.galleryNavigationColor || undefined }}>
-            {showSetTabs && gallerySets.map((set) => (
+            {faceFilterActive && <button
+              type="button"
+              aria-pressed={faceScope === null && !favoritesPanelOpen}
+              className={cn("shrink-0 transition hover:opacity-100", faceScope === null && !favoritesPanelOpen ? "opacity-100 underline decoration-2 underline-offset-4" : "opacity-55")}
+              onClick={() => { setFaceScope(null); setFavoritesPanelOpen(false); }}
+            >All sets ({faceResults.length})</button>}
+            {showSetTabs && faceSetTabs.map((set) => (
               <button
                 key={set.id}
                 className={cn(
                   "shrink-0 transition hover:opacity-100",
-                  activeSetId === set.id ? "opacity-100 underline decoration-2 underline-offset-4" : "opacity-55",
+                  (faceFilterActive ? faceScope === set.id : activeSetId === set.id) && !favoritesPanelOpen ? "opacity-100 underline decoration-2 underline-offset-4" : "opacity-55",
                 )}
                 onClick={() => {
                   manualSetSelectionRef.current = true;
-                  clearFaceSearch();
+                  setFavoritesPanelOpen(false);
                   setActiveSetId(set.id);
+                  if (faceFilterActive) setFaceScope(set.id);
                 }}
                 type="button"
               >
-                {set.name}
+                {set.name}{faceFilterActive ? " (" + (matchesBySet.get(set.id) ?? 0) + ")" : ""}
               </button>
             ))}
           </div>
           <div className="public-gallery-actions -mx-1 flex min-w-0 flex-wrap items-center justify-start gap-1 px-1 pb-1 sm:gap-2 md:mx-0 md:flex-nowrap md:justify-end md:px-0 md:pb-0">
             {storeStatus && <span data-print-store-nav-host="true" />}
             <span data-public-store-cart-host="true" />
-            <button className={cn("inline-flex h-10 shrink-0 items-center justify-center border-l border-black/10 text-black/70 transition hover:text-[#6337d8]", navigationWithText ? "gap-2 px-3 text-xs font-semibold" : "w-10")} onClick={() => { clearFaceSearch(); setFavoritesPanelOpen((value) => !value); }} type="button" title="My Starred" aria-label="My Starred">
+            <button className={cn("inline-flex h-10 shrink-0 items-center justify-center border-l border-black/10 text-black/70 transition hover:text-[#6337d8]", navigationWithText ? "gap-2 px-3 text-xs font-semibold" : "w-10")} onClick={() => { setFavoritesPanelOpen((value) => !value); }} type="button" title="My Starred" aria-label="My Starred">
               <Star className={cn("size-5", favoritesPanelOpen && "fill-current text-amber-500")} />
               {navigationWithText && <span>Favorites</span>}
             </button>
@@ -1903,11 +1934,30 @@ export function PublicGallery({
         {faceError && !faceSheetOpen && !faceBusy && (
           <p role="alert" className="mx-4 mt-5 text-sm text-red-700 md:mx-8">{faceError}</p>
         )}
-        {faceResults !== null && !favoritesPanelOpen && (
-          <p role="status" className="mx-4 mt-5 text-sm md:mx-8" style={{ color: accent }}>
-            {faceBusy ? "Finding matching photos…" : faceError && faceMatchThreshold === null ? "Face filter active — no verified results yet" : `Face filter active · ${faceResults.length} matching photos found`}
-            {ownerPreview && faceMatchThreshold !== null && <span className="ml-2 text-xs opacity-70">(Cosine threshold: {faceMatchThreshold.toFixed(2)})</span>}
-          </p>
+        {faceResults !== null && (
+          <div className="mx-4 mt-5 flex flex-wrap items-center justify-between gap-2 text-sm md:mx-8" style={{ color: accent }}>
+            <div role="status">
+              {faceBusy ? "Finding matching photos..." : faceError && faceMatchThreshold === null
+                ? "Face filter active - no verified results yet"
+                : "Face filter active - " + visibleImages.length + " matching photos" +
+                  (faceScope !== null || favoritesPanelOpen ? " in this view (" + faceResults.length + " across all sets)" : " across all sets")}
+              {selectedFace && faceMatchThreshold !== null && !faceBusy && (
+                <p className="mt-1 text-xs text-[#777]">
+                  Selected group: {selectedFace.photoCount.toLocaleString()} grouped photos. Last search returned {faceResults.length.toLocaleString()} photos across all sets.
+                </p>
+              )}
+              {ownerPreview && faceMatchThreshold !== null && <span className="ml-2 text-xs opacity-70">(Cosine threshold: {faceMatchThreshold.toFixed(2)})</span>}
+              {faceProgress?.indexing && <p className="mt-1 text-xs text-[#777]">
+                {faceProgress.indexedImages} / {faceProgress.totalImages} photos scanned. More results may become available as indexing finishes.
+              </p>}
+            </div>
+            {selectedFace && <button
+              type="button"
+              disabled={faceBusy || faceProgress?.status === "preparing"}
+              className="shrink-0 border border-black/10 bg-white px-3 py-2 text-xs font-semibold disabled:opacity-50"
+              onClick={() => void filterBySavedFace(selectedFace, true)}
+            >Refresh matches</button>}
+          </div>
         )}
 
         <div
@@ -1938,6 +1988,10 @@ export function PublicGallery({
                   )}
                 />
               ))}
+            </div>
+          ) : faceFilterActive && !faceBusy && visibleImages.length === 0 ? (
+            <div className="px-4 py-12 text-center text-sm text-[#777]">
+              No matching photos in this view. Choose another set or All sets; Show all clears the filter.
             </div>
           ) : galleryLayout === "masonry" ? (
             <ResponsiveMasonry columnsCountBreakPoints={photoGridDensity.masonryBreakpoints}>
@@ -2242,7 +2296,7 @@ export function PublicGallery({
               </div>
               <button
                 className="flex size-10 shrink-0 items-center justify-center rounded-full border border-black/10 bg-white text-black/70 transition hover:bg-black hover:text-white"
-                onClick={() => { if (faceSearchInFlightRef.current) { faceSearchInFlightRef.current.abort(); faceSearchInFlightRef.current = null; setFaceBusy(false); setFaceError("Search cancelled. Select a face again or choose Show all."); } setFaceSheetOpen(false); }}
+                onClick={() => setFaceSheetOpen(false)}
                 aria-label="Close face filter"
                 type="button"
               >
@@ -2285,6 +2339,9 @@ export function PublicGallery({
                 {faceNextCursor ? "No usable face previews on this page. Open the next page." : "No usable face previews found yet."}
               </p>
             )}
+            {faces.length > 0 && <p className="mt-4 text-xs leading-5 text-[#777]">
+              Group counts describe indexed groups. Selecting a card runs a separate search, so the returned count may differ.
+            </p>}
             <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
               {(faceProgress?.status === "preparing" ? [] : faces).map((face) => (
                 <PublicFaceOption
@@ -2293,6 +2350,8 @@ export function PublicGallery({
                   label={face.label}
                   box={face.box}
                   photoCount={face.photoCount}
+                  selected={selectedFace?.id === face.id && selectedFace?.reference === face.reference}
+                  lastSearchCount={selectedFace?.id === face.id && selectedFace?.reference === face.reference && faceMatchThreshold !== null && faceResults !== null && !faceBusy ? faceResults.length : undefined}
                   disabled={faceBusy || !faceReady}
                   onSelect={() => void filterBySavedFace(face)}
                 />

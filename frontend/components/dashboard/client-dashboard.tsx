@@ -15,6 +15,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { FaceIndexProgressBar } from "@/components/dashboard/face-index-progress";
+import { resolveCollectionSetSelection, type CollectionSetSelection } from "@/lib/collection-set-selection";
 import { PageHelp } from "@/components/dashboard/dashboard-help";
 import { collectionMarketingHelp, dashboardHelpForPath } from "@/lib/dashboard-help";
 import { collectionEmailAudience, selectedAudienceEmails, type CollectionAudience, type CollectionCampaignScope } from "@/lib/collection-email-audience";
@@ -13958,7 +13959,7 @@ function CollectionDetailView({
     setImagesHasMore(Boolean(detail?.imagesPage?.hasMore));
     setSetHasMoreById({});
     setLoadingImageSetIds([]);
-    setActiveSetId("highlights");
+    setSetSelection(null);
     setActiveImageId("");
     setImagePage(1);
     setSelectedImageIds([]);
@@ -14017,7 +14018,11 @@ function CollectionDetailView({
     "general" | "marketing" | "privacy" | "email-access" | "pin-access" | "download" | "favorite" | "store"
   >("general");
   const [marketingTemplateOpen, setMarketingTemplateOpen] = useState(false);
-  const [activeSetId, setActiveSetId] = useState("highlights");
+  const [setSelection, setSetSelection] = useState<CollectionSetSelection | null>(null);
+  // Follow the saved set order as soon as collection data arrives. Do not
+  // promote a temporary Featured fallback into a persistent selection.
+  const activeSetId = resolveCollectionSetSelection(collectionId, collection?.sets, setSelection);
+  const setActiveSetId = (setId: string) => setSetSelection({ collectionId, setId });
   const [detailCollapsed, setDetailCollapsed] = useState(false);
   const [addSetOpen, setAddSetOpen] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
@@ -14304,10 +14309,11 @@ function CollectionDetailView({
   const activeSet =
     form.sets.find((set) => set.id === activeSetId) ?? form.sets[0];
   useEffect(() => {
-    if (form.sets.some((set) => set.id === activeSetId)) return;
-    setActiveSetId(form.sets[0]?.id ?? "highlights");
+    if (!collection || setSelection?.collectionId !== collectionId) return;
+    if (form.sets.some((set) => set.id === setSelection.setId)) return;
+    setSetSelection(null);
     setImagePage(1);
-  }, [activeSetId, collectionId, form.sets]);
+  }, [collection, collectionId, setSelection, form.sets]);
   const filteredShareTemplates = emailTemplates.filter((template) =>
     [template.name, template.subject, template.previewText]
       .join(" ")
@@ -15107,6 +15113,10 @@ function CollectionDetailView({
     );
   const handleImageUpload = async (files: FileList | File[] | null) => {
     if (!files?.length) return;
+    if (!collection || String(collection._id) !== collectionId) {
+      toast.error("Wait for the collection to load before uploading.");
+      return;
+    }
 
     const targetCollectionId = collectionId;
     const targetSetId = activeSetId;

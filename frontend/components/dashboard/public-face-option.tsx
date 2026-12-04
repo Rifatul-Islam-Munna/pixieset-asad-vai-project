@@ -10,11 +10,13 @@ type Props = {
   box?: FaceBox;
   photoCount: number;
   disabled: boolean;
+  selected?: boolean;
+  lastSearchCount?: number;
   onSelect: () => void;
 };
 
 /** Only the small selector is zoomed. Gallery images and downloads stay full-frame. */
-export function PublicFaceOption({ src, label, box, photoCount, disabled, onSelect }: Props) {
+export function PublicFaceOption({ src, label, box, photoCount, disabled, selected = false, lastSearchCount, onSelect }: Props) {
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const [failed, setFailed] = useState(false);
   const crop = dimensions && !failed
@@ -28,12 +30,13 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, onSele
     <button
       type="button"
       disabled={disabled || !crop}
+      aria-pressed={selected}
       aria-label={label + ", " + photoCount + " indexed group photos"}
       title={failed ? "Face preview unavailable" : "Select this detected face"}
       onClick={onSelect}
       className="grid justify-items-center gap-2 text-center transition disabled:cursor-not-allowed disabled:opacity-60"
     >
-      <span className="relative block size-16 overflow-hidden rounded-full bg-[#eee] ring-2 ring-[#111]/10 sm:size-20">
+      <span className={"relative block size-16 overflow-hidden rounded-full bg-[#eee] ring-2 sm:size-20 " + (selected ? "ring-[#6337d8] ring-offset-2" : "ring-[#111]/10")}>
         {!crop && <span className="absolute inset-0 grid place-items-center text-[#999]"><UserRound className="size-6" /></span>}
         {src && !failed && (
           // The source is an existing gallery derivative, not a newly saved crop.
@@ -57,6 +60,7 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, onSele
       <span className="text-xs font-bold" title="Indexed group size; the verified search count is shown after selection">
         {photoCount.toLocaleString()} {photoCount === 1 ? "photo" : "grouped photos"}
       </span>
+      {lastSearchCount !== undefined && <span className="text-[11px] leading-tight text-[#6337d8]">{lastSearchCount.toLocaleString()} returned in last search</span>}
     </button>
   );
 }
