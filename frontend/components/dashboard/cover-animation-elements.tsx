@@ -159,6 +159,7 @@ function useFitCoverText(
   target: CoverAnimationTarget,
   baseFontSize: CSSProperties["fontSize"],
   fingerprint: string,
+  fontFamily?: string,
 ) {
   const base = typeof baseFontSize === "number" ? `${baseFontSize}px` : baseFontSize ?? "";
   useIsomorphicLayoutEffect(() => {
@@ -233,7 +234,7 @@ function useFitCoverText(
       fonts?.removeEventListener?.("loadingdone", schedule);
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [base, text, target, fingerprint]);
+  }, [base, text, target, fingerprint, fontFamily]);
 }
 
 export function AnimatedCoverText({
@@ -255,7 +256,8 @@ export function AnimatedCoverText({
 }) {
   const animation = useAnimation(design, target, disabled);
   const ref = useRef<HTMLElement | null>(null);
-  useFitCoverText(ref, text, target, style?.fontSize, animation.fingerprint);
+  useFitCoverText(ref, text, target, style?.fontSize, animation.fingerprint, style?.fontFamily);
+  const lang = /[\u0370-\u03ff\u1f00-\u1fff]/u.test(text) ? "el" : undefined;
   const MotionTag: any = as === "h3" ? motion.h3 : as === "p" ? motion.p : motion.span;
   const split = animation.disabledMotion ? "none" : animation.spec.split;
   if (split === "none") {
@@ -265,6 +267,7 @@ export function AnimatedCoverText({
         key={animation.fingerprint}
         className={className}
         style={style}
+        lang={lang}
         initial={animation.initial}
         animate={animation.animate}
         transition={transitionFor(animation.spec, animation.speed)}
@@ -285,7 +288,7 @@ export function AnimatedCoverText({
     animate: tokenState.animate,
   } as unknown as Pick<MotionProps, "initial" | "animate">;
   return (
-    <MotionTag ref={ref} key={animation.fingerprint} className={className} style={style} aria-label={text}>
+    <MotionTag ref={ref} key={animation.fingerprint} className={className} style={style} lang={lang} aria-label={text}>
       {parts.map((part, index) => {
         const start = starts[index];
         if (!part) return null;

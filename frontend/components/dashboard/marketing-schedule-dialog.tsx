@@ -1,5 +1,7 @@
 "use client";
 
+import { SearchableCollectionPicker } from "@/components/dashboard/searchable-collection-picker";
+
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarDays, Check, Loader2, Search, Users } from "lucide-react";
@@ -89,6 +91,7 @@ export function MarketingScheduleDialog({ open, onOpenChange }: { open: boolean;
         recipientCategory: recipientMode === "category" ? selectedCategory : undefined,
         templateId: activeTemplate.id,
         templateName: activeTemplate.name,
+        studioName: activeTemplate.studioName,
         titleText: activeTemplate.title || activeTemplate.name,
         subject: activeTemplate.subject || activeTemplate.title || "Gallery update",
         previewText: activeTemplate.previewText,
@@ -154,7 +157,7 @@ export function MarketingScheduleDialog({ open, onOpenChange }: { open: boolean;
 
           <div className="grid gap-5 sm:grid-cols-2">
             <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Email template</span><select value={selectedTemplateId} onChange={(event) => setTemplateId(event.target.value)} className="h-11 border bg-white px-3 text-sm">{emailTemplates.map((template) => <option key={template.id} value={template.id}>{template.name} · {template.galleryCategory === "Custom label" ? template.customGalleryCategoryLabel || "Custom label" : template.galleryCategory || "General"} · {template.language || "English"} · {template.category || "Gallery Delivery"}</option>)}</select></label>
-            <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Button opens collection</span><select value={selectedCollectionId} onChange={(event) => setCollectionId(event.target.value)} className="h-11 border bg-white px-3 text-sm">{collections.map((collection) => <option key={collection._id} value={collection._id}>{collection.name}</option>)}</select></label>
+            <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Button opens collection</span><SearchableCollectionPicker collections={collections} value={selectedCollectionId} onChange={setCollectionId} /></label>
           </div>
 
           <section className="grid gap-5 border bg-[#faf9fc] p-5 sm:grid-cols-2">

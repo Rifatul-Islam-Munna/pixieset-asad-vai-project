@@ -50,15 +50,8 @@ export default async function DashboardSettingsPage({
     );
   }
 
-  if (page === "email-templates" && action) {
-    return (
-      <ClientDashboard
-        page="settings"
-        section={section as DashboardSection}
-        settingsPage="email-templates"
-        emailTemplateId={action}
-      />
-    );
+  if (page === "email-templates") {
+    redirect("/dashboard/client-gallery/email-templates" + (action ? "?template=" + encodeURIComponent(action) : ""));
   }
 
   if (!pages.includes(page as (typeof pages)[number])) {

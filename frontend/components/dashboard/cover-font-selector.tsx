@@ -62,7 +62,7 @@ export function CoverFontSelector({
     <div className="space-y-4">
       <p className="text-xs leading-5 text-[#666]">
         Choose a font just for the cover title, studio name, date and button. Greek,
-        Cyrillic, Arabic and your own uploaded fonts are supported.
+        Cyrillic, Arabic and your own uploaded fonts are supported. For Greek text, choose a Greek-compatible font below. Uploaded fonts must contain the characters you want to display.
       </p>
       <div className="flex flex-wrap items-center justify-between gap-3 border bg-[#fafafa] p-3">
         <div className="min-w-0">

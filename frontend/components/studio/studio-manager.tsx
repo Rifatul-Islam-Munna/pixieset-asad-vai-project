@@ -2,6 +2,7 @@
 
 import { confirmAction, promptAction } from "@/lib/app-dialog";
 import Link from "next/link";
+import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-product-switcher";
 import { useRouter } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
@@ -10,8 +11,8 @@ import {
   Archive, ArrowLeft, ArrowRight, BarChart3, Bell, CalendarDays, Check, ChevronDown,
   CircleDollarSign, ClipboardList, Copy, CreditCard, Ellipsis, ExternalLink, FileCheck2,
   FilePenLine, FilePlus2, FileText, Folder, Inbox, LayoutGrid, List, ListChecks, Loader2,
-  Images, Mail, Menu, Plus, Search, Settings, ShieldCheck, SlidersHorizontal, Smartphone, SquareStack,
-  Store, Tag, Trash2, Users, WalletCards, X,
+  Mail, Menu, Plus, Search, Settings, ShieldCheck, SlidersHorizontal, SquareStack,
+  Tag, Trash2, Users, WalletCards, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -75,36 +76,6 @@ const nav: StudioNavItem[] = [
   { label: "Subscription", page: "subscription", icon: CreditCard },
   { label: "Settings", page: "settings", icon: Settings },
 ];
-const productSwitcherItems: {key:string;title:string;description:string;href:string;icon:LucideIcon}[] = [
-  {key:"client-gallery",title:"Client Gallery",description:"Share, deliver, proof and sell photo galleries",href:"/dashboard/client-gallery",icon:Images},
-  {key:"store-gallery",title:"Store Gallery",description:"Manage your online store, prints and downloads",href:"/dashboard/store-gallery",icon:Store},
-  {key:"mobile-gallery",title:"Mobile Gallery App",description:"Create installable mobile-first photo apps",href:"/dashboard/mobile-gallery",icon:Smartphone},
-  {key:"studio-management",title:"Studio Manager",description:"Projects, contacts, payments, bookings and documents",href:BASE+"/home",icon:CalendarDays},
-];
-
-function ProductSwitcher({compact=false,onNavigate}:{compact?:boolean;onNavigate?:()=>void}){
-  return <details className="group relative min-w-0">
-    <summary aria-label="Switch product" className={"flex cursor-pointer list-none items-center gap-2 rounded-md px-2 py-2 font-bold outline-none transition hover:bg-[#f7f5fb] focus-visible:ring-2 focus-visible:ring-[#6337d8] [&::-webkit-details-marker]:hidden "+(compact?"text-sm":"w-full text-[13px]")}>
-      <span className="truncate">{compact?"Gallerista · Studio Manager":"Studio Manager"}</span>
-      <ChevronDown className="size-3 shrink-0 text-[#8b8691] transition-transform group-open:rotate-180"/>
-    </summary>
-    <div className={"absolute top-full z-[80] mt-2 w-[320px] max-w-[calc(100vw-2rem)] border border-[#ece8f1] bg-white p-2 shadow-[0_18px_45px_rgba(24,18,38,.16)] "+(compact?"left-1/2 -translate-x-1/2":"left-0")}>
-      <p className="px-3 pb-2 pt-2 text-[10px] font-semibold uppercase tracking-[.14em] text-[#a09aa7]">Switch product</p>
-      {productSwitcherItems.map(item=>{
-        const Icon=item.icon;
-        const current=item.key==="studio-management";
-        return <Link key={item.key} href={item.href} onClick={event=>{onNavigate?.();event.currentTarget.closest("details")?.removeAttribute("open");}} aria-current={current?"page":undefined}
-          className={"flex items-center gap-3 rounded-md px-3 py-3 transition "+(current?"bg-[#f4f0ff]":"hover:bg-[#f8f7fa]")}>
-          <span className={"grid size-9 shrink-0 place-items-center rounded-full text-white "+(current?"bg-[#6337d8]":"bg-[#8a6bd2]")}><Icon className="size-[17px]"/></span>
-          <span className="min-w-0 flex-1"><span className="block text-[13px] font-semibold text-[#282431]">{item.title}</span><span className="mt-0.5 block text-[11px] leading-4 text-[#8c8792]">{item.description}</span></span>
-          {current&&<span className="text-[9px] font-bold uppercase tracking-wider text-[#6337d8]">Current</span>}
-        </Link>;
-      })}
-      <div className="mt-1 border-t border-[#f0edf3] px-3 py-3"><Link href="/dashboard/overview" onClick={event=>{onNavigate?.();event.currentTarget.closest("details")?.removeAttribute("open");}} className="flex items-center gap-2 text-xs font-semibold text-[#706a78] hover:text-[#6337d8]"><LayoutGrid className="size-4"/> All products overview</Link></div>
-    </div>
-  </details>;
-}
-
 const allPages = nav.flatMap((n) => [n.page, ...(n.children ? [...n.children.map((x) => x.page)] : [])]);
 type EditorState = { kind: StudioKind; initial?: StudioRecord | null; subtype?: string; defaults?: {contactId?:string;projectId?:string;email?:string} };
 type RecordMap = Partial<Record<StudioKind, StudioRecord[]>>;
@@ -328,14 +299,13 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
     <main className="min-h-screen bg-white font-sans text-[#221f29] antialiased">
       <div className="fixed inset-x-0 top-0 z-40 flex h-14 items-center justify-between border-b border-[#eeeaf0] bg-white px-5 md:hidden">
         <button onClick={()=>setMobileOpen(true)} aria-label="Open navigation"><Menu className="size-5"/></button>
-        <ProductSwitcher compact/>
+        <DashboardProductSwitcher active="studio-management" />
         <Link href="/dashboard/overview" aria-label="Dashboard"><LayoutGrid className="size-5"/></Link>
       </div>
       {mobileOpen&&<button className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-label="Close sidebar" onClick={()=>setMobileOpen(false)}/>}
       <aside className={"fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col border-r border-[#eceaf0] bg-white transition-transform md:translate-x-0 "+(mobileOpen?"translate-x-0":"-translate-x-full")}>
         <div className="flex h-16 items-center gap-2 border-b border-[#f2f0f4] px-5">
-          <span className="grid size-8 place-items-center rounded-full bg-[#6337d8] text-white"><SquareStack className="size-4"/></span>
-          <div className="min-w-0 flex-1"><ProductSwitcher onNavigate={()=>setMobileOpen(false)}/></div>
+          <div className="min-w-0 flex-1"><DashboardProductSwitcher active="studio-management" onNavigate={()=>setMobileOpen(false)} /></div>
           <Link href="/dashboard/overview" title="All products"><LayoutGrid className="size-4 text-[#999]"/></Link>
           <button className="md:hidden" aria-label="Close" onClick={()=>setMobileOpen(false)}><X className="size-4"/></button>
         </div>

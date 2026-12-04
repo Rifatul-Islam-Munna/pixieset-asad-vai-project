@@ -1,8 +1,8 @@
 "use client";
 
-import { promptAction } from "@/lib/app-dialog";
+import { confirmAction, promptAction } from "@/lib/app-dialog";
+import { createEmailTemplateDraft, prepareEmailTemplateSave, savedEmailTemplates } from "@/lib/email-template-library";
 import {
-  createElement,
   useCallback,
   useEffect,
   useMemo,
@@ -14,6 +14,12 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
+import { PageHelp } from "@/components/dashboard/dashboard-help";
+import { collectionMarketingHelp } from "@/lib/dashboard-help";
+import { collectionEmailAudience, selectedAudienceEmails, type CollectionAudience, type CollectionCampaignScope } from "@/lib/collection-email-audience";
+import { SearchableCollectionPicker } from "@/components/dashboard/searchable-collection-picker";
+import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-product-switcher";
+import { resolveTemplateStudioName } from "@/lib/template-studio-name";
 import { useRouter } from "next/navigation";
 import Masonry from "react-responsive-masonry";
 import { useQuery } from "@tanstack/react-query";
@@ -313,6 +319,7 @@ export type DashboardPage =
   | "library"
   | "starred"
   | "homepage"
+  | "email-templates"
   | "album-design"
   | "blog"
   | "bookings"
@@ -337,49 +344,9 @@ export type SettingsPage =
   | "watermark-editor"
   | "presets"
   | "preset-new"
-  | "email-templates"
   | "people"
   | "preferences"
   | "integrations";
-
-const switcherItems = [
-  {
-    key: "client-gallery",
-    title: "Client Gallery",
-    text: "Better way to share, deliver, proof and sell",
-    href: "/dashboard/client-gallery",
-    icon: Images,
-    mark: "bg-[#6337d8]",
-    accent: "from-[#5527c9] to-[#8a5cf0]",
-  },
-  {
-    key: "store-gallery",
-    title: "Store Gallery",
-    text: "Your online store for prints and downloads",
-    href: "/dashboard/store-gallery",
-    icon: Store,
-    mark: "bg-[#6337d8]",
-    accent: "from-[#5527c9] to-[#8a5cf0]",
-  },
-  {
-    key: "mobile-gallery",
-    title: "Mobile Gallery App",
-    text: "Create installable mobile-first photo apps",
-    href: "/dashboard/mobile-gallery",
-    icon: Smartphone,
-    mark: "bg-[#6337d8]",
-    accent: "from-[#5527c9] to-[#8a5cf0]",
-  },
-  {
-    key: "studio-management",
-    title: "Studio Manager",
-    text: "Projects, contacts, payments, bookings and documents",
-    href: "/dashboard/studio-management/home",
-    icon: CalendarDays,
-    mark: "bg-[#6337d8]",
-    accent: "from-[#5527c9] to-[#8a5cf0]",
-  },
-] as const;
 
 const sidebarItems = {
   "client-gallery": [
@@ -387,6 +354,7 @@ const sidebarItems = {
     { label: "Library", icon: LayoutGrid, page: "library" },
     { label: "Starred", icon: Star, page: "starred" },
     { label: "Homepage", icon: PanelTop, page: "homepage" },
+    { label: "Email Templates", icon: Mail, page: "email-templates" },
     { label: "Album Designer", icon: BookOpen, page: "album-design" },
     { label: "Blog", icon: Newspaper, page: "blog" },
     { label: "Bookings", icon: CalendarDays, page: "bookings" },
@@ -440,6 +408,7 @@ const dashboardCopy = {
 
 async function sendUniversalEmail(payload: {
   to: string | string[];
+  bcc?: string[];
   subject: string;
   text: string;
   html?: string;
@@ -451,6 +420,7 @@ async function sendUniversalEmail(payload: {
     data: { sent: boolean; skipped?: boolean; reason?: string };
   }>("/mail/send", payload);
   if (error || !data) throw new Error(error?.message || "Email send failed");
+  if (!data.data?.sent) throw new Error(data.data?.reason === "SMTP_NOT_CONFIGURED" ? "SMTP is not configured" : "Email delivery failed");
   return data.data;
 }
 
@@ -548,14 +518,13 @@ export function ClientDashboard({
   emailTemplateId?: string;
 }) {
   const router = useRouter();
-  const active = dashboardCopy[section];
-  const activeSwitcher = switcherItems.find((item) => item.key === section);
   const {
     collapsed,
     campaignBuilderOpen,
     wizardOpen,
     closeCampaignBuilder,
     hydrateGlobalEmailTemplates,
+    hydrateUserEmailTemplates,
     startWizard,
     setActiveNav,
     toggleCollapsed,
@@ -575,6 +544,12 @@ export function ClientDashboard({
       hydrateGlobalEmailTemplates(globalEmailTemplatesQuery.data);
     }
   }, [globalEmailTemplatesQuery.data, hydrateGlobalEmailTemplates]);
+  const savedTemplateSettings = useDashboardSettings<EmailTemplateItem>("email-template").query;
+  useEffect(() => {
+    if (savedTemplateSettings.isSuccess && Array.isArray(savedTemplateSettings.data?.data)) {
+      hydrateUserEmailTemplates(savedEmailTemplates(savedTemplateSettings.data.data));
+    }
+  }, [savedTemplateSettings.isSuccess, savedTemplateSettings.data, hydrateUserEmailTemplates]);
   const activeNav =
     page === "dashboard"
       ? "Dashboard"
@@ -673,68 +648,7 @@ export function ClientDashboard({
               collapsed ? "justify-center px-2" : "justify-between px-4",
             )}
           >
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  className={cn(
-                    "flex h-11 items-center rounded-md text-sm font-bold outline-none hover:bg-[#f5f7f7]",
-                    collapsed ? "w-11 justify-center" : "gap-3 px-2",
-                  )}
-                  title={collapsed ? active.title : undefined}
-                >
-                  <span
-                    className={cn(
-                      "grid size-8 shrink-0 place-items-center rounded-full bg-gradient-to-br text-white",
-                      activeSwitcher?.accent,
-                    )}
-                  >
-                    {createElement(activeSwitcher?.icon ?? Images, {
-                      className: "size-4",
-                    })}
-                  </span>
-                  {!collapsed && active.title}
-                  {!collapsed && <ChevronDown className="size-3 text-[#777]" />}
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-[calc(100vw-2rem)] max-w-[340px] rounded-none border-0 p-0 shadow-[0_18px_45px_rgba(0,0,0,0.12)]">
-                <DropdownMenuGroup className="p-5">
-                  {switcherItems.map((item) => (
-                    <DropdownMenuItem key={item.key} asChild className="p-0">
-                      <Link
-                        href={item.href}
-                        className="flex gap-4 rounded-none px-2 py-4"
-                      >
-                        <span
-                          className={cn(
-                            "mt-1 grid size-10 shrink-0 place-items-center rounded-full bg-gradient-to-br text-white",
-                            item.accent,
-                          )}
-                        >
-                          {createElement(item.icon, { className: "size-5" })}
-                        </span>
-                        <span className="flex flex-col gap-1">
-                          <span className="font-bold text-[#151515]">
-                            {item.title}
-                          </span>
-                          <span className="text-xs leading-5 text-[#777]">
-                            {item.text}
-                          </span>
-                        </span>
-                      </Link>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-                <div className="bg-[#f7f7f7] p-5 text-center">
-                  <Link
-                    href="/dashboard/overview"
-                    className="inline-flex items-center gap-2 text-sm text-[#333]"
-                  >
-                    <LayoutGrid className="size-4 text-[#999]" />
-                    View Overview
-                  </Link>
-                </div>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <DashboardProductSwitcher active={section} collapsed={collapsed} />
 
             <div
               className={cn("flex items-center gap-4", collapsed && "hidden")}
@@ -755,6 +669,11 @@ export function ClientDashboard({
             )}
           >
             <div className="flex flex-col gap-2">
+              {section === "client-gallery" && (
+                <Link href="/" title="Go to website home" aria-label="Go to website home" className={cn("flex h-12 items-center rounded-md text-sm text-[#333] transition hover:bg-[#f0ebff] hover:text-[#6337d8]", collapsed ? "justify-center px-0" : "gap-4 px-3")}>
+                  <Home className="size-5 shrink-0" />{!collapsed && "Home"}
+                </Link>
+              )}
               {section === "client-gallery" && (
                 <Link
                   href="/dashboard/client-gallery/dashboard"
@@ -1004,12 +923,7 @@ export function ClientDashboard({
             >
               <Menu className="size-5" />
             </button>
-            <div className="flex min-w-0 items-center gap-2 text-sm font-bold">
-              <span
-                className={cn("size-5 rounded-full", activeSwitcher?.mark)}
-              />
-              <span className="truncate">{active.title}</span>
-            </div>
+            <DashboardProductSwitcher active={section} className="max-w-[calc(100%-110px)]" />
             <div className="flex items-center gap-2">
               {section === "client-gallery" && (
                 <DashboardNotifications mobile />
@@ -1030,70 +944,7 @@ export function ClientDashboard({
           <div className="fixed inset-0 z-50 bg-black/50 md:hidden">
             <aside className="h-full w-[88vw] max-w-[330px] overflow-y-auto bg-white px-5 py-5 shadow-[20px_0_60px_rgba(0,0,0,0.25)]">
               <div className="flex items-center justify-between border-b pb-4">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button className="flex items-center gap-2 text-sm font-bold outline-none">
-                      <span
-                        className={cn(
-                          "grid size-8 shrink-0 place-items-center rounded-full bg-gradient-to-br text-white",
-                          activeSwitcher?.accent,
-                        )}
-                      >
-                        {createElement(activeSwitcher?.icon ?? Images, {
-                          className: "size-4",
-                        })}
-                      </span>
-                      {active.title}
-                      <ChevronDown className="size-3" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent className="w-[calc(100vw-2rem)] max-w-[300px] rounded-none border-0 p-0 shadow-[0_18px_45px_rgba(0,0,0,0.12)]">
-                    <DropdownMenuGroup>
-                      {switcherItems.map((item) => (
-                        <DropdownMenuItem
-                          key={item.key}
-                          asChild
-                          className="p-0"
-                        >
-                          <Link
-                            href={item.href}
-                            onClick={() => setMobileMenuOpen(false)}
-                            className="flex gap-4 px-4 py-4"
-                          >
-                            <span
-                              className={cn(
-                                "mt-1 grid size-10 shrink-0 place-items-center rounded-full bg-gradient-to-br text-white",
-                                item.accent,
-                              )}
-                            >
-                              {createElement(item.icon, {
-                                className: "size-5",
-                              })}
-                            </span>
-                            <span className="flex flex-col gap-1">
-                              <span className="font-bold text-[#151515]">
-                                {item.title}
-                              </span>
-                              <span className="text-xs leading-5 text-[#777]">
-                                {item.text}
-                              </span>
-                            </span>
-                          </Link>
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
-                    <div className="bg-[#f7f7f7] p-4 text-center">
-                      <Link
-                        href="/dashboard/overview"
-                        onClick={() => setMobileMenuOpen(false)}
-                        className="inline-flex items-center gap-2 text-sm text-[#333]"
-                      >
-                        <LayoutGrid className="size-4 text-[#999]" />
-                        View Overview
-                      </Link>
-                    </div>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <DashboardProductSwitcher active={section} onNavigate={() => setMobileMenuOpen(false)} />
                 <button
                   className="flex size-10 items-center justify-center bg-[#f4f4f4]"
                   onClick={() => setMobileMenuOpen(false)}
@@ -1104,6 +955,9 @@ export function ClientDashboard({
               </div>
 
               <nav className="mt-7 grid gap-5">
+                {section === "client-gallery" && (
+                  <Link href="/" onClick={() => setMobileMenuOpen(false)} className="flex items-center gap-4 text-base text-[#222]"><Home className="size-5" /> Home</Link>
+                )}
                 {section === "client-gallery" && (
                   <Link
                     href="/dashboard/client-gallery/dashboard"
@@ -1264,8 +1118,9 @@ export function ClientDashboard({
               <SettingsPanel
                 section={section}
                 settingsPage={settingsPage}
-                emailTemplateId={emailTemplateId}
               />
+            ) : page === "email-templates" ? (
+              <EmailTemplatesPanel editorId={emailTemplateId} prebuiltLoading={globalEmailTemplatesQuery.isLoading} />
             ) : page === "homepage" ? (
               <HomepageSettings />
             ) : page === "album-design" ? (
@@ -1749,58 +1604,7 @@ function StoreTopNavigation({
       <div className="bg-[#f7f7f7] px-4 sm:px-8">
         <div className="mx-auto flex h-[50px] max-w-[1220px] items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3 sm:gap-5">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button className="flex min-w-0 items-center gap-2 text-sm font-semibold outline-none">
-                  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#ff4f5d] to-[#ffc7cd] text-white">
-                    <Store className="size-4" />
-                  </span>
-                  <span>Store Gallery</span>
-                  <ChevronDown className="size-4 text-[#333]" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="w-[calc(100vw-2rem)] max-w-[340px] rounded-none border-0 p-0 shadow-[0_18px_45px_rgba(0,0,0,0.12)]"
-              >
-                <DropdownMenuGroup className="p-5">
-                  {switcherItems.map((item) => (
-                    <DropdownMenuItem key={item.key} asChild className="p-0">
-                      <Link
-                        href={item.href}
-                        className="flex gap-4 rounded-none px-2 py-4"
-                      >
-                        <span
-                          className={cn(
-                            "mt-1 grid size-10 shrink-0 place-items-center rounded-full bg-gradient-to-br text-white",
-                            item.accent,
-                          )}
-                        >
-                          {createElement(item.icon, { className: "size-5" })}
-                        </span>
-                        <span className="flex flex-col gap-1">
-                          <span className="font-bold text-[#151515]">
-                            {item.title}
-                          </span>
-                          <span className="text-xs leading-5 text-[#777]">
-                            {item.text}
-                          </span>
-                        </span>
-                      </Link>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-                <div className="bg-[#f7f7f7] p-5 text-center">
-                  <Link
-                    href="/dashboard/overview"
-                    className="inline-flex items-center gap-2 text-sm text-[#333]"
-                  >
-                    <LayoutGrid className="size-4 text-[#999]" />
-                    View Overview
-                  </Link>
-                </div>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <DashboardProductSwitcher active="store-gallery" />
           </div>
 
           <div className="flex shrink-0 items-center gap-3 text-[#666]">
@@ -2562,6 +2366,7 @@ function optimiseMarketingPopupImage(file: File) {
 }
 
 function MarketingPanel({ marketingPage }: { marketingPage: MarketingPage }) {
+  const emailTemplateSettings = useDashboardSettings<EmailTemplateItem>("email-template").query;
   const [campaignStatus, setCampaignStatus] = useState("all");
   const [campaignSort, setCampaignSort] = useState("newest");
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -2579,23 +2384,13 @@ function MarketingPanel({ marketingPage }: { marketingPage: MarketingPage }) {
   };
   const {
     campaignSearch,
-    hydrateDashboardSettings,
     setCampaignSearch,
     setShowCampaignTemplates,
     showCampaignTemplates,
     startCampaignBuilder,
   } = useDashboardStore();
-  const emailTemplateSettings = useDashboardSettings("email-template").query;
   const { query: marketingSettings, saveSetting: saveMarketingSettings } =
     useDashboardSettings<MarketingSettings>("marketing");
-
-  useEffect(() => {
-    const settings = emailTemplateSettings.data?.data ?? [];
-
-    if (settings.length) {
-      hydrateDashboardSettings(settings);
-    }
-  }, [emailTemplateSettings.data, hydrateDashboardSettings]);
 
   if (marketingPage === "automations") {
     return <MarketingAutomationPanel />;
@@ -3297,10 +3092,13 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
     campaignMessage,
     campaignPreviewText,
     campaignSubject,
+    campaignStudioName,
     campaignTemplate,
     campaignBlockOrder,
     setCampaignBlockOrder,
     selectedRecipients,
+    campaignCollectionScope,
+    clearCampaignRecipients,
     setCampaignTab,
     setCampaignButtonColor,
     setCampaignButtonLink,
@@ -3312,6 +3110,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
     setCampaignMessage,
     setCampaignPreviewText,
     setCampaignSubject,
+    setCampaignStudioName,
     setCampaignTemplate,
     toggleRecipient,
     addEmailTemplateDraft,
@@ -3327,13 +3126,16 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
   const [sendError, setSendError] = useState("");
   const [recipientSearch, setRecipientSearch] = useState("");
   const [recipientCategory, setRecipientCategory] = useState("all");
-  const [campaignCollectionId, setCampaignCollectionId] = useState("");
+  const [campaignCollectionId, setCampaignCollectionId] = useState(campaignCollectionScope?.collectionId ?? "");
+  const [audience, setAudience] = useState<CollectionAudience>("subscribers");
+  const scopedActivity = useCollectionActivity(campaignCollectionScope?.collectionId);
   const [addContactOpen, setAddContactOpen] = useState(false);
   const [newContactEmail, setNewContactEmail] = useState("");
   const [newContactCategory, setNewContactCategory] = useState("Manual Contacts");
   const [addContactPending, setAddContactPending] = useState(false);
   const { collectionsQuery } = useCollections();
   const accountQuery = useAccount().query;
+  const homepageQuery = useHomepageSettings().query;
   const contactsQuery = useQuery({
     queryKey: ["marketing-contacts"],
     queryFn: () =>
@@ -3341,18 +3143,23 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
         data: {
           _id: string;
           email: string;
+          collectionId?: string;
           collectionName?: string;
           source?: string;
         }[];
       }>("/collections/marketing-contacts"),
+    enabled: !campaignCollectionScope,
   });
-  const contacts = Array.isArray(contactsQuery.data?.data)
-    ? contactsQuery.data.data
-    : [];
+  const globalContacts = Array.isArray(contactsQuery.data?.data) ? contactsQuery.data.data : [];
+  const activity = scopedActivity.data?.data;
+  const contacts = campaignCollectionScope
+    ? collectionEmailAudience(campaignCollectionScope, activity?.emailRegistrations ?? [], audience,
+        [...(activity?.favoriteLists ?? []).map((item) => item.email), ...(activity?.downloads ?? []).map((item) => item.email), ...(activity?.privatePhotos ?? []).map((item) => item.email)])
+    : globalContacts;
   const campaignCollections = Array.isArray(collectionsQuery.data?.data)
     ? collectionsQuery.data.data
     : [];
-  const campaignSiteSlug = accountQuery.data?.data?.username || "";
+  const campaignSiteSlug = homepageQuery.data?.data?.slug || accountQuery.data?.data?.username || "";
   const campaignOrigin = typeof window !== "undefined" ? window.location.origin : "";
   const selectCampaignCollection = (collectionId: string) => {
     setCampaignCollectionId(collectionId);
@@ -3385,9 +3192,9 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
         category.toLowerCase().includes(term))
     );
   });
-  const selectedEmails = selectedRecipients.filter((value) =>
-    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value),
-  );
+  const selectedEmails = campaignCollectionScope
+    ? selectedAudienceEmails(selectedRecipients, contacts)
+    : [...new Set(selectedRecipients.filter((value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)))];
   const toggleVisibleRecipients = () => {
     const missing = visibleRecipients
       .map((contact) => contact.email)
@@ -3432,6 +3239,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
     updateEmailTemplate({
       name: campaignTemplate.trim() || "Untitled Template",
       subject: campaignSubject.trim(),
+      studioName: resolveTemplateStudioName({ studioName: campaignStudioName }, campaignBranding.brandText, accountQuery.data?.data?.businessName, accountQuery.data?.data?.name),
       previewText: campaignPreviewText,
       title: campaignTemplate.trim() || "Untitled Template",
       message: campaignMessage,
@@ -3457,7 +3265,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
 
   const createNewTemplate = () => {
     onClose();
-    router.push(`/dashboard/${section}/settings/email-templates/new`);
+    router.push("/dashboard/client-gallery/email-templates?template=new");
   };
 
   const campaignOrder = campaignBlockOrder.length
@@ -3468,6 +3276,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
   );
   const campaignLogoAsset = emailInlineAsset(campaignBrandLogoUrl, "gallery-logo");
   const campaignCoverAsset = emailInlineAsset(campaignImage, "gallery-cover");
+  const campaignSenderName = resolveTemplateStudioName({ studioName: campaignStudioName }, campaignBranding.brandText, accountQuery.data?.data?.businessName, accountQuery.data?.data?.name);
   const campaignEmailInput = {
     previewText: campaignPreviewText,
     eyebrowText: campaignEyebrowText,
@@ -3478,7 +3287,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
       campaignButtonLink === "Collection URL" ? "#" : campaignButtonLink,
     buttonColor: campaignButtonColor || "#444444",
     footerText: campaignFooterText,
-    brandText: campaignBranding.brandText,
+    brandText: campaignSenderName,
     showImage: campaignShowImage,
     showBranding: true,
     blockOrder: campaignOrder,
@@ -3524,7 +3333,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
         subject: `[Test] ${campaignSubject || campaignTemplate}`,
         text: campaignTextBody || campaignPreviewText || campaignTemplate,
         html: campaignSendHtml,
-        senderName: campaignBranding.brandText || undefined,
+        senderName: campaignSenderName || undefined,
         inlineImages: campaignInlineImages,
       });
       toast.success(`Test email sent to ${campaignTestAddress}`);
@@ -3536,19 +3345,25 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
       setTestPending(false);
     }
   };
-  const sendNow = () => {
+  const sendNow = async () => {
     setSendError("");
+    if (!selectedEmails.length || sendPending) return;
+    if (!campaignSubject.trim()) { setSendError("Enter an email subject before sending."); return; }
+    if (campaignButtonText.trim() && campaignButtonLink === "Collection URL") { setSendError("Choose a gallery or enter a button link before sending."); return; }
+    if (campaignCollectionScope && scopedActivity.isError) { setSendError("Could not verify this gallery's recipients. Refresh the recipient list and try again."); return; }
+    if (!(await confirmAction("Send this email to " + selectedEmails.length + " recipient(s)" + (campaignCollectionScope ? " in " + campaignCollectionScope.name : "") + "?" + (campaignCollectionScope && audience !== "subscribers" ? " This list is for gallery-related service messages, not promotions." : "")))) return;
     startSendTransition(async () => {
       try {
         const emails = selectedEmails;
-        await recordEmailUsage(Math.max(1, selectedRecipients.length));
+        await recordEmailUsage(emails.length);
         if (emails.length) {
           await sendUniversalEmail({
-            to: emails,
+            to: [],
+            bcc: emails,
             subject: campaignSubject || campaignTemplate,
             text: campaignTextBody || campaignPreviewText || campaignTemplate,
             html: campaignSendHtml,
-            senderName: campaignBranding.brandText || undefined,
+            senderName: campaignSenderName || undefined,
             inlineImages: campaignInlineImages,
           });
           toast.success("Campaign sent by universal SMTP");
@@ -3598,6 +3413,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
           </Button>
         </div>
       </header>
+      {campaignCollectionScope && <div className="border-b bg-[#f0ebff] px-5 py-3 text-sm text-[#542bc2]"><strong>Collection:</strong> {campaignCollectionScope.name}. Recipients are limited to this gallery.</div>}
       {sendError && (
         <p className="border-l-2 border-red-500 bg-white px-8 py-3 text-sm font-semibold text-red-600">
           {sendError}
@@ -3633,6 +3449,11 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
             <TabsContent value="email" className="p-4 sm:p-6 md:p-8">
               <h2 className="text-lg font-bold">Design Email</h2>
               <FieldGroup className="mt-8 gap-8">
+                <Field>
+                  <FieldLabel className="font-bold uppercase text-[#777]">Studio Name</FieldLabel>
+                  <Input className="h-12 rounded-none" value={campaignStudioName} maxLength={120} placeholder={campaignBranding.brandText || "Use account branding"} onChange={(event) => setCampaignStudioName(event.target.value)} />
+                  <p className="text-xs text-[#777]">Displayed in the email and as the sender name.</p>
+                </Field>
                 <Field>
                   <FieldLabel className="font-bold uppercase text-[#777]">
                     Subject
@@ -3760,20 +3581,11 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                   <FieldLabel className="font-bold uppercase text-[#777]">
                     Button Link
                   </FieldLabel>
-                  <select
-                    value={campaignCollectionId}
-                    onChange={(event) => selectCampaignCollection(event.target.value)}
-                    className="h-12 w-full rounded-none border bg-white px-3 text-sm outline-none focus:border-[#6337d8]"
-                    disabled={collectionsQuery.isLoading || accountQuery.isLoading}
-                  >
-                    <option value="">Choose one of your collections</option>
-                    {campaignCollections.map((item) => (
-                      <option key={item._id} value={item._id}>{item.name}</option>
-                    ))}
-                  </select>
+                  {campaignCollectionScope ? <div className="flex h-12 items-center gap-2 rounded-md border bg-[#f7f4ff] px-3 text-sm font-semibold text-[#6337d8]"><Lock className="size-4" />{campaignCollectionScope.name}</div> : <SearchableCollectionPicker collections={campaignCollections} value={campaignCollectionId} onChange={selectCampaignCollection} disabled={collectionsQuery.isLoading || accountQuery.isLoading || homepageQuery.isLoading} />}
                   <Input
                     className="h-12 rounded-none"
                     value={campaignButtonLink}
+                    readOnly={Boolean(campaignCollectionScope)}
                     onChange={(event) => {
                       setCampaignCollectionId("");
                       setCampaignButtonLink(event.target.value);
@@ -3781,7 +3593,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                     placeholder="Or paste a custom URL"
                   />
                   <p className="text-xs leading-5 text-[#888]">
-                    Choosing a collection fills its public gallery URL automatically. You can still paste a custom link.
+                    {campaignCollectionScope ? "This campaign uses the current gallery link." : "Choosing a collection fills its public gallery URL automatically. You can still paste a custom link."}
                   </p>
                 </Field>
                 <Field>
@@ -3845,13 +3657,13 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                     {selectedEmails.length} selected
                   </p>
                 </div>
-                <button
+                {!campaignCollectionScope && <button
                   type="button"
                   onClick={() => setAddContactOpen(true)}
                   className="inline-flex min-h-10 items-center gap-2 text-sm font-bold text-[#6337d8]"
                 >
                   <PlusCircle className="size-4" /> Add contacts
-                </button>
+                </button>}
               </div>
               <div className="mt-6 grid gap-4">
                 <div className="flex h-12 items-center gap-3 border px-3">
@@ -3863,7 +3675,18 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                     className="h-10 rounded-none border-0 px-0 focus-visible:ring-0"
                   />
                 </div>
-                <select
+                {campaignCollectionScope ? (
+                  <div className="grid gap-2">
+                    <label className="text-sm font-semibold">Recipient group</label>
+                    <select aria-label="Recipient group" value={audience} onChange={(event) => { setAudience(event.target.value as CollectionAudience); clearCampaignRecipients(); setRecipientSearch(""); }} className="h-12 rounded-md border bg-white px-3 text-sm">
+                      <option value="subscribers">Marketing subscribers (opted in)</option>
+                      <option value="access">Email access / assigned clients</option>
+                      <option value="participants">Gallery participants</option>
+                    </select>
+                    <p className="text-xs leading-5 text-[#777]">{audience === "subscribers" ? "Only contacts from this gallery who opted in to marketing." : "For gallery delivery and service updates only. Use Marketing subscribers for promotional email."}</p>
+                    {scopedActivity.isError && <div className="flex items-center gap-3 text-xs text-red-600">Could not load gallery recipients.<Button type="button" variant="outline" size="sm" onClick={() => void scopedActivity.refetch()}>Retry</Button></div>}
+                  </div>
+                ) : <select
                   value={recipientCategory}
                   onChange={(event) => setRecipientCategory(event.target.value)}
                   className="h-12 border bg-white px-3 text-sm outline-none"
@@ -3874,7 +3697,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                       {category}
                     </option>
                   ))}
-                </select>
+                </select>}
                 <Button
                   type="button"
                   variant="outline"
@@ -3882,10 +3705,10 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                   disabled={!visibleRecipients.length}
                   onClick={toggleVisibleRecipients}
                 >
-                  Select visible contacts
+                  {visibleRecipients.length > 0 && visibleRecipients.every((item) => selectedRecipients.includes(item.email)) ? "Deselect visible contacts" : "Select all visible contacts"}
                 </Button>
                 <div className="max-h-[520px] overflow-y-auto border bg-white">
-                  {contactsQuery.isLoading ? (
+                  {(campaignCollectionScope ? scopedActivity.isLoading : contactsQuery.isLoading) ? (
                     <div className="flex h-40 items-center justify-center text-[#777]">
                       <Loader2 className="size-5 animate-spin" />
                     </div>
@@ -3909,7 +3732,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                               {contact.email}
                             </span>
                             <span className="mt-1 block text-xs text-[#777]">
-                              {category}
+                              {campaignCollectionScope ? contact.source : category}
                             </span>
                           </span>
                         </label>
@@ -3917,8 +3740,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
                     })
                   ) : (
                     <div className="px-5 py-12 text-center text-sm text-[#777]">
-                      No contacts found. Add manual contacts or upload CSV
-                      first.
+                      {campaignCollectionScope ? "No recipients in this gallery match the selected group." : "No contacts found. Add manual contacts or upload CSV first."}
                     </div>
                   )}
                 </div>
@@ -3956,6 +3778,21 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
       </div>
     </div>
   );
+}
+
+function CollectionMarketingTemplateDialog({ open, onOpenChange, templates, onSelect }: { open: boolean; onOpenChange: (open: boolean) => void; templates: EmailTemplateItem[]; onSelect: (template: EmailTemplateItem) => void }) {
+  const [tab, setTab] = useState<"mine" | "prebuilt">("mine");
+  const [search, setSearch] = useState("");
+  const filtered = templates.filter((item) => (tab === "mine" ? item.source === "user" : item.source !== "user") && [item.name, item.subject, item.studioName, item.language].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-[620px]">
+    <DialogHeader><DialogTitle>Choose an email template</DialogTitle><DialogDescription>The current collection link will be filled in automatically. Choose recipients in the next step.</DialogDescription></DialogHeader>
+    <div className="flex gap-2"><Button type="button" variant={tab === "mine" ? "default" : "outline"} onClick={() => { setTab("mine"); setSearch(""); }}>My Templates</Button><Button type="button" variant={tab === "prebuilt" ? "default" : "outline"} onClick={() => { setTab("prebuilt"); setSearch(""); }}>Pre-built Templates</Button></div>
+    <Input aria-label="Search email templates" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search templates..." />
+    <div className="max-h-[45dvh] overflow-y-auto rounded-lg border bg-white">
+      {filtered.map((template) => <button key={template.id} type="button" className="flex w-full items-center gap-3 border-b p-4 text-left last:border-0 hover:bg-[#f7f4ff]" onClick={() => onSelect(template)}><Mail className="size-5 shrink-0 text-[#6337d8]" /><span className="min-w-0 flex-1"><span className="block truncate font-semibold">{template.name}</span><span className="mt-1 block truncate text-xs text-[#777]">{template.subject}</span></span><ArrowRight className="size-4 shrink-0 text-[#6337d8]" /></button>)}
+      {!filtered.length && <p className="p-6 text-center text-sm text-[#777]">{tab === "mine" ? "No saved templates match. Try Pre-built Templates or create a template from the sidebar." : "No pre-built templates match your search."}</p>}
+    </div>
+  </DialogContent></Dialog>;
 }
 
 function CampaignPreview({
@@ -4732,7 +4569,6 @@ const settingsTabs = [
   { label: "Branding", page: "branding" },
   { label: "Watermark", page: "watermark" },
   { label: "Presets", page: "presets" },
-  { label: "Email Templates", page: "email-templates" },
   { label: "People", page: "people" },
   { label: "Preferences", page: "preferences" },
   { label: "Integrations", page: "integrations" },
@@ -4750,18 +4586,15 @@ const watermarkFonts = [
 function SettingsPanel({
   section,
   settingsPage,
-  emailTemplateId,
 }: {
   section: DashboardSection;
   settingsPage: SettingsPage;
-  emailTemplateId?: string;
 }) {
   const hydrateDashboardSettings = useDashboardStore(
     (state) => state.hydrateDashboardSettings,
   );
   const watermarkSettings = useDashboardSettings("watermark").query;
   const presetSettings = useDashboardSettings("preset").query;
-  const emailTemplateSettings = useDashboardSettings("email-template").query;
   const activeTab =
     settingsPage === "preset-new"
       ? "presets"
@@ -4773,14 +4606,12 @@ function SettingsPanel({
     const settings = [
       ...(watermarkSettings.data?.data ?? []),
       ...(presetSettings.data?.data ?? []),
-      ...(emailTemplateSettings.data?.data ?? []),
     ];
 
     if (settings.length) {
       hydrateDashboardSettings(settings);
     }
   }, [
-    emailTemplateSettings.data,
     hydrateDashboardSettings,
     presetSettings.data,
     watermarkSettings.data,
@@ -4818,8 +4649,6 @@ function SettingsPanel({
           <PresetList section={section} />
         ) : settingsPage === "preset-new" ? (
           <PresetEditor section={section} />
-        ) : settingsPage === "email-templates" ? (
-          <EmailTemplatesPanel section={section} editorId={emailTemplateId} />
         ) : settingsPage === "people" ? (
           <FaceIdentitySettings />
         ) : settingsPage === "preferences" ? (
@@ -4829,7 +4658,7 @@ function SettingsPanel({
         ) : (
           <div className="max-w-[560px] bg-[#fafafa] p-8">
             <p className="font-bold">
-              {settingsTabs.find((tab) => tab.page === settingsPage)?.label}
+              Settings
             </p>
             <p className="mt-3 text-sm leading-6 text-[#666]">
               Settings page ready.
@@ -5341,550 +5170,280 @@ function BrandingSettings() {
   );
 }
 
-function EmailTemplatesPanel({
-  section,
-  editorId,
-}: {
-  section: DashboardSection;
-  editorId?: string;
-}) {
+const TEMPLATE_LIBRARY_PATH = "/dashboard/client-gallery/email-templates";
+
+function EmailTemplatesPanel({ editorId, prebuiltLoading }: { editorId?: string; prebuiltLoading: boolean }) {
   const router = useRouter();
-  const [editorOpen, setEditorOpen] = useState(Boolean(editorId));
-  const [templateSearch, setTemplateSearch] = useState("");
-  const [templateSource, setTemplateSource] = useState("All");
-  const [templateCategory, setTemplateCategory] = useState("All");
-  const [templateGalleryCategory, setTemplateGalleryCategory] = useState("All");
-  const [templateLanguage, setTemplateLanguage] = useState("All");
-  const [templatePage, setTemplatePage] = useState(1);
-  const createdEditorRouteRef = useRef("");
-  const {
-    addEmailTemplateDraft,
-    activeEmailTemplateId,
-    deleteEmailTemplate,
-    emailTemplateSaved,
-    emailTemplates,
-    saveEmailTemplate,
-    selectEmailTemplate,
-    startCampaignBuilder,
-    updateEmailTemplate,
-  } = useDashboardStore();
-  const { saveSetting, deleteSetting } = useDashboardSettings("email-template");
-  const templateBrandingSettings = useDashboardSettings<BrandSettings>("branding");
-  const branding =
-    (templateBrandingSettings.query.data?.data?.[0]?.data as BrandSettings | undefined) ??
-    defaultCampaignBranding;
-  const activeTemplate =
-    emailTemplates.find((template) => template.id === activeEmailTemplateId) ??
-    emailTemplates[0];
-  const visibleTemplates = emailTemplates
-    .filter((template) => {
-      const galleryCategory = template.galleryCategory === "Custom label"
-        ? template.customGalleryCategoryLabel || "Custom label"
-        : template.galleryCategory || "General";
-      const matchesSearch = [template.name, template.subject, template.previewText, template.category, galleryCategory, template.language]
-        .join(" ")
-        .toLowerCase()
-        .includes(templateSearch.toLowerCase());
-      const matchesSource =
-        templateSource === "All" ||
-        (templateSource === "Mine" ? template.source === "user" : template.source !== "user");
-      const matchesCategory = templateCategory === "All" || (template.category || "Gallery Delivery") === templateCategory;
-      const matchesGalleryCategory = templateGalleryCategory === "All" || (template.galleryCategory || "General") === templateGalleryCategory;
-      const matchesLanguage = templateLanguage === "All" || (template.language || "English") === templateLanguage;
-      return matchesSearch && matchesSource && matchesCategory && matchesGalleryCategory && matchesLanguage;
-    })
-    .sort((left, right) => {
-      const sourceOrder = Number(right.source === "user") - Number(left.source === "user");
-      if (sourceOrder) return sourceOrder;
-      return (left.name || "").localeCompare(right.name || "");
-    });
-  const templatePageSize = 12;
-  const templatePageCount = Math.max(1, Math.ceil(visibleTemplates.length / templatePageSize));
-  const safeTemplatePage = Math.min(templatePage, templatePageCount);
-  const pagedTemplates = visibleTemplates.slice(
-    (safeTemplatePage - 1) * templatePageSize,
-    safeTemplatePage * templatePageSize,
-  );
-  useEffect(() => {
-    setTemplatePage(1);
-  }, [templateSearch, templateSource, templateCategory, templateGalleryCategory, templateLanguage]);
-  useEffect(() => {
-    if (!editorId) {
-      createdEditorRouteRef.current = "";
-      setEditorOpen(false);
-      return;
-    }
-    if (editorId === "new") {
-      if (createdEditorRouteRef.current !== editorId) {
-        addEmailTemplateDraft();
-        createdEditorRouteRef.current = editorId;
-      }
-      setEditorOpen(true);
-      return;
-    }
-    createdEditorRouteRef.current = "";
-    selectEmailTemplate(editorId);
-    setEditorOpen(true);
-  }, [addEmailTemplateDraft, editorId, selectEmailTemplate]);
-  const saveActiveTemplate = async () => {
-    if (!activeTemplate || saveSetting.isPending) return;
-    if (!activeTemplate.subject?.trim()) {
-      toast.error("Enter an email subject before saving this template");
-      return;
-    }
-    if (activeTemplate.source !== "user") {
-      updateEmailTemplate({});
-    }
-    const templateToSave =
-      useDashboardStore.getState().emailTemplates.find(
-        (template) =>
-          template.id === useDashboardStore.getState().activeEmailTemplateId,
-      ) ?? activeTemplate;
-    const updatedAt = new Date().toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
-
+  const { query, saveSetting, deleteSetting } = useDashboardSettings<EmailTemplateItem>("email-template");
+  const brandingQuery = useDashboardSettings<BrandSettings>("branding").query;
+  const accountQuery = useAccount().query;
+  const globalTemplates = useDashboardStore((state) => state.globalEmailTemplates);
+  const hydrateUserEmailTemplates = useDashboardStore((state) => state.hydrateUserEmailTemplates);
+  const startCampaignBuilder = useDashboardStore((state) => state.startCampaignBuilder);
+  const [tab, setTab] = useState<"mine" | "prebuilt">("mine");
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("All");
+  const [language, setLanguage] = useState("All");
+  const [page, setPage] = useState(1);
+  const myTemplates = useMemo(() => savedEmailTemplates(query.data?.data ?? []), [query.data]);
+  const branding = brandingQuery.data?.data?.[0]?.data ?? defaultCampaignBranding;
+  const account = accountQuery.data?.data;
+  const defaultStudioName = resolveTemplateStudioName(undefined, branding.brandText, account?.businessName, account?.name);
+  const openEditor = (id: string) => router.push(TEMPLATE_LIBRARY_PATH + "?template=" + encodeURIComponent(id));
+  const backToLibrary = () => router.push(TEMPLATE_LIBRARY_PATH);
+  const changeTab = (next: "mine" | "prebuilt") => {
+    setTab(next); setSearch(""); setCategory("All"); setLanguage("All"); setPage(1);
+  };
+  const useTemplate = (template: EmailTemplateItem) => {
+    // Use the latest database snapshot rather than an abandoned editor draft.
+    hydrateUserEmailTemplates(myTemplates);
+    startCampaignBuilder(template.id);
+  };
+  const persist = async (draft: EmailTemplateItem, existingId?: string) => {
+    const updatedAt = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    const id = existingId || ("tpl-" + (globalThis.crypto?.randomUUID?.() || Date.now() + "-" + Math.random().toString(36).slice(2)));
     try {
-      await saveSetting.mutateAsync({
-        localId: templateToSave.id,
-        name: templateToSave.name,
-        data: { ...templateToSave, subject: templateToSave.subject.trim(), source: "user", updatedAt },
-      });
-      saveEmailTemplate();
-      toast.success("Email template and subject saved");
-      if (editorId === "new" || editorId !== templateToSave.id) {
-        router.replace(
-          `/dashboard/${section}/settings/email-templates/${encodeURIComponent(templateToSave.id)}`,
-        );
-      }
+      const saved = prepareEmailTemplateSave({ ...draft, buttonColor: draft.useBrandColor !== false ? branding.accentColor || draft.buttonColor : draft.buttonColor }, defaultStudioName, existingId, id, updatedAt);
+      const response = await saveSetting.mutateAsync({ localId: saved.id, name: saved.name, data: saved });
+      const row = response?.data;
+      if (!row) throw new Error("The server did not return a saved template.");
+      const stored = savedEmailTemplates([row])[0];
+      hydrateUserEmailTemplates([stored, ...myTemplates.filter((template) => template.id !== stored.id)]);
+      changeTab("mine");
+      toast.success("Template saved to My Templates");
+      backToLibrary();
+      return true;
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Email template could not be saved");
+      toast.error(error instanceof Error ? error.message : "Could not save template");
+      return false;
     }
   };
-  const deleteActiveTemplate = () => {
-    if (!activeTemplate || activeTemplate.source !== "user") return;
-    deleteEmailTemplate(activeTemplate.id);
-    deleteSetting.mutate(activeTemplate.id);
-    router.push(`/dashboard/${section}/settings/email-templates`);
-  };
-  const createTemplate = () => {
-    router.push(`/dashboard/${section}/settings/email-templates/new`);
-  };
-  const editTemplate = (id: string) => {
-    router.push(
-      `/dashboard/${section}/settings/email-templates/${encodeURIComponent(id)}`,
-    );
+  const remove = async (template: EmailTemplateItem) => {
+    if (!(await confirmAction('Delete "' + template.name + '"?'))) return;
+    try {
+      await deleteSetting.mutateAsync(template.id);
+      hydrateUserEmailTemplates(myTemplates.filter((item) => item.id !== template.id));
+      toast.success("Template deleted");
+      backToLibrary();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete template");
+    }
   };
 
-  if (!editorOpen) {
-    return (
-      <div>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-          <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:gap-8">
-            <h2 className="text-[28px] font-medium leading-none">
-              Email Templates
-            </h2>
-            <div className="flex h-10 w-full items-center gap-3 bg-white sm:w-[280px]">
-              <Search className="size-5 text-[#333]" />
-              <Input
-                value={templateSearch}
-                onChange={(event) => setTemplateSearch(event.target.value)}
-                placeholder="Search"
-                className="h-10 rounded-none border-0 px-0 focus-visible:ring-0"
-              />
-            </div>
-          </div>
-          <Button
-            className="h-10 rounded-none bg-[#6337d8] px-7 text-sm font-bold text-white hover:bg-[#542bc2]"
-            onClick={createTemplate}
-          >
-            New Template
-          </Button>
-        </div>
-
-        <div className="mt-5 flex flex-wrap gap-2">
-          <select value={templateSource} onChange={(event) => setTemplateSource(event.target.value)} className="h-10 border bg-white px-3 text-sm font-semibold">
-            <option value="All">All templates</option>
-            <option value="Mine">My Templates</option>
-            <option value="Prebuilt">Pre-built</option>
-          </select>
-          <select value={templateCategory} onChange={(event) => setTemplateCategory(event.target.value)} className="h-10 border bg-white px-3 text-sm font-semibold">
-            <option value="All">All email purposes</option>
-            {EMAIL_TEMPLATE_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
-          </select>
-          <select value={templateGalleryCategory} onChange={(event) => setTemplateGalleryCategory(event.target.value)} className="h-10 border bg-white px-3 text-sm font-semibold">
-            <option value="All">All gallery categories</option><option value="General">General</option>
-            {CLIENT_GALLERY_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
-          </select>
-          <select value={templateLanguage} onChange={(event) => setTemplateLanguage(event.target.value)} className="h-10 border bg-white px-3 text-sm font-semibold">
-            <option value="All">All languages</option>
-            {EMAIL_TEMPLATE_LANGUAGES.map((language) => <option key={language} value={language}>{language}</option>)}
-          </select>
-        </div>
-
-        {!emailTemplates.length ? (
-          <div className="mt-12 flex min-h-[520px] flex-col items-center justify-center text-center">
-            <div className="relative">
-              <div className="size-28 rounded-full bg-[#eee8ff]" />
-              <Mail className="absolute -left-3 top-3 size-10 text-[#444]" />
-              <MailCheck className="absolute left-12 top-14 size-9 text-[#444]" />
-            </div>
-            <h3 className="mt-10 text-lg font-bold">
-              Create your first email template
-            </h3>
-            <p className="mt-5 max-w-[430px] text-sm leading-6 text-[#333]">
-              Saved templates from your account will appear here and can be used
-              in Marketing email campaigns.
-            </p>
-            <Button
-              className="mt-7 h-10 rounded-none bg-[#6337d8] px-7 text-sm font-bold text-white hover:bg-[#542bc2]"
-              onClick={createTemplate}
-            >
-              New Template
-            </Button>
-          </div>
-        ) : (
-          <div className="mt-8 overflow-x-auto">
-            <div className="min-w-[760px] md:min-w-[860px]">
-              <div className="grid grid-cols-[2fr_2fr_1.2fr_1.2fr_40px] border-b pb-4 text-[11px] font-bold uppercase tracking-widest text-[#777]">
-                <span>Name</span>
-                <span>Subject</span>
-                <span>Status</span>
-                <span>Last Updated</span>
-                <span />
-              </div>
-              {pagedTemplates.map((template) => (
-                <button
-                  key={template.id}
-                  className="grid w-full grid-cols-[2fr_2fr_1.2fr_1.2fr_40px] items-center border-b py-5 text-left text-sm hover:bg-[#fafafa]"
-                  onClick={() => editTemplate(template.id)}
-                >
-                  <span className="min-w-0">
-                    <span className="block truncate font-bold">{template.name || "Untitled Template"}</span>
-                    <span className="mt-1 block truncate text-[10px] font-bold uppercase tracking-wider text-[#9a8f82]">{template.category || "Gallery Delivery"} {" \u00B7 "} {template.galleryCategory === "Custom label" ? template.customGalleryCategoryLabel || "Custom label" : template.galleryCategory || "General"} {" \u00B7 "} {template.language || "English"}</span>
-                  </span>
-                  <span className="truncate pr-8 text-[#555]">
-                    {template.subject || "-"}
-                  </span>
-                  <span>
-                    <span className="rounded-full bg-[#f4f4f4] px-6 py-2 text-xs font-bold uppercase text-[#777]">
-                      {template.source === "user" ? "My Template" : "Pre-built"}
-                    </span>
-                  </span>
-                  <span>{template.updatedAt || "-"}</span>
-                  <MoreHorizontal className="size-5 text-[#777]" />
-                </button>
-              ))}
-              {!visibleTemplates.length && (
-                <div className="border-b py-12 text-center text-sm font-semibold text-[#777]">
-                  No templates match your filters.
-                </div>
-              )}
-            </div>
-            {visibleTemplates.length > 0 && templatePageCount > 1 && (
-              <div className="mt-6 flex min-w-[760px] items-center justify-between border-t pt-4 text-sm md:min-w-[860px]">
-                <span className="text-[#777]">
-                  Showing {(safeTemplatePage - 1) * templatePageSize + 1}-{Math.min(safeTemplatePage * templatePageSize, visibleTemplates.length)} of {visibleTemplates.length}
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" className="h-9 rounded-none px-4" disabled={safeTemplatePage <= 1} onClick={() => setTemplatePage((page) => Math.max(1, page - 1))}>
-                    Previous
-                  </Button>
-                  <span className="min-w-20 text-center font-semibold">{safeTemplatePage} / {templatePageCount}</span>
-                  <Button type="button" variant="outline" className="h-9 rounded-none px-4" disabled={safeTemplatePage >= templatePageCount} onClick={() => setTemplatePage((page) => Math.min(templatePageCount, page + 1))}>
-                    Next
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
+  const source = editorId && editorId !== "new"
+    ? myTemplates.find((item) => item.id === editorId) ?? globalTemplates.find((item) => item.id === editorId)
+    : undefined;
+  if (query.isLoading || (editorId && (brandingQuery.isLoading || accountQuery.isLoading || (!source && editorId !== "new" && prebuiltLoading)))) {
+    return <div className="flex min-h-[420px] items-center justify-center"><Loader2 className="size-7 animate-spin text-[#6337d8]" /><span className="sr-only">Loading templates</span></div>;
+  }
+  if (query.isError && !query.data) {
+    return <div className="rounded-xl border bg-white p-8 text-center"><p className="font-semibold">Could not load your templates</p><Button variant="outline" className="mt-4" onClick={() => void query.refetch()}>Try again</Button></div>;
+  }
+  if (editorId) {
+    if (editorId !== "new" && !source) {
+      return <div className="rounded-xl border bg-white p-8 text-center"><p className="font-semibold">Template not found</p><Button variant="outline" className="mt-4" onClick={backToLibrary}>Back to templates</Button></div>;
+    }
+    return <EmailTemplateEditor
+      key={editorId}
+      initialTemplate={source}
+      defaultStudioName={defaultStudioName}
+      branding={branding}
+      saving={saveSetting.isPending}
+      deleting={deleteSetting.isPending}
+      onBack={backToLibrary}
+      onSave={(draft) => persist(draft, source?.source === "user" ? source.id : undefined)}
+      onDelete={source?.source === "user" ? () => remove(source) : undefined}
+    />;
   }
 
-  if (!activeTemplate) return null;
-
+  const allTemplates = tab === "mine" ? myTemplates : globalTemplates;
+  const term = search.trim().toLowerCase();
+  const filtered = allTemplates.filter((template) => {
+    const matches = [template.name, template.subject, template.studioName, template.category, template.galleryCategory, template.language].join(" ").toLowerCase().includes(term);
+    return matches && (category === "All" || (template.category || "Gallery Delivery") === category) && (language === "All" || (template.language || "English") === language);
+  });
+  const pages = Math.max(1, Math.ceil(filtered.length / 12));
+  const current = Math.min(page, pages);
+  const displayed = filtered.slice((current - 1) * 12, current * 12);
   return (
-    <div className="-mx-5 -mt-9 bg-[#f4f4f1]">
-      <div className="sticky top-0 z-20 flex min-h-[76px] items-center justify-between gap-4 border-b border-[#e5e1da] bg-white/95 px-5 backdrop-blur">
-        <div className="flex min-w-0 items-center gap-4">
-          <button
-            onClick={() =>
-              router.push(`/dashboard/${section}/settings/email-templates`)
-            }
-            aria-label="Back to templates"
-            className="flex size-10 items-center justify-center rounded-full hover:bg-[#f4f4f1]"
-          >
-            <ArrowLeft className="size-5 text-[#777]" />
-          </button>
-          <Input
-            value={activeTemplate.name}
-            onChange={(event) =>
-              updateEmailTemplate({
-                name: event.target.value,
-                title: event.target.value,
-              })
-            }
-            className="h-10 min-w-0 flex-1 rounded-none border-0 px-0 text-lg font-semibold focus-visible:ring-0 sm:w-[260px] sm:flex-none"
-          />
+    <div className="mx-auto w-full max-w-[1180px]">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold sm:text-[28px]">Email Templates</h1>
+          <p className="mt-2 text-sm leading-6 text-[#777]">Create, save and reuse your studio emails for galleries and campaigns.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {emailTemplateSaved && (
-            <span className="text-sm font-semibold text-[#6337d8]">Saved</span>
-          )}
-          <Button
-            variant="outline"
-            className="h-10 rounded-none px-5 text-sm font-bold"
-            onClick={() => startCampaignBuilder(activeTemplate.id)}
-          >
-            <Send className="size-4" />
-            Use in Campaign
-          </Button>
-          <Button
-            className="h-10 rounded-none bg-[#111] px-7 text-sm font-bold text-white hover:bg-[#222]"
-            onClick={() => void saveActiveTemplate()}
-            disabled={saveSetting.isPending}
-          >
-            <Save className="size-4" />
-            {activeTemplate.source === "user" ? "Save Template" : "Save as My Template"}
-          </Button>
-          {activeTemplate.source === "user" && (
-            <button
-              className="flex items-center gap-2 text-sm font-bold text-red-600"
-              onClick={deleteActiveTemplate}
-            >
-              <Trash2 className="size-4" />
-              Delete
-            </button>
-          )}
+        <Button className="h-11 rounded-lg bg-[#6337d8] px-5 text-white hover:bg-[#542bc2]" onClick={() => openEditor("new")}><PlusCircle className="size-4" /> Create Template</Button>
+      </div>
+      <div className="mt-8 flex gap-6 border-b border-[#e8e5ee]" aria-label="Template library">
+        <button type="button" aria-pressed={tab === "mine"} onClick={() => changeTab("mine")} className={cn("border-b-2 px-1 pb-3 text-sm font-semibold", tab === "mine" ? "border-[#6337d8] text-[#6337d8]" : "border-transparent text-[#777]")}>My Templates <span className="ml-1 text-xs">({myTemplates.length})</span></button>
+        <button type="button" aria-pressed={tab === "prebuilt"} onClick={() => changeTab("prebuilt")} className={cn("border-b-2 px-1 pb-3 text-sm font-semibold", tab === "prebuilt" ? "border-[#6337d8] text-[#6337d8]" : "border-transparent text-[#777]")}>Pre-built Templates</button>
+      </div>
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#e5e2eb] bg-white px-3 sm:max-w-[350px]">
+          <Search className="size-4 shrink-0 text-[#888]" /><Input aria-label="Search templates" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search templates..." className="border-0 px-0 shadow-none focus-visible:ring-0" />
+        </div>
+        {tab === "prebuilt" && <>
+          <select aria-label="Email purpose" value={category} onChange={(event) => { setCategory(event.target.value); setPage(1); }} className="h-11 rounded-lg border bg-white px-3 text-sm"><option value="All">All purposes</option>{EMAIL_TEMPLATE_CATEGORIES.map((item) => <option key={item}>{item}</option>)}</select>
+          <select aria-label="Template language" value={language} onChange={(event) => { setLanguage(event.target.value); setPage(1); }} className="h-11 rounded-lg border bg-white px-3 text-sm"><option value="All">All languages</option>{EMAIL_TEMPLATE_LANGUAGES.map((item) => <option key={item}>{item}</option>)}</select>
+        </>}
+      </div>
+      {tab === "prebuilt" && prebuiltLoading ? (
+        <div className="flex min-h-64 items-center justify-center"><Loader2 className="size-6 animate-spin text-[#6337d8]" /></div>
+      ) : !allTemplates.length && tab === "mine" ? (
+        <div className="mt-6 flex min-h-[340px] flex-col items-center justify-center rounded-xl border border-dashed bg-white px-6 py-10 text-center">
+          <span className="grid size-16 place-items-center rounded-full bg-[#f0eaff] text-[#6337d8]"><Mail className="size-8" /></span>
+          <h2 className="mt-5 text-xl font-semibold">Create your first template</h2>
+          <p className="mt-2 max-w-sm text-sm leading-6 text-[#777]">Start from scratch or customize a ready-made design. Your saved templates will appear here.</p>
+          <div className="mt-6 flex flex-wrap justify-center gap-2">
+            <Button className="bg-[#6337d8] text-white hover:bg-[#542bc2]" onClick={() => openEditor("new")}>Create Template</Button>
+            <Button variant="outline" onClick={() => changeTab("prebuilt")}>Browse Pre-built</Button>
+          </div>
+        </div>
+      ) : !displayed.length ? (
+        <div className="mt-6 rounded-xl border bg-white p-10 text-center text-sm text-[#777]">No matching templates. Try another search.</div>
+      ) : (
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {displayed.map((template) => (
+            <article key={template.id} className="flex min-w-0 flex-col rounded-xl border border-[#e8e5ee] bg-white p-5 shadow-sm">
+              <div className="flex items-start gap-3">
+                <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-[#f0eaff] text-[#6337d8]"><Mail className="size-5" /></span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="break-words text-[15px] font-semibold">{template.name || "Untitled template"}</h2>
+                  <p className="mt-1 text-xs text-[#777]">{template.category || "Gallery Delivery"} ? {template.language || "English"}</p>
+                </div>
+              </div>
+              <div className="mt-4 flex-1 rounded-lg bg-[#f8f7fb] p-4">
+                <p className="text-[11px] font-medium text-[#777]">Subject</p>
+                <p className="mt-1 line-clamp-2 text-sm font-semibold">{template.subject || "No subject"}</p>
+                <p className="mt-2 line-clamp-2 text-xs leading-5 text-[#777]">{template.previewText || template.message}</p>
+              </div>
+              {tab === "mine" && <p className="mt-3 truncate text-xs text-[#777]">Studio: {resolveTemplateStudioName(template, defaultStudioName) || "Account branding"}</p>}
+              <div className="mt-4 flex flex-wrap gap-2">
+                {tab === "mine" ? <>
+                  <Button variant="outline" size="sm" className="flex-1" onClick={() => openEditor(template.id)}><Pencil className="size-4" /> Edit</Button>
+                  <Button size="sm" className="flex-1 bg-[#6337d8] text-white hover:bg-[#542bc2]" onClick={() => useTemplate(template)}><Send className="size-4" /> Use Template</Button>
+                </> : <Button className="w-full bg-[#6337d8] text-white hover:bg-[#542bc2]" onClick={() => openEditor(template.id)}>Customize &amp; Save</Button>}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {pages > 1 && <div className="mt-6 flex items-center justify-between gap-2 text-sm text-[#777]"><span>{(current - 1) * 12 + 1}-{Math.min(current * 12, filtered.length)} of {filtered.length}</span><div className="flex items-center gap-2"><Button variant="outline" size="sm" disabled={current <= 1} onClick={() => setPage(current - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={current >= pages} onClick={() => setPage(current + 1)}>Next</Button></div></div>}
+    </div>
+  );
+}
+
+function EmailTemplateEditor({ initialTemplate, defaultStudioName, branding, saving, deleting, onBack, onSave, onDelete }: {
+  initialTemplate?: EmailTemplateItem;
+  defaultStudioName: string;
+  branding: BrandSettings;
+  saving: boolean;
+  deleting: boolean;
+  onBack: () => void;
+  onSave: (draft: EmailTemplateItem) => Promise<boolean>;
+  onDelete?: () => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(() => createEmailTemplateDraft(initialTemplate));
+  const [uploading, setUploading] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const { collectionsQuery } = useCollections();
+  const homepageQuery = useHomepageSettings().query;
+  const profileQuery = useAccount().query;
+  const [pickedCollectionId, setPickedCollectionId] = useState("");
+  const availableCollections = collectionsQuery.data?.data ?? [];
+  const update = (patch: Partial<EmailTemplateItem>) => {
+    setDraft((current) => ({ ...current, ...patch }));
+    setDirty(true);
+  };
+  const studioName = resolveTemplateStudioName(draft, defaultStudioName);
+  const isPrebuilt = initialTemplate?.source === "admin";
+  const busy = saving || uploading || deleting;
+  const back = async () => {
+    if (!dirty || await confirmAction("Discard unsaved changes?")) onBack();
+  };
+  const uploadImage = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { toast.error("Choose an image file"); return; }
+    setUploading(true);
+    try { update({ image: imageSrc(await uploadDashboardAsset(file)), showImage: true }); toast.success("Image uploaded"); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Image upload failed"); }
+    finally { setUploading(false); }
+  };
+  const buttonColor = draft.useBrandColor !== false ? branding.accentColor || draft.buttonColor || "#6337d8" : draft.buttonColor || "#6337d8";
+  return (
+    <div className="mx-auto w-full max-w-[1180px]">
+      <button type="button" onClick={() => void back()} disabled={busy} className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-[#6337d8]"><ArrowLeft className="size-4" /> Back to templates</button>
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">
+        <div className="min-w-0"><h1 className="text-2xl font-semibold">{isPrebuilt ? "Customize template" : initialTemplate ? "Edit template" : "Create template"}</h1><p className="mt-2 text-sm text-[#777]">{isPrebuilt ? "Make your own copy. The original stays unchanged." : "Save it once and reuse it whenever you need."}</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+          {onDelete && <Button type="button" variant="outline" className="text-red-600" disabled={busy} onClick={() => void onDelete()}><Trash2 className="size-4" /> Delete</Button>}
+          <Button type="button" className="h-11 rounded-lg bg-[#6337d8] px-5 text-white hover:bg-[#542bc2]" disabled={busy} onClick={() => void onSave(draft)}>{saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} {isPrebuilt ? "Save to My Templates" : "Save Template"}</Button>
         </div>
       </div>
-
-      <div className="grid min-h-[720px] lg:grid-cols-[minmax(420px,0.78fr)_minmax(520px,1fr)]">
-        <section className="border-r border-[#e5e1da] bg-white p-4 sm:p-7">
-          <div className="mb-7 border-b border-[#eee] pb-6">
-            <p className="text-xs font-bold uppercase tracking-[0.28em] text-[#9a8f82]">
-              Compose
-            </p>
-            <h2 className="mt-2 text-2xl font-semibold">Email template</h2>
-            <p className="mt-2 text-sm leading-6 text-[#666]">
-              {activeTemplate.source === "user"
-                ? "Shape subject, message, action, and footer in one clean editor."
-                : "Edit this pre-built design. Your first change creates a private copy; admin original stays unchanged."}
-            </p>
+      <div className="mt-6 grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <section className="grid min-w-0 gap-5 rounded-xl border border-[#e8e5ee] bg-white p-4 sm:p-6">
+          <label className="grid gap-2 text-sm font-semibold">Template name<Input value={draft.name} maxLength={120} onChange={(event) => update({ name: event.target.value })} placeholder="e.g. Wedding gallery delivery" /></label>
+          <div className="rounded-lg border border-[#e3dafb] bg-[#faf8ff] p-4">
+            <label className="grid gap-2 text-sm font-semibold">Studio / Brand Name<Input value={draft.studioName ?? defaultStudioName} maxLength={120} onChange={(event) => update({ studioName: event.target.value })} placeholder="Your studio name" className="bg-white" /></label>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs leading-5 text-[#777]">Used in the email and the sender name. You can change it for this template only.</p><button type="button" className="text-xs font-semibold text-[#6337d8]" onClick={() => update({ studioName: undefined })}>Use my brand name</button></div>
           </div>
-          <FieldGroup className="gap-6">
-            <div className="grid gap-5 sm:grid-cols-3">
-              <Field>
-                <FieldLabel className="font-bold uppercase text-[#777]">Email purpose</FieldLabel>
-                <select value={activeTemplate.category || "Gallery Delivery"} onChange={(event) => updateEmailTemplate({ category: event.target.value })} className="h-12 w-full border border-[#ddd] bg-[#fbfbfa] px-3 text-sm">
-                  {EMAIL_TEMPLATE_CATEGORIES.map((category) => <option key={category}>{category}</option>)}
-                </select>
-              </Field>
-              <Field>
-                <FieldLabel className="font-bold uppercase text-[#777]">Gallery category</FieldLabel>
-                <select value={activeTemplate.galleryCategory || ""} onChange={(event) => updateEmailTemplate({ galleryCategory: event.target.value || undefined, customGalleryCategoryLabel: event.target.value === "Custom label" ? activeTemplate.customGalleryCategoryLabel : "" })} className="h-12 w-full border border-[#ddd] bg-[#fbfbfa] px-3 text-sm">
-                  <option value="">General / all gallery types</option>{CLIENT_GALLERY_CATEGORIES.map((category) => <option key={category}>{category}</option>)}
-                </select>
-              </Field>
-              <Field>
-                <FieldLabel className="font-bold uppercase text-[#777]">Language</FieldLabel>
-                <select value={activeTemplate.language || "English"} onChange={(event) => updateEmailTemplate({ language: event.target.value })} className="h-12 w-full border border-[#ddd] bg-[#fbfbfa] px-3 text-sm">
-                  {EMAIL_TEMPLATE_LANGUAGES.map((language) => <option key={language}>{language}</option>)}
-                </select>
-              </Field>
+          <label className="grid gap-2 text-sm font-semibold">Subject<Input value={draft.subject} maxLength={180} onChange={(event) => update({ subject: event.target.value })} placeholder="Your gallery is ready!" /></label>
+          <label className="grid gap-2 text-sm font-semibold">Email heading<Input value={draft.title} onChange={(event) => update({ title: event.target.value })} placeholder={draft.subject || "Your photos are ready"} /></label>
+          <label className="grid gap-2 text-sm font-semibold">Message<Textarea value={draft.message} onChange={(event) => update({ message: event.target.value })} className="min-h-36 resize-y" placeholder="Write your email here..." /></label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="grid gap-2 text-sm font-semibold">Button text<Input value={draft.buttonText} onChange={(event) => update({ buttonText: event.target.value })} /></label>
+            <div className="grid gap-2 text-sm font-semibold"><span>Button link</span>
+              <SearchableCollectionPicker collections={availableCollections} value={pickedCollectionId} disabled={collectionsQuery.isLoading || homepageQuery.isLoading || profileQuery.isLoading} emptyLabel="Use the current gallery (dynamic)" onChange={(id) => {
+                setPickedCollectionId(id);
+                const selected = availableCollections.find((item) => item._id === id);
+                const site = homepageQuery.data?.data?.slug || profileQuery.data?.data?.username;
+                update({ buttonLink: selected && site ? publicCollectionUrl(site, selected.slug || selected._id, window.location.origin) : "Collection URL" });
+              }} />
+              <Input value={draft.buttonLink} onChange={(event) => { setPickedCollectionId(""); update({ buttonLink: event.target.value }); }} placeholder="Collection URL or https://..." />
+              <span className="text-xs font-normal text-[#777]">Choose a gallery, paste a URL, or keep Collection URL to reuse the template.</span>
             </div>
-            {activeTemplate.galleryCategory === "Custom label" && (
-              <Field>
-                <FieldLabel className="font-bold uppercase text-[#777]">Custom gallery label</FieldLabel>
-                <Input className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]" value={activeTemplate.customGalleryCategoryLabel || ""} onChange={(event) => updateEmailTemplate({ customGalleryCategoryLabel: event.target.value })} placeholder="e.g. Newborn, Corporate Gala" />
-              </Field>
-            )}
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Subject
-              </FieldLabel>
-              <Input
-                className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                value={activeTemplate.subject}
-                maxLength={180}
-                placeholder="Subject recipients see in their inbox"
-                onChange={(event) =>
-                  updateEmailTemplate({ subject: event.target.value })
-                }
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Preview Text
-              </FieldLabel>
-              <Input
-                className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                value={activeTemplate.previewText}
-                onChange={(event) =>
-                  updateEmailTemplate({ previewText: event.target.value })
-                }
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Email Title
-              </FieldLabel>
-              <Input
-                className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                value={activeTemplate.title}
-                onChange={(event) =>
-                  updateEmailTemplate({ title: event.target.value })
-                }
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Hero Image
-              </FieldLabel>
-              <Input
-                type="file"
-                accept="image/*"
-                className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file)
-                    updateEmailTemplate({ image: URL.createObjectURL(file) });
-                }}
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Message
-              </FieldLabel>
-              <Textarea
-                className="min-h-[220px] resize-none rounded-none border-[#ddd] bg-[#fbfbfa] leading-6"
-                value={activeTemplate.message}
-                onChange={(event) =>
-                  updateEmailTemplate({ message: event.target.value })
-                }
-              />
-            </Field>
-            <div className="grid gap-5 sm:grid-cols-2">
-              <Field>
-                <FieldLabel className="font-bold uppercase text-[#777]">
-                  Button Text
-                </FieldLabel>
-                <Input
-                  className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                  value={activeTemplate.buttonText}
-                  onChange={(event) =>
-                    updateEmailTemplate({ buttonText: event.target.value })
-                  }
-                />
-              </Field>
-              <Field>
-                <FieldLabel className="font-bold uppercase text-[#777]">
-                  Button Link
-                </FieldLabel>
-                <Input
-                  className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                  value={activeTemplate.buttonLink}
-                  onChange={(event) =>
-                    updateEmailTemplate({ buttonLink: event.target.value })
-                  }
-                />
-              </Field>
+          </div>
+          <label className="grid gap-2 text-sm font-semibold">Footer / Sign-off<Textarea value={draft.footerText} onChange={(event) => update({ footerText: event.target.value })} className="min-h-20" placeholder="Thank you, your photography team" /></label>
+          <div className="grid gap-2 text-sm font-semibold">
+            <span>Hero image (optional)</span>
+            <div className="flex flex-wrap items-center gap-3">
+              {draft.image && <img src={imageSrc(draft.image)} alt="Template hero" className="h-20 w-28 rounded-lg object-cover" />}
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold"><Upload className="size-4" />{uploading ? "Uploading..." : draft.image ? "Replace image" : "Upload image"}<input type="file" className="sr-only" accept="image/*" disabled={busy} onChange={(event) => { void uploadImage(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label>
+              {draft.image && <button type="button" className="text-xs text-red-600" disabled={busy} onClick={() => update({ image: "" })}>Remove</button>}
             </div>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Button Color
-              </FieldLabel>
-              <div className="flex gap-3">
-                <Input
-                  type="color"
-                  className="h-12 w-16 rounded-none border-[#ddd] bg-[#fbfbfa] p-1"
-                  value={activeTemplate.buttonColor}
-                  onChange={(event) =>
-                    updateEmailTemplate({ buttonColor: event.target.value })
-                  }
-                />
-                <Input
-                  className="h-12 rounded-none border-[#ddd] bg-[#fbfbfa]"
-                  value={activeTemplate.buttonColor}
-                  onChange={(event) =>
-                    updateEmailTemplate({ buttonColor: event.target.value })
-                  }
-                />
-              </div>
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Footer Text
-              </FieldLabel>
-              <Textarea
-                className="min-h-[120px] resize-none rounded-none border-[#ddd] bg-[#fbfbfa] leading-6"
-                value={activeTemplate.footerText}
-                onChange={(event) =>
-                  updateEmailTemplate({ footerText: event.target.value })
-                }
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold uppercase text-[#777]">
-                Email Layout — Drag To Arrange
-              </FieldLabel>
-              <EmailBlockOrderEditor
-                value={
-                  activeTemplate.blockOrder?.length
-                    ? activeTemplate.blockOrder
-                    : branding.blockOrder
-                }
-                onChange={(order) => updateEmailTemplate({ blockOrder: order })}
-                hint="Drag any block and drop it anywhere. The preview and the delivered email both follow this order."
-              />
-            </Field>
-          </FieldGroup>
+          </div>
+          <details className="rounded-lg border border-[#e8e5ee] p-4">
+            <summary className="cursor-pointer text-sm font-semibold">More design options</summary>
+            <div className="mt-5 grid gap-4">
+              <label className="grid gap-2 text-sm font-semibold">Preview text<Input value={draft.previewText} onChange={(event) => update({ previewText: event.target.value })} /></label>
+              <label className="grid gap-2 text-sm font-semibold">Small heading<Input value={draft.eyebrowText ?? ""} onChange={(event) => update({ eyebrowText: event.target.value })} /></label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.showBranding !== false} onChange={(event) => update({ showBranding: event.target.checked })} /> Show studio branding in email</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.showImage !== false} onChange={(event) => update({ showImage: event.target.checked })} /> Show hero image</label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.useBrandColor !== false} onChange={(event) => update({ useBrandColor: event.target.checked })} /> Use my brand color</label>
+              {draft.useBrandColor === false && <label className="grid gap-2 text-sm font-semibold">Button color<Input type="color" value={draft.buttonColor || "#6337d8"} onChange={(event) => update({ buttonColor: event.target.value })} className="h-10 w-20 p-1" /></label>}
+              <label className="grid gap-2 text-sm font-semibold">Email purpose<select value={draft.category || "Gallery Delivery"} onChange={(event) => update({ category: event.target.value })} className="h-10 rounded-md border bg-white px-3 font-normal">{EMAIL_TEMPLATE_CATEGORIES.map((item) => <option key={item}>{item}</option>)}</select></label>
+              <label className="grid gap-2 text-sm font-semibold">Gallery category<select value={draft.galleryCategory || ""} onChange={(event) => update({ galleryCategory: event.target.value || undefined })} className="h-10 rounded-md border bg-white px-3 font-normal"><option value="">General / all gallery types</option>{CLIENT_GALLERY_CATEGORIES.map((item) => <option key={item}>{item}</option>)}</select></label>
+              {draft.galleryCategory === "Custom label" && <label className="grid gap-2 text-sm font-semibold">Custom gallery label<Input value={draft.customGalleryCategoryLabel || ""} onChange={(event) => update({ customGalleryCategoryLabel: event.target.value })} /></label>}
+              <label className="grid gap-2 text-sm font-semibold">Language<select value={draft.language || "English"} onChange={(event) => update({ language: event.target.value })} className="h-10 rounded-md border bg-white px-3 font-normal">{EMAIL_TEMPLATE_LANGUAGES.map((item) => <option key={item}>{item}</option>)}</select></label>
+              <EmailBlockOrderEditor value={draft.blockOrder?.length ? draft.blockOrder : branding.blockOrder} onChange={(order) => update({ blockOrder: order })} hint="Drag blocks to change the order in the email." />
+            </div>
+          </details>
+          <Button type="button" className="h-11 w-full rounded-lg bg-[#6337d8] text-white hover:bg-[#542bc2]" disabled={busy} onClick={() => void onSave(draft)}>{saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} {isPrebuilt ? "Save to My Templates" : "Save Template"}</Button>
         </section>
-
-        <div className="bg-[#f4f4f1] p-5 lg:sticky lg:top-[76px] lg:h-[calc(100vh-76px)] lg:overflow-auto">
-          <div className="mb-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-[0.28em] text-[#9a8f82]">
-                Live preview
-              </p>
-              <p className="mt-1 text-sm text-[#666]">Desktop email view</p>
-            </div>
-            <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-[#777] shadow-sm">
-              640px
-            </span>
-          </div>
-          <CampaignPreview
-            html={buildGalleryEmailHtml({
-              previewText: activeTemplate.previewText,
-              eyebrowText: activeTemplate.eyebrowText ?? "Client Gallery",
-              title: activeTemplate.title || "Untitled Template",
-              message: activeTemplate.message,
-              buttonText: activeTemplate.buttonText || "Open Gallery",
-              buttonLink:
-                activeTemplate.buttonLink === "Collection URL"
-                  ? "#"
-                  : activeTemplate.buttonLink,
-              buttonColor: activeTemplate.buttonColor || "#444444",
-              footerText: activeTemplate.footerText,
-              logoUrl: imageSrc(branding.logoUrl || branding.brandImageUrl || ""),
-              brandText: branding.brandText,
-              imageUrl: activeTemplate.image,
-              showImage: activeTemplate.showImage ?? true,
-              showBranding: activeTemplate.showBranding !== false,
-              blockOrder: activeTemplate.blockOrder?.length
-                ? activeTemplate.blockOrder
-                : branding.blockOrder,
-              brandingPosition:
-                activeTemplate.brandingPosition ?? branding.brandingPosition,
-            })}
-            subject={activeTemplate.subject}
-            previewText={activeTemplate.previewText}
-          />
-        </div>
+        <aside className="min-w-0 rounded-xl border border-[#e8e5ee] bg-[#f5f4f8] p-3 sm:p-5 xl:sticky xl:top-6">
+          <h2 className="text-sm font-semibold">Live Preview</h2>
+          <p className="mb-4 mt-1 break-words text-xs text-[#777]">From: {studioName || "Your studio"}</p>
+          <CampaignPreview html={buildGalleryEmailHtml({
+            previewText: draft.previewText, eyebrowText: draft.eyebrowText ?? "Client Gallery",
+            title: draft.title || draft.subject || "Your email heading", message: draft.message,
+            buttonText: draft.buttonText, buttonLink: draft.buttonLink === "Collection URL" ? "#" : draft.buttonLink,
+            buttonColor, footerText: draft.footerText, brandText: studioName,
+            logoUrl: imageSrc(branding.logoUrl || branding.brandImageUrl || ""), imageUrl: imageSrc(draft.image),
+            showImage: draft.showImage !== false, showBranding: draft.showBranding !== false,
+            blockOrder: draft.blockOrder?.length ? draft.blockOrder : branding.blockOrder,
+            brandingPosition: draft.brandingPosition ?? branding.brandingPosition,
+          })} subject={draft.subject} previewText={draft.previewText} />
+        </aside>
       </div>
     </div>
   );
@@ -14280,7 +13839,7 @@ function CollectionDetailView({
   const watermarkSettings = useDashboardSettings("watermark").query;
   const brandingSettings =
     useDashboardSettings<BrandSettings>("branding").query;
-  const emailTemplateSettings = useDashboardSettings("email-template").query;
+  const emailTemplateSettings = useDashboardSettings<EmailTemplateItem>("email-template").query;
   const storeEmailTemplates = useDashboardStore(
     (state) => state.emailTemplates,
   );
@@ -14442,8 +14001,9 @@ function CollectionDetailView({
     "download" | "favorite" | "orders" | "email" | "contacts" | "private"
   >("favorite");
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<
-    "general" | "privacy" | "email-access" | "pin-access" | "download" | "favorite" | "store"
+    "general" | "marketing" | "privacy" | "email-access" | "pin-access" | "download" | "favorite" | "store"
   >("general");
+  const [marketingTemplateOpen, setMarketingTemplateOpen] = useState(false);
   const [activeSetId, setActiveSetId] = useState("highlights");
   const [detailCollapsed, setDetailCollapsed] = useState(false);
   const [addSetOpen, setAddSetOpen] = useState(false);
@@ -14606,13 +14166,9 @@ function CollectionDetailView({
   );
 
   const emailTemplates = useMemo(() => {
-    const remote = Array.isArray(emailTemplateSettings.data?.data)
-      ? emailTemplateSettings.data.data.map(
-          (setting) => setting.data as EmailTemplateItem,
-        )
-      : [];
     const local = Array.isArray(storeEmailTemplates) ? storeEmailTemplates : [];
-    return remote.length ? remote : local;
+    if (!Array.isArray(emailTemplateSettings.data?.data)) return local;
+    return [...savedEmailTemplates(emailTemplateSettings.data.data), ...local.filter((item) => item.source !== "user")];
   }, [emailTemplateSettings.data?.data, storeEmailTemplates]);
   const presetItems = useMemo(() => {
     const remote = Array.isArray(presetSettings.data?.data)
@@ -15388,7 +14944,7 @@ function CollectionDetailView({
     );
     setShareButtonText(template?.buttonText?.trim() || "View Gallery");
     setShareFooterText(
-      template?.footerText?.trim() || branding.brandText || "",
+      template?.footerText?.trim() || resolveTemplateStudioName(template, branding.brandText),
     );
     setShareShowBranding(template?.showBranding !== false);
     setShareShowImage(template?.showImage !== false);
@@ -15438,7 +14994,7 @@ function CollectionDetailView({
       buttonColor: accent,
       footerText: shareFooterText,
       logoUrl: inlineLogo ? "cid:gallery-logo" : logoUrl,
-      brandText: branding.brandText,
+      brandText: resolveTemplateStudioName(selectedShareTemplate, branding.brandText),
       imageUrl: inlineCover ? "cid:gallery-cover" : coverImageUrl,
       showBranding: shareShowBranding,
       showImage: shareShowImage,
@@ -15453,6 +15009,7 @@ function CollectionDetailView({
         subject: shareSubject.trim(),
         text: `${shareMessage.trim()}\n\n${publicLink}`,
         html,
+        senderName: resolveTemplateStudioName(selectedShareTemplate, branding.brandText) || undefined,
         inlineImages: [
           ...(shareShowBranding && inlineLogo
             ? [{ url: logoUrl, cid: "gallery-logo", filename: "brand-logo" }]
@@ -15504,7 +15061,7 @@ function CollectionDetailView({
         : selectedShareTemplate?.buttonColor || "#444444",
     footerText: shareFooterText,
     logoUrl: imageSrc(shareLogo),
-    brandText: branding.brandText,
+    brandText: resolveTemplateStudioName(selectedShareTemplate, branding.brandText),
     imageUrl: imageSrc(shareHeroImage),
     showBranding: shareShowBranding,
     showImage: shareShowImage,
@@ -17517,6 +17074,7 @@ function CollectionDetailView({
               {(
                 [
                   ["general", Wrench, "General", ""],
+                  ["marketing", Megaphone, "Marketing", ""],
                   ["privacy", Lock, "Privacy", ""],
                   ["email-access", Mail, "Email Access", form.general.emailRegistration ? "On" : "Off"],
                   ["pin-access", Lock, "PIN Access", (collection.settings?.access as CollectionAccessSettings | undefined)?.pinEnabled ? "On" : "Off"],
@@ -18624,11 +18182,35 @@ function CollectionDetailView({
             </div>
           )}
 
-          {activeTab === "settings" && activeSettingsPanel !== "email-access" && (
+          {activeTab === "settings" && activeSettingsPanel === "marketing" && (
+            <section className="max-w-[760px]">
+              <div className="flex items-center justify-between gap-3"><h2 className="text-2xl font-medium">Marketing</h2><PageHelp content={collectionMarketingHelp()} /></div>
+              <div className="mt-6 rounded-xl border bg-white p-5 sm:p-6">
+                <span className="grid size-12 place-items-center rounded-lg bg-[#f0eaff] text-[#6337d8]"><Mail className="size-6" /></span>
+                <h3 className="mt-4 text-lg font-semibold">Send Email</h3>
+                <p className="mt-2 text-sm leading-6 text-[#777]">Choose a saved or pre-built template. The link to this collection is already filled in. Select registered visitors, assigned clients or opted-in marketing subscribers before sending.</p>
+                <div className="mt-5 flex flex-wrap gap-3">
+                  <Button className="bg-[#6337d8] text-white hover:bg-[#542bc2]" disabled={!publicLink || !pageOrigin || emailTemplateSettings.isLoading} onClick={() => setMarketingTemplateOpen(true)}><Send className="size-4" /> Send Email</Button>
+                  <Button asChild variant="outline"><Link href="/dashboard/client-gallery/email-templates">Manage templates</Link></Button>
+                </div>
+              </div>
+              <CollectionMarketingTemplateDialog open={marketingTemplateOpen} onOpenChange={setMarketingTemplateOpen} templates={emailTemplates} onSelect={(template) => {
+                const access = (collection.settings?.access as CollectionAccessSettings | undefined) ?? {};
+                const scope: CollectionCampaignScope = { collectionId: collection._id, name: collection.name, publicLink, allowedEmails: access.allowedEmails ?? [], clientEmails: collection.clientEmails ?? [] };
+                const state = useDashboardStore.getState();
+                state.hydrateUserEmailTemplates(emailTemplates.filter((item) => item.source === "user"));
+                setMarketingTemplateOpen(false);
+                state.startCampaignBuilder(template.id, publicLink, scope);
+              }} />
+            </section>
+          )}
+
+          {activeTab === "settings" && activeSettingsPanel !== "email-access" && activeSettingsPanel !== "marketing" && (
             <div className="max-w-[760px]">
               {activeSettingsPanel === "general" && (
                 <>
                   <h2 className="text-2xl font-medium">General Settings</h2>
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-white p-4"><div><p className="font-semibold">Marketing</p><p className="mt-1 text-xs text-[#777]">Send an email about this collection.</p></div><Button variant="outline" onClick={() => setActiveSettingsPanel("marketing")}><Mail className="size-4" /> Send Email</Button></div>
                   <FieldGroup className="mt-8 gap-7">
                     <Field>
                       <FieldLabel className="font-bold">
@@ -19689,7 +19271,7 @@ function CollectionActivityPanel({
         : template.buttonColor || "#1f2937",
       footerText: template.footerText || "",
       logoUrl: logoAsset.src,
-      brandText: mailBranding.brandText,
+      brandText: resolveTemplateStudioName(template, mailBranding.brandText),
       showBranding: template.showBranding !== false,
       showImage: template.showImage !== false,
       imageUrl: coverAsset.src,
@@ -19704,7 +19286,7 @@ function CollectionActivityPanel({
       subject: template.subject || collectionName,
       text: body,
       html,
-      senderName: mailBranding.brandText || undefined,
+      senderName: resolveTemplateStudioName(template, mailBranding.brandText) || undefined,
       inlineImages: [logoAsset.inline, coverAsset.inline].filter(
         (item): item is NonNullable<typeof logoAsset.inline> => Boolean(item),
       ),

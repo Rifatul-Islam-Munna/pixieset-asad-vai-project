@@ -33,7 +33,7 @@ export class MailController {
       ),
     ))).filter((item): item is NonNullable<typeof item> => Boolean(item));
 
-    if (!to.length) throw new BadRequestException('A valid recipient email is required');
+    if (!to.length && !cc.length && !bcc.length) throw new BadRequestException('A valid recipient email is required');
     if (!subject) throw new BadRequestException('Email subject is required');
     if (!text && !html) throw new BadRequestException('Email body is required');
 

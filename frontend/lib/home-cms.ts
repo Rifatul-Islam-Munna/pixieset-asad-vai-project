@@ -79,6 +79,8 @@ export type EmailTemplateItem = {
   buttonLink: string;
   buttonColor: string;
   footerText: string;
+  /** Optional per-template display/sender name; blank inherits studio branding. */
+  studioName?: string;
   image: string;
   eyebrowText?: string;
   showImage?: boolean;

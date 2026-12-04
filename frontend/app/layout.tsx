@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Geist_Mono, Manrope, Noto_Naskh_Arabic, Noto_Sans, Noto_Sans_Arabic, Noto_Serif } from "next/font/google";
+import { GFS_Didot, GFS_Neohellenic, Fira_Sans, Roboto, Noto_Serif_Display, Geist_Mono, Manrope, Noto_Naskh_Arabic, Noto_Sans, Noto_Sans_Arabic, Noto_Serif } from "next/font/google";
 import { GoogleTagManager } from "@next/third-parties/google";
 import "./globals.css";
 import { cn } from "@/lib/utils";
@@ -30,6 +30,11 @@ const manrope = Manrope({
 const greekSans = Noto_Sans({ subsets: ["latin", "greek", "cyrillic"], variable: "--font-greek-sans", display: "swap", preload: false });
 const greekSerif = Noto_Serif({ subsets: ["latin", "greek", "cyrillic"], variable: "--font-greek-serif", display: "swap", preload: false });
 
+const coverDidot = GFS_Didot({ subsets: ["greek", "greek-ext", "latin"], weight: "400", variable: "--font-cover-didot", display: "swap", preload: false });
+const coverNeohellenic = GFS_Neohellenic({ subsets: ["greek", "greek-ext", "latin"], weight: ["400", "700"], variable: "--font-cover-neohellenic", display: "swap", preload: false });
+const coverFira = Fira_Sans({ subsets: ["greek", "greek-ext", "latin"], weight: ["400", "600", "700"], variable: "--font-cover-fira", display: "swap", preload: false });
+const coverRoboto = Roboto({ subsets: ["greek", "greek-ext", "latin"], variable: "--font-cover-roboto", display: "swap", preload: false });
+const coverSerifDisplay = Noto_Serif_Display({ subsets: ["greek", "greek-ext", "latin"], variable: "--font-cover-serif-display", display: "swap", preload: false });
 const arabicSans = Noto_Sans_Arabic({ subsets: ["arabic"], variable: "--font-arabic-sans", display: "swap" });
 const arabicSerif = Noto_Naskh_Arabic({ subsets: ["arabic"], variable: "--font-arabic-serif", display: "swap" });
 
@@ -68,6 +73,11 @@ export default async function RootLayout({
         manrope.variable,
         greekSans.variable,
         greekSerif.variable,
+        coverDidot.variable,
+        coverNeohellenic.variable,
+        coverFira.variable,
+        coverRoboto.variable,
+        coverSerifDisplay.variable,
         arabicSans.variable,
         arabicSerif.variable,
         geistMono.variable,

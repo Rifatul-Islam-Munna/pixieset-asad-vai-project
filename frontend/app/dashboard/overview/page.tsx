@@ -1,4 +1,5 @@
 ﻿import Link from "next/link";
+import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-product-switcher";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import {
@@ -168,7 +169,8 @@ export default async function DashboardOverviewPage() {
             <span className="max-w-[190px] truncate">{brandText}</span>
           ) : null}
         </Link>
-        <nav className="flex-1 px-5 py-6 text-sm font-medium text-[#3f3d47]">
+        <div className="border-b border-[#f0f0f3] px-5 py-2"><DashboardProductSwitcher active="overview" /></div>
+        <nav className="flex-1 overflow-y-auto px-5 py-6 text-sm font-medium text-[#3f3d47]">
           <div className="grid gap-2">
             <Link href="/dashboard/overview" className="flex h-12 items-center gap-4 rounded-[8px] bg-[#f1ecff] px-4 font-semibold text-[#6237d8]"><LayoutGrid className="size-5" />Dashboard</Link>
             <Link href="/dashboard/client-gallery" className="flex h-12 items-center gap-4 rounded-[8px] px-4 hover:bg-[#f7f7fa]"><Images className="size-5" />Client Gallery</Link>
@@ -202,6 +204,7 @@ export default async function DashboardOverviewPage() {
           </div>
         )}
       </aside>
+      <div className="flex h-14 items-center border-b bg-white px-4 md:hidden"><DashboardProductSwitcher active="overview" /></div>
       <section className="min-h-screen px-5 py-10 md:pl-[295px] md:pr-10 md:py-14">
       <div className="mx-auto max-w-[1080px]">
         <header className="flex flex-wrap items-end justify-between gap-6">

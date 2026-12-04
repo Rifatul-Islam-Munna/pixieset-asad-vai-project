@@ -14,6 +14,7 @@ export class MarketingEmailSchedule {
   @Prop({ trim: true, maxlength: 180 }) recipientCategory?: string;
   @Prop({ required: true, trim: true, maxlength: 180 }) templateId: string;
   @Prop({ required: true, trim: true, maxlength: 180 }) templateName: string;
+  @Prop({ trim: true, maxlength: 120, default: '' }) studioName?: string;
   @Prop({ default: '', maxlength: 220 }) titleText: string;
   @Prop({ required: true, trim: true, maxlength: 220 }) subject: string;
   @Prop({ default: '', maxlength: 500 }) previewText: string;

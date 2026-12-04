@@ -55,7 +55,13 @@ export function useDashboardSettings<T = unknown>(
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (type === "email-template" && response?.data) {
+        const saved = response.data;
+        queryClient.setQueryData<DashboardSettingsResponse<T>>(queryKey, (previous) => ({
+          data: [saved, ...(previous?.data ?? []).filter((row) => row.localId !== saved.localId)],
+        }));
+      }
       void queryClient.invalidateQueries({ queryKey });
       if (type === "watermark") {
         // Collection image responses carry Imagor URLs derived from the saved
@@ -79,7 +85,12 @@ export function useDashboardSettings<T = unknown>(
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (_response, localId) => {
+      if (type === "email-template") {
+        queryClient.setQueryData<DashboardSettingsResponse<T>>(queryKey, (previous) => previous ? ({
+          data: previous.data.filter((row) => row.localId !== localId),
+        }) : previous);
+      }
       void queryClient.invalidateQueries({ queryKey });
       if (type === "watermark") {
         void queryClient.invalidateQueries({

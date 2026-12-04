@@ -1,5 +1,8 @@
 "use client";
 
+import { resolveTemplateStudioName } from "@/lib/template-studio-name";
+import { savedEmailTemplates } from "@/lib/email-template-library";
+
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -125,12 +128,12 @@ export function CollectionSharePage({
   const emailTemplateRows = emailTemplateSettings.query.data?.data;
   const templates = useMemo(() => {
     const custom = Array.isArray(emailTemplateRows)
-      ? emailTemplateRows.map((setting) => setting.data)
+      ? savedEmailTemplates(emailTemplateRows)
       : [];
     const global = globalTemplatesQuery.data ?? baseEmailTemplates;
     return [
+      ...custom,
       ...global.map((template) => ({ ...template, source: "admin" as const })),
-      ...custom.map((template) => ({ ...template, source: "user" as const })),
     ];
   }, [emailTemplateRows, globalTemplatesQuery.data]);
   const branding =
@@ -185,7 +188,7 @@ export function CollectionSharePage({
   };
 
   useEffect(() => {
-    if (!collection || initialised) return;
+    if (!collection || initialised || emailTemplateSettings.query.isLoading) return;
     const template = templates[0];
     const timer = window.setTimeout(() => {
       setSelectedTemplateId(template?.id ?? "");
@@ -205,7 +208,7 @@ export function CollectionSharePage({
       setInitialised(true);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [collection, initialised, templates]);
+  }, [collection, initialised, templates, emailTemplateSettings.query.isLoading]);
 
   const filteredTemplates = templates.filter((template) =>
     [
@@ -220,6 +223,7 @@ export function CollectionSharePage({
       .includes(templateSearch.toLowerCase()),
   );
 
+  const effectiveStudioName = resolveTemplateStudioName(selectedTemplate, branding.brandText, senderName);
   const rawCoverImage =
     selectedTemplate?.image ||
     collection?.coverImage ||
@@ -260,7 +264,7 @@ export function CollectionSharePage({
         buttonColor: accent,
         footerText,
         logoUrl,
-        brandText: branding.brandText,
+        brandText: effectiveStudioName,
         imageUrl: coverImageUrl,
         showBranding,
         showImage,
@@ -269,7 +273,7 @@ export function CollectionSharePage({
       }),
     [
       accent,
-      branding.brandText,
+      effectiveStudioName,
       brandingPosition,
       effectiveBlockOrder,
       buttonLink,
@@ -317,7 +321,7 @@ export function CollectionSharePage({
       buttonColor: accent,
       footerText,
       logoUrl: inlineLogo ? "cid:gallery-logo" : logoUrl,
-      brandText: branding.brandText,
+      brandText: effectiveStudioName,
       imageUrl: inlineCover ? "cid:gallery-cover" : coverImageUrl,
       showBranding,
       showImage,
@@ -334,7 +338,7 @@ export function CollectionSharePage({
           .filter(Boolean)
           .join("\n\n"),
         html,
-        senderName: branding.brandText?.trim() || senderName,
+        senderName: effectiveStudioName || undefined,
         inlineImages: [
           ...(showBranding && inlineLogo
             ? [{ url: logoUrl, cid: "gallery-logo", filename: "brand-logo" }]
@@ -447,7 +451,7 @@ export function CollectionSharePage({
               <div className="grid grid-cols-[52px_1fr] items-center border-b border-[#ececec] py-1">
                 <span className="text-sm text-[#777]">From:</span>
                 <span className="truncate py-3 text-sm font-medium text-[#333]">
-                  {senderName || "Account owner"}
+                  {effectiveStudioName || "Account owner"}
                 </span>
               </div>
               <Field className="grid grid-cols-[52px_1fr] items-start border-b border-[#ececec] py-1">

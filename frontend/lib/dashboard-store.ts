@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { CollectionCampaignScope } from "@/lib/collection-email-audience";
 import type { CoverAnimationDesign } from "@/lib/cover-animation";
 import { EMAIL_DEFAULT_BLOCK_ORDER } from "@/lib/gallery-email";
 import {
@@ -168,6 +169,7 @@ type DashboardState = {
   campaignBuilderOpen: boolean;
   campaignTemplate: string;
   campaignSubject: string;
+  campaignStudioName: string;
   campaignPreviewText: string;
   campaignMessage: string;
   campaignImage: string;
@@ -182,6 +184,7 @@ type DashboardState = {
   campaignSearch: string;
   showCampaignTemplates: boolean;
   selectedRecipients: string[];
+  campaignCollectionScope?: CollectionCampaignScope;
   watermarkType: "text" | "image";
   watermarkText: string;
   watermarkFont: string;
@@ -218,9 +221,11 @@ type DashboardState = {
   setEventDate: (value: string) => void;
   setCoverDesign: (value: string) => void;
   setLibraryQuery: (value: string) => void;
-  startCampaignBuilder: (template?: string, buttonLink?: string) => void;
+  startCampaignBuilder: (template?: string, buttonLink?: string, scope?: CollectionCampaignScope) => void;
+  clearCampaignRecipients: () => void;
   setCampaignTemplate: (value: string) => void;
   setCampaignSubject: (value: string) => void;
+  setCampaignStudioName: (value: string) => void;
   setCampaignPreviewText: (value: string) => void;
   setCampaignMessage: (value: string) => void;
   setCampaignImage: (value: string) => void;
@@ -268,6 +273,7 @@ type DashboardState = {
   saveEmailTemplate: () => void;
   deleteEmailTemplate: (id: string) => void;
   hydrateGlobalEmailTemplates: (templates: EmailTemplateItem[]) => void;
+  hydrateUserEmailTemplates: (templates: EmailTemplateItem[]) => void;
   hydrateDashboardSettings: (settings: DashboardSettingRecord[]) => void;
 };
 
@@ -499,6 +505,7 @@ export const useDashboardStore = create<DashboardState>((set) => {
   campaignBuilderOpen: false,
   campaignTemplate: "",
   campaignSubject: "",
+  campaignStudioName: "",
   campaignPreviewText: "",
   campaignMessage: "",
   campaignImage: "",
@@ -513,6 +520,7 @@ export const useDashboardStore = create<DashboardState>((set) => {
   campaignSearch: "",
   showCampaignTemplates: false,
   selectedRecipients: [],
+  campaignCollectionScope: undefined,
   watermarkType: "text",
   watermarkText: "",
   watermarkFont: "Times New Roman",
@@ -550,7 +558,7 @@ export const useDashboardStore = create<DashboardState>((set) => {
   setEventDate: (value) => set({ eventDate: value }),
   setCoverDesign: (value) => set({ coverDesign: value }),
   setLibraryQuery: (value) => set({ libraryQuery: value }),
-  startCampaignBuilder: (template = "New Campaign", buttonLink) =>
+  startCampaignBuilder: (template = "New Campaign", buttonLink, scope) =>
     set((state) => {
       const savedTemplate = state.emailTemplates.find(
         (item) => item.id === template || item.name === template,
@@ -559,8 +567,11 @@ export const useDashboardStore = create<DashboardState>((set) => {
       if (savedTemplate) {
         return {
           campaignBuilderOpen: true,
+          campaignCollectionScope: scope,
+          selectedRecipients: [],
           campaignTemplate: savedTemplate.title,
           campaignSubject: savedTemplate.subject,
+          campaignStudioName: savedTemplate.studioName ?? "",
           campaignPreviewText: savedTemplate.previewText,
           campaignMessage: savedTemplate.message,
           campaignButtonText: savedTemplate.buttonText,
@@ -578,8 +589,11 @@ export const useDashboardStore = create<DashboardState>((set) => {
 
       return {
       campaignBuilderOpen: true,
+      campaignCollectionScope: scope,
+      selectedRecipients: [],
       campaignTemplate: template,
       campaignSubject: "",
+      campaignStudioName: "",
       campaignPreviewText: "",
       campaignMessage: "",
       campaignButtonText: "Open Gallery",
@@ -596,6 +610,7 @@ export const useDashboardStore = create<DashboardState>((set) => {
     }),
   setCampaignTemplate: (value) => set({ campaignTemplate: value }),
   setCampaignSubject: (value) => set({ campaignSubject: value }),
+  setCampaignStudioName: (value) => set({ campaignStudioName: value }),
   setCampaignPreviewText: (value) => set({ campaignPreviewText: value }),
   setCampaignMessage: (value) => set({ campaignMessage: value }),
   setCampaignImage: (value) => set({ campaignImage: value }),
@@ -615,7 +630,8 @@ export const useDashboardStore = create<DashboardState>((set) => {
         ? state.selectedRecipients.filter((item) => item !== value)
         : [...state.selectedRecipients, value],
     })),
-  closeCampaignBuilder: () => set({ campaignBuilderOpen: false }),
+  clearCampaignRecipients: () => set({ selectedRecipients: [] }),
+  closeCampaignBuilder: () => set({ campaignBuilderOpen: false, campaignCollectionScope: undefined, selectedRecipients: [] }),
   addSamplePhotos: () => set({ photos: samplePhotos }),
   resetWizard: () =>
     set({
@@ -953,6 +969,18 @@ export const useDashboardStore = create<DashboardState>((set) => {
           emailTemplates.some((template) => template.id === state.activeEmailTemplateId)
             ? state.activeEmailTemplateId
             : emailTemplates[0]?.id ?? "",
+      };
+    }),
+  hydrateUserEmailTemplates: (templates) =>
+    set((state) => {
+      const userEmailTemplates = templates.map((template) => ({ ...template, source: "user" as const }));
+      const emailTemplates = mergeEmailTemplates(userEmailTemplates, state.globalEmailTemplates);
+      return {
+        userEmailTemplates,
+        emailTemplates,
+        activeEmailTemplateId: emailTemplates.some((template) => template.id === state.activeEmailTemplateId)
+          ? state.activeEmailTemplateId : emailTemplates[0]?.id ?? "",
+        emailTemplateSaved: true,
       };
     }),
   hydrateDashboardSettings: (settings) =>

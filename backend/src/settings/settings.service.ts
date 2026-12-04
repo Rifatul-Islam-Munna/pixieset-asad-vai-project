@@ -49,7 +49,10 @@ export class SettingsService {
       if (subject.length > 180) {
         throw new BadRequestException('Email subject cannot exceed 180 characters');
       }
-      data = { ...data, subject };
+      const studioName = typeof data.studioName === 'string'
+        ? data.studioName.replace(/[\r\n]+/g, ' ').trim().slice(0, 120)
+        : '';
+      data = { ...data, subject, studioName, id: dto.localId, source: 'user' };
     }
 
     const setting = await this.settingModel

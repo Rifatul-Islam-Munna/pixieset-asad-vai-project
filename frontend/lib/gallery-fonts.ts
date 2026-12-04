@@ -20,6 +20,11 @@ export const GALLERY_FONT_OPTIONS: GalleryFontOption[] = [
   { name: "Manrope", family: "var(--font-sans)", categories: ["English", "Greek", "Deutsch"] },
   { name: "Noto Sans", family: "var(--font-greek-sans)", categories: ["English", "Greek", "Cyrillic", "Deutsch"] },
   { name: "Noto Serif", family: "var(--font-greek-serif)", categories: ["English", "Greek", "Cyrillic", "Deutsch"] },
+  { name: "GFS Didot", family: "var(--font-cover-didot)", categories: ["Greek", "English"] },
+  { name: "GFS Neohellenic", family: "var(--font-cover-neohellenic)", categories: ["Greek", "English"] },
+  { name: "Fira Sans", family: "var(--font-cover-fira)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
+  { name: "Roboto", family: "var(--font-cover-roboto)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
+  { name: "Noto Serif Display", family: "var(--font-cover-serif-display)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
   { name: "Noto Sans Arabic", family: "var(--font-arabic-sans)", categories: ["Arabic"] },
   { name: "Noto Naskh Arabic", family: "var(--font-arabic-serif)", categories: ["Arabic"] },
   { name: "Georgia", family: "Georgia", categories: ["English", "Deutsch"] },
@@ -39,4 +44,15 @@ export function resolveGalleryFontFamily(name: string | undefined, fallback: str
 
 export function galleryFontSample(category: GalleryFontCategory | "All") {
   return category === "All" ? GALLERY_FONT_SAMPLES.English : GALLERY_FONT_SAMPLES[category];
+}
+
+/** Always prioritize the chosen cover font. The Greek fallback is a loaded webfont,
+ * not a platform-dependent font, and is used only for missing glyphs. */
+export function resolveCoverFontFamily(name: string | undefined, fallback: string, uploaded = false) {
+  const greekFallback = fallback.includes("sans-serif") ? "var(--font-greek-sans)" : "var(--font-greek-serif)";
+  if (!name?.trim()) {
+    const generic = /(?:^|,\s*)(sans-serif|serif|monospace)\s*$/i.exec(fallback);
+    return generic ? fallback.slice(0, generic.index).trimEnd() + (generic.index > 0 ? ", " : "") + greekFallback + ", " + generic[1] : fallback + ", " + greekFallback;
+  }
+  return resolveGalleryFontFamily(name, greekFallback + ", " + fallback, uploaded);
 }

@@ -80,6 +80,7 @@ export class MarketingScheduleService implements OnModuleInit {
       recipientCategory: recipientMode === 'category' ? recipientCategory : undefined,
       templateId: this.text(body.templateId, 180) || 'custom',
       templateName,
+      studioName: this.text(body.studioName, 120),
       titleText: this.text(body.titleText || body.templateName, 220),
       subject,
       previewText,
@@ -152,7 +153,7 @@ export class MarketingScheduleService implements OnModuleInit {
     if (body.trigger !== undefined) automation.trigger = this.automationTrigger(body.trigger);
     if (body.recipientCategory !== undefined) automation.recipientCategory = this.text(body.recipientCategory, 180) || undefined;
     if (body.delayMinutes !== undefined) automation.delayMinutes = this.delayMinutes(body.delayMinutes);
-    const hasContent = ['templateId', 'templateName', 'titleText', 'subject', 'message', 'previewText', 'footerText', 'eyebrowText', 'buttonText', 'buttonLink', 'buttonColor', 'image', 'showImage', 'showBranding', 'brandingPosition', 'blockOrder', 'collectionId', 'collectionName'].some((key) => body[key] !== undefined);
+    const hasContent = ['templateId', 'templateName', 'studioName', 'titleText', 'subject', 'message', 'previewText', 'footerText', 'eyebrowText', 'buttonText', 'buttonLink', 'buttonColor', 'image', 'showImage', 'showBranding', 'brandingPosition', 'blockOrder', 'collectionId', 'collectionName'].some((key) => body[key] !== undefined);
     if (hasContent) Object.assign(automation, this.automationContent({ ...automation.toObject(), ...body }));
     await automation.save();
     if (body.enabled === false) {
@@ -353,6 +354,7 @@ export class MarketingScheduleService implements OnModuleInit {
       to: [],
       bcc: recipients,
       subject: schedule.subject,
+      studioName: schedule.studioName,
       text,
       previewText: schedule.previewText,
       eyebrowText: schedule.eyebrowText,
@@ -394,6 +396,7 @@ export class MarketingScheduleService implements OnModuleInit {
     return {
       templateId: this.text(body.templateId, 180) || 'custom',
       templateName: this.text(body.templateName, 180) || 'Automated email',
+      studioName: this.text(body.studioName, 120),
       titleText: this.text(body.titleText || body.templateName, 220),
       subject,
       previewText,
@@ -427,6 +430,7 @@ export class MarketingScheduleService implements OnModuleInit {
       subscriptionRequired: true,
       templateId: automation.templateId,
       templateName: automation.templateName,
+      studioName: automation.studioName || '',
       titleText: automation.titleText || automation.templateName || '',
       subject: automation.subject,
       previewText: automation.previewText || '',
@@ -471,6 +475,7 @@ export class MarketingScheduleService implements OnModuleInit {
       subscriptionRequired: false,
       templateId: automation.templateId,
       templateName: automation.templateName,
+      studioName: automation.studioName || '',
       subject: render(automation.subject, 220),
       previewText: render(automation.previewText, 500),
       message: render(automation.message, 12000),

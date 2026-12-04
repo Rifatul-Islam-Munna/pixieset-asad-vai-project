@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import type { BrandSettings, CustomCoverTemplate } from "@/lib/home-cms";
 import { coverFocalStyle } from "@/lib/cover-focal";
 import { resolveCoverSmallTitle } from "@/lib/cover-small-title";
-import { resolveGalleryFontFamily } from "@/lib/gallery-fonts";
+import { resolveCoverFontFamily } from "@/lib/gallery-fonts";
 
 export const coverOptions = [
   ["Center", "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=900&q=80"],
@@ -215,7 +215,7 @@ export function CoverPreview({
     coverTypographyFamilyMap[
       design.typography as keyof typeof coverTypographyFamilyMap
     ] ?? coverTypographyFamilyMap.Classic;
-  const fontFamily = resolveGalleryFontFamily(
+  const fontFamily = resolveCoverFontFamily(
     design.coverFontName || design.customFontName,
     fallbackFontFamily,
     Boolean(design.coverFontName ? design.coverFontDataUrl : design.customFontDataUrl),
@@ -265,7 +265,7 @@ export function CoverPreview({
   const titleColor = design.coverTitleColor || design.textColor;
   const dateColor = design.coverDateColor || design.textColor;
   const buttonColor = design.coverButtonColor || design.textColor;
-  const sampleTitle = compact ? "TITLE" : title;
+  const sampleTitle = title;
   const sized = (value: number | undefined, fallback: number) => {
     const requested = Math.max(1, Number(value) || fallback);
     const minimum = Math.min(requested, compact ? 8 : fallback >= 40 ? 18 : 10);

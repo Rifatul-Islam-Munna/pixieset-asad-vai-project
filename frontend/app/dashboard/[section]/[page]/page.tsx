@@ -13,6 +13,7 @@ const pages = [
   "library",
   "starred",
   "homepage",
+  "email-templates",
   "album-design",
   "blog",
   "bookings",
@@ -37,15 +38,16 @@ export default async function DashboardSectionPage({
   searchParams,
 }: {
   params: Promise<{ section: string; page: string }>;
-  searchParams: Promise<{ collectionId?: string }>;
+  searchParams: Promise<{ collectionId?: string; template?: string }>;
 }) {
   const { section, page } = await params;
-  await searchParams;
+  const { template } = await searchParams;
   if (!sections.includes(section)) notFound();
   if (section === "client-gallery" && page === "favorites") {
     redirect("/dashboard/client-gallery/collections");
   }
   if (!pages.includes(page)) notFound();
+  if (section === "store-gallery" && page === "email-templates") redirect("/dashboard/client-gallery/email-templates" + (template ? "?template=" + encodeURIComponent(template) : ""));
   if (section === "store-gallery" && page === "pricing") {
     redirect("/dashboard/store-gallery/products");
   }
@@ -54,6 +56,7 @@ export default async function DashboardSectionPage({
     <ClientDashboard
       section={section as DashboardSection}
       page={page as DashboardPage}
+      emailTemplateId={page === "email-templates" && typeof template === "string" ? template : undefined}
     />
   );
 }

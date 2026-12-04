@@ -16,6 +16,7 @@ type AutomationEmailDraft = {
   name: string;
   templateId: string;
   templateName: string;
+  studioName: string;
   subject: string;
   previewText: string;
   eyebrowText: string;
@@ -36,6 +37,7 @@ function draftFromAutomation(automation: MarketingAutomationRecord): AutomationE
     name: automation.name || "Automated email",
     templateId: automation.templateId || "custom",
     templateName: automation.templateName || "Automated email",
+    studioName: automation.studioName || "",
     subject: automation.subject || "",
     previewText: automation.previewText || "",
     eyebrowText: automation.eyebrowText || "",
@@ -70,6 +72,7 @@ export function AutomationEmailEditorDialog({ automation, emailTemplates, busy, 
       ...current,
       templateId: template.id,
       templateName: template.name,
+      studioName: template.studioName || "",
       subject: template.subject || template.title || current.subject,
       previewText: template.previewText || "",
       eyebrowText: template.eyebrowText || "",
@@ -115,6 +118,7 @@ export function AutomationEmailEditorDialog({ automation, emailTemplates, busy, 
           </div>
 
           <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Automation name</span><Input value={draft.name} onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} className="h-11 rounded-none" /></label>
+          <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Studio Name</span><Input value={draft.studioName} maxLength={120} placeholder="Use account branding" onChange={(event) => setDraft((value) => ({ ...value, studioName: event.target.value }))} className="h-11 rounded-none" /></label>
           <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Subject</span><Input value={draft.subject} onChange={(event) => setDraft((value) => ({ ...value, subject: event.target.value }))} className="h-11 rounded-none" /></label>
           <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Preview text</span><Input value={draft.previewText} onChange={(event) => setDraft((value) => ({ ...value, previewText: event.target.value }))} className="h-11 rounded-none" /></label>
           <label className="grid gap-2"><span className="text-xs font-bold uppercase tracking-[.14em] text-[#777]">Small heading / eyebrow</span><Input value={draft.eyebrowText} onChange={(event) => setDraft((value) => ({ ...value, eyebrowText: event.target.value }))} className="h-11 rounded-none" /></label>

@@ -61,6 +61,7 @@ describe('MarketingScheduleService automations', () => {
       cursorContactId: '',
       templateId: 'welcome',
       templateName: 'Welcome',
+      studioName: 'Saved Studio',
       subject: 'Hello',
       message: 'Thanks for subscribing',
     };
@@ -80,6 +81,7 @@ describe('MarketingScheduleService automations', () => {
     });
     expect(insert.recipientEmails).toEqual(['client@example.test']);
     expect(insert.recipientCategory).toBe('Wedding');
+    expect(insert.studioName).toBe('Saved Studio');
     expect(insert.status).toBe('scheduled');
     expect(insert.scheduledAt.getTime()).toBeGreaterThanOrEqual(updatedAt.getTime() + 60 * 60 * 1000);
     expect(automationModel.updateOne).toHaveBeenCalled();

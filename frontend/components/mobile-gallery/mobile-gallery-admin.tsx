@@ -2,11 +2,11 @@
 
 import { type DragEvent, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-product-switcher";
 import { useRouter } from "next/navigation";
 import { ReactSortable } from "react-sortablejs";
 import {
   ArrowLeft,
-  ChevronDown,
   Eye,
   GripVertical,
   Home,
@@ -21,7 +21,6 @@ import {
   Share2,
   ShoppingBag,
   Smartphone,
-  Store,
   Trash2,
   Upload,
   X,
@@ -47,27 +46,6 @@ import { FallbackImage } from "@/components/ui/fallback-image";
 type View = "apps" | "settings" | "editor" | "preview" | "share";
 type EditorTab = "photos" | "design" | "app-settings";
 
-const switcherItems = [
-  {
-    title: "Client Gallery",
-    text: "Better way to share, deliver, proof and sell",
-    href: "/dashboard/client-gallery",
-    accent: "from-[#0dc6b5] to-[#9de7de]",
-  },
-  {
-    title: "Store Gallery",
-    text: "Your online store for prints and downloads",
-    href: "/dashboard/store-gallery",
-    accent: "from-[#ff4f5d] to-[#ffc7cd]",
-  },
-  {
-    title: "Mobile Gallery App",
-    text: "Create installable mobile-first photo apps",
-    href: "/dashboard/mobile-gallery",
-    accent: "from-[#f5c421] to-[#ffe99a]",
-  },
-];
-
 export function MobileGalleryDashboard({ view, appId }: { view: View; appId?: string }) {
   const content = view === "apps"
     ? <AppsPage />
@@ -78,41 +56,10 @@ export function MobileGalleryDashboard({ view, appId }: { view: View; appId?: st
 }
 
 function TopBar({ active }: { active: "apps" | "settings" }) {
-  const [switcherOpen, setSwitcherOpen] = useState(false);
   return (
     <header className="border-b border-[#eceaf2] bg-white">
       <div className="flex h-[74px] items-center justify-between px-4 sm:px-8 lg:px-10">
-        <div className="relative min-w-0">
-          <button onClick={() => setSwitcherOpen((value) => !value)} className="flex min-w-0 items-center gap-3 font-semibold text-[#17151f]">
-            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#6337d8] text-white"><Smartphone className="size-4" /></span>
-            <span className="truncate">Mobile Gallery App</span><ChevronDown className="size-4 shrink-0" />
-          </button>
-          {switcherOpen && (
-            <div className="absolute left-0 top-12 z-50 w-[calc(100vw-2rem)] max-w-[350px] overflow-hidden rounded-[10px] border border-[#eceaf2] bg-white shadow-[0_22px_60px_rgba(32,20,70,.16)]">
-              <div className="p-3">
-                {switcherItems.map((item) => {
-                  const isActive = item.href === "/dashboard/mobile-gallery";
-                  return (
-                    <Link
-                      key={item.title}
-                      href={item.href}
-                      className={`flex gap-4 rounded-[8px] border px-3 py-4 transition ${isActive ? "border-[#d9cef8] bg-[#f3efff]" : "border-transparent hover:bg-[#f8f6ff]"}`}
-                    >
-                      <span className={`mt-1 grid size-10 shrink-0 place-items-center rounded-full text-white ${isActive ? "bg-[#6337d8]" : `bg-gradient-to-br ${item.accent}`}`}>
-                        {item.title === "Client Gallery" ? <LayoutGrid className="size-5" /> : item.title === "Store Gallery" ? <Store className="size-5" /> : <Smartphone className="size-5" />}
-                      </span>
-                      <span className="flex flex-col gap-1">
-                        <span className={`font-bold ${isActive ? "text-[#6337d8]" : "text-[#151515]"}`}>{item.title}</span>
-                        <span className="text-xs leading-5 text-[#777]">{item.text}</span>
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-              <div className="bg-[#f8f7fb] p-4 text-center"><Link href="/dashboard/client-gallery/dashboard" className="inline-flex items-center gap-2 text-sm text-[#4e3bbd]"><LayoutGrid className="size-4" />View Dashboard</Link></div>
-            </div>
-          )}
-        </div>
+        <DashboardProductSwitcher active="mobile-gallery" />
 
       </div>
       <nav className="overflow-x-auto border-t border-[#f1eff5] px-4 sm:px-8 lg:px-10">

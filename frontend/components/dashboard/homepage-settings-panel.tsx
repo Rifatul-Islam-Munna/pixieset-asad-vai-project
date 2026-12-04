@@ -1,6 +1,7 @@
 "use client";
 
 import { confirmAction } from "@/lib/app-dialog";
+import { homepageSubdomainError, suggestHomepageSubdomain } from "@/lib/homepage-subdomain";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
@@ -69,6 +70,14 @@ export function HomepageSettingsPanel() {
   const [logoUploading, setLogoUploading] = useState(false);
   const [siteDrafts, setSiteDrafts] = useState<Record<string, Pick<HomepageSite, "name" | "slug">>>({});
   const [newSite, setNewSite] = useState({ name: "", slug: "" });
+  const [customSlug, setCustomSlug] = useState(false);
+  const [siteError, setSiteError] = useState("");
+  const newSlugError = homepageSubdomainError(newSite.slug.trim(), (record?.sites ?? []).map((site) => site.slug));
+  const creatingAllowed = Boolean(newSite.name.trim() && !newSlugError);
+  const updateNewSiteName = (name: string) => {
+    setSiteError("");
+    setNewSite((current) => ({ name, slug: customSlug ? current.slug : suggestHomepageSubdomain(name) }));
+  };
 
   useEffect(() => setOrigin(window.location.origin), []);
   useEffect(() => {
@@ -119,18 +128,20 @@ export function HomepageSettingsPanel() {
   const createSite = () => {
     const name = newSite.name.trim();
     const slug = newSite.slug.trim().toLowerCase();
-    if (!name || !slug) {
-      toast.error("Add a name and subdomain");
-      return;
-    }
+    if (!canCreateSubdomain || createSubdomain.isPending) return;
+    const error = !name ? "Enter a site name." : homepageSubdomainError(slug, (record?.sites ?? []).map((site) => site.slug));
+    if (error) { setSiteError(error); return; }
+    setSiteError("");
     createSubdomain.mutate(
       { name, slug },
       {
         onSuccess: () => {
           setNewSite({ name: "", slug: "" });
-          toast.success("Subdomain created");
+          setCustomSlug(false);
+          setSiteError("");
+          toast.success("Subdomain created. Open it from your public sites.");
         },
-        onError: (error) => toast.error(error.message),
+        onError: (error) => { setSiteError(error.message); toast.error(error.message); },
       },
     );
   };
@@ -233,14 +244,11 @@ export function HomepageSettingsPanel() {
           <p className="mt-2 text-sm text-[#667085]">Your public portfolio page shows only collections marked as Published.</p>
         </div>
         <div className="flex gap-3">
-          <button
-            type="button"
-            disabled={!record?.slug}
-            onClick={() => record?.slug && window.open(publicUrl, "_blank", "noopener,noreferrer")}
-            className="inline-flex h-11 items-center gap-2 border border-[#E8E5E1] bg-white px-5 text-sm font-bold disabled:opacity-50"
-          >
-            <ExternalLink className="size-4" />View Site
-          </button>
+          {record?.slug && (
+            <a href={publicUrl} target="_blank" rel="noopener noreferrer" className="inline-flex h-11 items-center gap-2 border border-[#E8E5E1] bg-white px-5 text-sm font-bold hover:text-[#6337d8]">
+              <ExternalLink className="size-4" />Open Homepage
+            </a>
+          )}
           <button
             type="button"
             disabled={update.isPending}
@@ -271,7 +279,11 @@ export function HomepageSettingsPanel() {
 
           <Section title="Homepage URL">
             <div className="flex min-h-14 items-center justify-between gap-3 border border-[#E8E5E1] bg-white px-5 py-3 shadow-[0_12px_34px_rgba(21,21,21,0.03)]">
-              <span className="min-w-0 truncate text-sm font-medium">{publicUrl}</span>
+              {record?.slug ? (
+                <a href={publicUrl} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-2 text-sm font-medium text-[#6337d8] hover:underline">
+                  <span className="break-all">{publicUrl}</span><ExternalLink className="size-4 shrink-0" />
+                </a>
+              ) : <span className="text-sm text-[#777]">{publicUrl}</span>}
               <button type="button" onClick={copyUrl} className="inline-flex shrink-0 items-center gap-2 text-sm font-bold text-[#6F57D9]">
                 {copied ? <Check className="size-4" /> : <Copy className="size-4" />}{copied ? "Copied" : "Copy"}
               </button>
@@ -317,9 +329,10 @@ export function HomepageSettingsPanel() {
                       </label>
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                      <button type="button" onClick={() => void navigator.clipboard.writeText(homepageUrl(origin, site.slug)).then(() => toast.success("Subdomain URL copied"))} className="min-w-0 truncate text-left text-xs font-semibold text-[#667085] hover:text-[#6F57D9]">
-                        {homepageUrl(origin, site.slug)}
-                      </button>
+                      <a href={homepageUrl(origin, site.slug)} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#6337d8] hover:underline">
+                        <span className="break-all">{homepageUrl(origin, site.slug)}</span><ExternalLink className="size-3.5 shrink-0" />
+                      </a>
+                      <button type="button" onClick={() => void navigator.clipboard.writeText(homepageUrl(origin, site.slug)).then(() => toast.success("Subdomain URL copied")).catch(() => toast.error("Could not copy URL"))} className="inline-flex items-center gap-1.5 text-xs font-bold text-[#6337d8]"><Copy className="size-3.5" />Copy</button>
                       <button type="button" onClick={() => saveSite(site)} disabled={updateSubdomain.isPending} className="inline-flex h-9 items-center gap-2 bg-[#1C1C1C] px-4 text-xs font-bold text-white disabled:opacity-50">
                         {updateSubdomain.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}Save
                       </button>
@@ -329,17 +342,27 @@ export function HomepageSettingsPanel() {
               })}
             </div>
 
-            <div className="border border-dashed border-[#CFC9E8] bg-[#FAF9FF] p-4">
-              <p className="text-sm font-bold">Add another subdomain</p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <input value={newSite.name} onChange={(event) => setNewSite((current) => ({ ...current, name: event.target.value }))} placeholder="Site name" disabled={!canCreateSubdomain} className="h-11 border border-[#E8E5E1] bg-white px-3 text-sm outline-none disabled:opacity-50" />
-                <input value={newSite.slug} onChange={(event) => setNewSite((current) => ({ ...current, slug: event.target.value.toLowerCase() }))} placeholder="new-subdomain" disabled={!canCreateSubdomain} className="h-11 border border-[#E8E5E1] bg-white px-3 text-sm outline-none disabled:opacity-50" />
+            <form onSubmit={(event) => { event.preventDefault(); createSite(); }} className="rounded-xl border border-[#e4ddfa] bg-[#faf9ff] p-5">
+              <div className="flex items-center gap-3">
+                <span className="grid size-10 shrink-0 place-items-center rounded-full bg-[#ede6ff] text-[#6337d8]"><Plus className="size-5" /></span>
+                <div><p className="text-sm font-bold">Create a new subdomain</p><p className="mt-1 text-xs text-[#667085]">Enter a name. We generate your website address automatically.</p></div>
               </div>
-              <button type="button" onClick={createSite} disabled={!canCreateSubdomain || createSubdomain.isPending} className="mt-3 inline-flex h-10 items-center gap-2 bg-[#6F57D9] px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
+              <div className="mt-4 grid gap-3">
+                <label className="grid gap-1.5 text-xs font-semibold">Site name
+                  <input value={newSite.name} onChange={(event) => updateNewSiteName(event.target.value)} maxLength={100} placeholder="e.g. Wedding Photography" disabled={!canCreateSubdomain || createSubdomain.isPending} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
+                </label>
+                <label className="grid gap-1.5 text-xs font-semibold">Subdomain
+                  <input value={newSite.slug} onChange={(event) => { setCustomSlug(true); setSiteError(""); setNewSite((current) => ({ ...current, slug: event.target.value.toLowerCase().trim() })); }} maxLength={63} placeholder="wedding-photography" disabled={!canCreateSubdomain || createSubdomain.isPending} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
+                </label>
+                {newSite.slug && <p className="break-all rounded-md bg-white p-3 text-xs text-[#6337d8]"><span className="mb-1 block font-semibold text-[#667085]">Your new address</span>{homepageUrl(origin, newSite.slug)}</p>}
+                {(siteError || (newSite.slug && newSlugError)) && <p role="alert" className="text-xs text-red-600">{siteError || newSlugError}</p>}
+              </div>
+              <button type="submit" disabled={!canCreateSubdomain || !creatingAllowed || createSubdomain.isPending} className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-md bg-[#6337d8] px-4 text-sm font-semibold text-white hover:bg-[#542bc2] disabled:cursor-not-allowed disabled:opacity-50">
                 {createSubdomain.isPending ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
                 {canCreateSubdomain ? "Create subdomain" : "Plan limit reached"}
               </button>
-            </div>
+              {!canCreateSubdomain && <p className="mt-2 text-xs text-[#667085]">Upgrade your plan to add more public sites.</p>}
+            </form>
             <HelpText>Subdomain limits come from the account plan. You can rename a subdomain anytime; gallery assignments use stable IDs so renaming does not move or lose galleries.</HelpText>
           </Section>
 
@@ -494,7 +517,7 @@ export function HomepageSettingsPanel() {
 function homepageUrl(origin: string, slug: string) {
   const configuredRoot = process.env.NEXT_PUBLIC_ROOT_DOMAIN?.trim();
   const rootDomain = configuredRoot?.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  if (!rootDomain) return `${origin}/home/${slug}`;
+  if (!rootDomain || /^localhost(:\d+)?$/.test(rootDomain)) return `${origin}/home/${encodeURIComponent(slug)}`;
   const protocol = configuredRoot?.startsWith("http://") || origin.startsWith("http://") ? "http" : "https";
   return `${protocol}://${slug}.${rootDomain}`;
 }

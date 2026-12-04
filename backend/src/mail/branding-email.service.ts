@@ -136,9 +136,12 @@ export class BrandingEmailService {
       cc?: string | string[];
       bcc?: string | string[];
       replyTo?: string;
+      studioName?: string;
     },
   ) {
-    const brand = await this.loadBrandData(payload.userId);
+    const savedBrand = await this.loadBrandData(payload.userId);
+    const studioName = resolveSenderName(payload.studioName);
+    const brand = studioName ? { ...savedBrand, brandText: studioName } : savedBrand;
     const { html, attachments } = await this.renderWithInlineAssets(payload, brand);
     return this.mailService.send({
       to: payload.to,

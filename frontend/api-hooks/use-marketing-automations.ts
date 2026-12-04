@@ -13,6 +13,7 @@ export type MarketingAutomationRecord = {
   delayMinutes: number;
   templateId: string;
   templateName: string;
+  studioName?: string;
   titleText?: string;
   subject: string;
   previewText?: string;
@@ -42,6 +43,7 @@ export type CreateMarketingAutomationPayload = {
   includeExistingContacts?: boolean;
   templateId: string;
   templateName: string;
+  studioName?: string;
   titleText?: string;
   subject: string;
   previewText?: string;

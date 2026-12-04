@@ -12,6 +12,7 @@ export type MarketingScheduleRecord = {
   recipientCategory?: string;
   templateId: string;
   templateName: string;
+  studioName?: string;
   subject: string;
   collectionId?: string;
   collectionName?: string;
@@ -32,6 +33,7 @@ export type CreateMarketingSchedulePayload = {
   recipientCategory?: string;
   templateId: string;
   templateName: string;
+  studioName?: string;
   titleText?: string;
   subject: string;
   previewText?: string;
