@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MKL_NUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1 \
     ORT_NUM_THREADS=3 \
-    MODEL_PRECISION=fp16
+    MODEL_PRECISION=fp32
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

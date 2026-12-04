@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import logging
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +26,19 @@ def fp16_model_path(source: str | Path) -> Path:
     if target.is_file():
         return target
 
-    model = float16.convert_float_to_float16(onnx.load(str(source)), keep_io_types=True)
+    # Converter emits one warning per tiny weight. Count only its known
+    # precision-clipping warnings, without hiding unrelated conversion errors.
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always", UserWarning)
+        model = float16.convert_float_to_float16(onnx.load(str(source)), keep_io_types=True)
+    clipped = 0
+    for warning in recorded:
+        if warning.category is UserWarning and "the float32 number" in str(warning.message) and "will be truncated" in str(warning.message):
+            clipped += 1
+        else:
+            warnings.showwarning(warning.message, warning.category, warning.filename, warning.lineno)
+    if clipped:
+        logging.getLogger("uvicorn.error").warning("FP16 conversion: %s small/large constant clipping warnings for %s; original FP32 graph preserved", clipped, source.name)
     onnx.checker.check_model(model)
     cache.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(suffix=".onnx", dir=cache)

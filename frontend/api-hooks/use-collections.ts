@@ -41,7 +41,7 @@ export type CollectionRecord = {
   homepageSiteIds?: string[];
   faceReindexRequestedAt?: string;
   faceReindexCompletedAt?: string;
-  faceReindexStatus?: "queued" | "processing" | "completed" | "";
+  faceReindexStatus?: "preparing" | "queued" | "processing" | "completed" | "";
   imageCacheStatus?: "" | "warming" | "ready";
   imageCacheVersion?: number;
   imageCacheReadyAt?: string;
@@ -264,7 +264,7 @@ export function useCollections() {
   return { collectionsQuery, createCollection, updateCollection, deleteCollection, duplicateCollection };
 }
 
-export function useCollectionDetail(collectionId?: string) {
+export function useCollectionDetail(collectionId?: string, includeFaceReindexStatus = false) {
   const queryClient = useQueryClient();
   type CollectionDetailRecord = CollectionRecord & {
     images: CollectionImageRecord[];
@@ -332,9 +332,32 @@ export function useCollectionDetail(collectionId?: string) {
     refetchInterval: (query) => {
       const faceStatus = query.state.data?.data?.faceReindexStatus;
       const cacheStatus = query.state.data?.data?.imageCacheStatus;
-      return faceStatus === "queued" || faceStatus === "processing" || cacheStatus === "warming"
+      return faceStatus === "preparing" || faceStatus === "queued" || faceStatus === "processing" || cacheStatus === "warming"
         ? 10_000
         : false;
+    },
+    refetchIntervalInBackground: false,
+  });
+
+  const faceReindexStatusQuery = useQuery({
+    enabled: Boolean(collectionId) && includeFaceReindexStatus,
+    queryKey: ["collections", collectionId, "face-reindex-status"],
+    queryFn: () => GetRequestNormal<ListResponse<{
+      status: "preparing" | "queued" | "processing" | "completed" | "";
+      requestedAt?: string;
+      completedAt?: string;
+      nextAllowedAt: string | null;
+      cooldownMinutes: number;
+      totalImages: number;
+      indexedImages: number;
+      missingImages: number;
+      retryingImages: number;
+      failedImages: number;
+      lastIndexedAt?: string;
+    }>>("/collections/" + encodeURIComponent(collectionId || "") + "/face-reindex-status"),
+    refetchInterval: (query) => {
+      const value = query.state.data?.data;
+      return value?.status === "preparing" || value?.status === "queued" || value?.status === "processing" ? 3000 : 10000;
     },
     refetchIntervalInBackground: false,
   });
@@ -797,6 +820,7 @@ export function useCollectionDetail(collectionId?: string) {
           images: number;
           requestedAt: string;
           nextAllowedAt: string;
+          cooldownMinutes: number;
           ready: boolean;
         };
         message: string;
@@ -843,6 +867,7 @@ export function useCollectionDetail(collectionId?: string) {
   return {
     collectionQuery,
     processingStatusQuery,
+    faceReindexStatusQuery,
     updateCollection,
     addSet,
     renameCollectionSet,

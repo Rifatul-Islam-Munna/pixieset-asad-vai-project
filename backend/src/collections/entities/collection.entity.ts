@@ -66,8 +66,8 @@ export class Collection {
   @Prop({ index: true })
   faceIndexPriorityAt?: Date;
 
-  @Prop({ type: String, enum: ['', 'queued', 'processing', 'completed'], default: '' })
-  faceReindexStatus?: 'queued' | 'processing' | 'completed' | '';
+  @Prop({ type: String, enum: ['', 'preparing', 'queued', 'processing', 'completed'], default: '', index: true })
+  faceReindexStatus?: 'preparing' | 'queued' | 'processing' | 'completed' | '';
 
   @Prop({ type: String, enum: ['', 'warming', 'ready'], default: '', index: true })
   imageCacheStatus?: '' | 'warming' | 'ready';

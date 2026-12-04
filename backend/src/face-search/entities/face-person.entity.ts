@@ -32,6 +32,9 @@ export class FacePerson {
   @Prop({ type: Object })
   representativeBox?: { x: number; y: number; width: number; height: number };
 
+  @Prop()
+  representativeQuality?: number;
+
   @Prop({ default: 0 })
   faceCount: number;
 

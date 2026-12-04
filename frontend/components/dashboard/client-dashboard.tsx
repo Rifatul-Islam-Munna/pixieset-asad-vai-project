@@ -15,7 +15,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { PageHelp } from "@/components/dashboard/dashboard-help";
-import { collectionMarketingHelp } from "@/lib/dashboard-help";
+import { collectionMarketingHelp, dashboardHelpForPath } from "@/lib/dashboard-help";
 import { collectionEmailAudience, selectedAudienceEmails, type CollectionAudience, type CollectionCampaignScope } from "@/lib/collection-email-audience";
 import { SearchableCollectionPicker } from "@/components/dashboard/searchable-collection-picker";
 import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-product-switcher";
@@ -3384,6 +3384,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
           <button onClick={onClose} aria-label="Back">
             <ArrowLeft className="size-5 text-[#777]" />
           </button>
+          <PageHelp content={dashboardHelpForPath("/dashboard/client-gallery/marketing", true)} />
           <h1 className="min-w-0 flex-1 truncate text-base font-bold sm:text-lg">{campaignTemplate}</h1>
           <span className="rounded-full bg-[#f3f3f3] px-5 py-2 text-xs font-bold text-[#777]">
             DRAFT
@@ -13855,6 +13856,7 @@ function CollectionDetailView({
   const {
     collectionQuery,
     processingStatusQuery,
+    faceReindexStatusQuery,
     updateCollection,
     addSet,
     renameCollectionSet,
@@ -13868,7 +13870,7 @@ function CollectionDetailView({
     moveImages,
     copyMoveImage,
     reindexFaces,
-  } = useCollectionDetail(collectionId);
+  } = useCollectionDetail(collectionId, true);
   const activityQuery = useCollectionActivity(collectionId);
   const activityActions = useCollectionActivityActions(collectionId);
   const collections = collectionsQuery.data?.data ?? [];
@@ -13889,14 +13891,25 @@ function CollectionDetailView({
         isMain: true,
       }];
   const backgroundProcessing = processingStatusQuery.data?.data;
-  const faceReindexRequestedAtMs = collection?.faceReindexRequestedAt
-    ? new Date(collection.faceReindexRequestedAt).getTime()
-    : 0;
-  const faceReindexNextAllowedAtMs = faceReindexRequestedAtMs
-    ? faceReindexRequestedAtMs + 24 * 60 * 60 * 1000
-    : 0;
-  const faceReindexOnCooldown =
-    faceReindexNextAllowedAtMs > 0 && Date.now() < faceReindexNextAllowedAtMs;
+  const faceReindexInfo = faceReindexStatusQuery.data?.data;
+  const faceReindexStatus = faceReindexInfo?.status ?? collection?.faceReindexStatus ?? "";
+  const faceReindexNextAllowedAtMs = faceReindexInfo?.nextAllowedAt
+    ? new Date(faceReindexInfo.nextAllowedAt).getTime() : 0;
+  const [faceReindexClock, setFaceReindexClock] = useState(Date.now);
+  useEffect(() => {
+    setFaceReindexClock(Date.now());
+    if (faceReindexNextAllowedAtMs <= Date.now()) return;
+    const timer = window.setTimeout(() => setFaceReindexClock(Date.now()), Math.min(2147483647, faceReindexNextAllowedAtMs - Date.now() + 100));
+    return () => window.clearTimeout(timer);
+  }, [faceReindexNextAllowedAtMs]);
+  const faceReindexOnCooldown = faceReindexNextAllowedAtMs > faceReindexClock;
+  const cooldownMinutes = faceReindexInfo?.cooldownMinutes;
+  const faceReindexCooldownLabel = cooldownMinutes === undefined ? "" :
+    cooldownMinutes === 0 ? "No request cooldown" :
+    cooldownMinutes >= 60 && cooldownMinutes % 60 === 0 ? String(cooldownMinutes / 60) + " hour" + (cooldownMinutes === 60 ? "" : "s") :
+    String(cooldownMinutes) + " minute" + (cooldownMinutes === 1 ? "" : "s");
+  const faceReindexActive = ["preparing", "queued", "processing"].includes(faceReindexStatus);
+  const faceReindexPercent = faceReindexInfo?.totalImages ? Math.min(100, Math.round(faceReindexInfo.indexedImages / faceReindexInfo.totalImages * 100)) : 0;
   const savedPreferences = collectionPreferencesFromGlobal(
     preferenceSettings.data?.data?.[0]?.data as
       Partial<PreferenceSettings> | undefined,
@@ -15943,6 +15956,7 @@ function CollectionDetailView({
           </div>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 text-sm md:w-auto md:shrink-0 md:flex-nowrap md:gap-5 lg:gap-8">
+          <PageHelp content={dashboardHelpForPath("/dashboard/client-gallery/collections/detail")} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -18313,29 +18327,33 @@ function CollectionDetailView({
                               <p className="text-sm font-semibold text-[#222]">
                                 Background face indexing
                               </p>
-                              {collection?.faceReindexStatus &&
-                                collection.faceReindexStatus !== "completed" && (
+                              {faceReindexStatus &&
+                                faceReindexStatus !== "completed" && (
                                   <span className="rounded-full bg-[#f1ebff] px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[#6337d8]">
-                                    {collection.faceReindexStatus}
+                                    {faceReindexStatus}
                                   </span>
                                 )}
-                              {collection?.faceReindexStatus === "completed" && (
+                              {faceReindexStatus === "completed" && (
                                 <span className="rounded-full bg-[#e8f8f3] px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[#087f6c]">
                                   Indexed
                                 </span>
                               )}
                             </div>
                             <p className="mt-2 max-w-xl text-sm leading-6 text-[#666]">
-                              Re-scan every photo in this gallery for faces. Work is
-                              queued and processed slowly in the background so gallery
-                              traffic and uploads stay responsive.
+                              Re-scan every photo in this gallery. Manual re-index jobs are prioritized and run in bounded batches to keep the server responsive.
                             </p>
                             <p className="mt-2 text-xs font-medium text-[#888]">
-                              One manual re-index request is allowed every 24 hours.
+                              {faceReindexCooldownLabel ? "Request cooldown: " + faceReindexCooldownLabel + "." : "Loading server cooldown settings..."}
                               {faceReindexOnCooldown && faceReindexNextAllowedAtMs > 0
                                 ? ` Available again ${format(new Date(faceReindexNextAllowedAtMs), "PPp")}.`
                                 : ""}
+                              {faceReindexStatusQuery.isError && <button type="button" className="ml-2 underline" onClick={() => void faceReindexStatusQuery.refetch()}>Retry status</button>}
                             </p>
+                            {faceReindexInfo && <div className="mt-4 space-y-2">
+                              <div className="flex items-center justify-between gap-2 text-xs font-semibold"><span>{faceReindexStatus === "preparing" ? "Preparing rebuild..." : faceReindexInfo.indexedImages + " / " + faceReindexInfo.totalImages + " photos indexed"}</span><span>{faceReindexStatus === "preparing" ? "0%" : faceReindexPercent + "%"}</span></div>
+                              <div className="h-2 overflow-hidden rounded-full bg-[#eee]" role="progressbar" aria-label="Face reindex progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={faceReindexStatus === "preparing" ? 0 : faceReindexPercent}><div className="h-full rounded-full bg-[#6337d8] transition-all" style={{ width: (faceReindexStatus === "preparing" ? 0 : faceReindexPercent) + "%" }} /></div>
+                              {faceReindexInfo.retryingImages > 0 && <p className="text-xs text-amber-700">{faceReindexInfo.retryingImages} photos awaiting retry. Failed scans are not counted as indexed.</p>}
+                            </div>}
                           </div>
                           <Button
                             type="button"
@@ -18343,12 +18361,16 @@ function CollectionDetailView({
                             className="h-11 shrink-0 rounded-none px-4"
                             disabled={
                               reindexFaces.isPending ||
+                              faceReindexStatusQuery.isLoading ||
+                              !faceReindexInfo ||
                               faceReindexOnCooldown ||
                               advancedFaceSearchAccess.locked
                             }
                             onClick={async () => {
+                              if (faceReindexActive && !(await confirmAction("Restart this gallery's face re-index? The current scan can finish, then the gallery index will rebuild from the beginning."))) return;
                               try {
                                 const response = await reindexFaces.mutateAsync();
+                                await faceReindexStatusQuery.refetch();
                                 toast.success(
                                   response?.message ??
                                     "Face re-index queued in the background.",
@@ -18372,7 +18394,7 @@ function CollectionDetailView({
                               ? "Queuing..."
                               : faceReindexOnCooldown
                                 ? "Re-index locked"
-                                : "Re-index Faces"}
+                                : faceReindexActive ? "Restart Re-index" : "Re-index Faces"}
                           </Button>
                         </div>
                         {advancedFaceSearchAccess.locked && (

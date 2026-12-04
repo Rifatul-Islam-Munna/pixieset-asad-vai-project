@@ -26,6 +26,7 @@ type IndexedImage = Pick<
   | 'width'
   | 'height'
 > & { _id?: unknown };
+type FaceQuality = { minPixels: number; confidence: number; sharpness: number; visibleFraction: number };
 type FacePoint = {
   id: string | number;
   score?: number;
@@ -38,15 +39,17 @@ type FacePoint = {
     identityKey?: string;
     faceIndex?: number;
     referenceVersion?: string;
+    quality?: FaceQuality;
     box?: { x: number; y: number; width: number; height: number };
   };
 };
 type DetectedFace = {
   vector: number[];
+  quality?: FaceQuality;
   box: { x: number; y: number; width: number; height: number };
 };
 type AssignedFace = DetectedFace & { personId: string; identityKey: string };
-type IdentityCandidate = { identityKey: string; centroid: number[]; faceCount: number; representativeArea: number };
+type IdentityCandidate = { identityKey: string; centroid: number[]; faceCount: number; representativeArea: number; representativeQuality?: number };
 type PersonCandidate = IdentityCandidate & { personKey: string };
 const IDENTITY_CACHE_LIMIT = 1024;
 type FaceGroup = {
@@ -63,7 +66,9 @@ const DEFAULT_INSIGHT_COLLECTION = 'album_faces_insightface';
 const FACE_INDEX_VERSION = 9;
 const MIN_SIDEBAR_PHOTOS = 2;
 const FACE_SEARCH_POLICY_VERSION = 2;
-const DEFAULT_FACE_REINDEX_COOLDOWN_HOURS = 24;
+const DEFAULT_FACE_REINDEX_COOLDOWN_MINUTES = 1440;
+
+class FaceSourceFetchError extends Error {}
 
 /**
  * Face indexing/search service.
@@ -132,105 +137,65 @@ export class FaceSearchService implements OnModuleInit {
         return;
       }
 
-      const now = new Date();
-      const pendingFilter = {
-        mediaType: { $ne: 'video' },
-        $and: [
-          {
-            $or: [
-              { faceIndexedAt: { $exists: false } },
-              { faceIndexVersion: { $ne: FACE_INDEX_VERSION } },
-            ],
-          },
-          {
-            $or: [
-              { faceIndexNextAttemptAt: { $exists: false } },
-              { faceIndexNextAttemptAt: { $lte: now } },
-            ],
-          },
-        ],
-      } as Record<string, unknown>;
+      const started = Date.now();
+      const batchSize = Math.floor(this.configNumber('FACE_BACKGROUND_BATCH_SIZE', 4, 1, 32));
+      const batchBudget = this.configNumber('FACE_BACKGROUND_BATCH_MAX_MS', 20000, 1000, 120000);
+      for (let processed = 0; processed < batchSize; processed++) {
+        if (processed && Date.now() - started >= batchBudget) break;
+        const now = new Date();
+        // Only the durable worker prepares the rebuild, between image scans.
+        const preparation = await this.collectionModel.findOne({ faceReindexStatus: 'preparing' })
+          .sort({ faceReindexRequestedAt: 1 }).select('_id faceReindexRequestedAt').lean();
+        if (preparation) {
+          await this.prepareCollectionFaceReindex(String(preparation._id), preparation.faceReindexRequestedAt);
+        }
 
-      // Give recently opened face panels priority without increasing
-      // concurrency. This is important for old galleries: they no longer sit
-      // behind months of unrelated global backlog while the visitor waits.
-      const recentCollections = await this.collectionModel
-        .find({
-          faceIndexPriorityAt: {
-            $gte: new Date(now.getTime() - 10 * 60 * 1000),
-          },
-        })
-        .sort({ faceIndexPriorityAt: -1 })
-        .limit(12)
-        .select('_id')
-        .lean();
-      const recentCollectionIds = recentCollections.map((item) =>
-        String(item._id),
-      );
-
-      let image = recentCollectionIds.length
-        ? await this.imageModel
-            .findOne({
-              ...pendingFilter,
-              collectionId: { $in: recentCollectionIds },
-            })
-            .sort({ faceIndexNextAttemptAt: 1, createdAt: 1 })
-            .select('+originalObjectKey')
-            .lean()
-        : null;
-
-      if (!image) {
-        image = await this.imageModel
-          .findOne(pendingFilter)
-          .sort({ faceIndexNextAttemptAt: 1, createdAt: 1 })
-          .select('+originalObjectKey')
-          .lean();
+        const pendingFilter: Record<string, any> = {
+          mediaType: { $ne: 'video' },
+          $and: [
+            { $or: [{ faceIndexedAt: { $exists: false } }, { faceIndexVersion: { $ne: FACE_INDEX_VERSION } }] },
+            { $or: [{ faceIndexNextAttemptAt: { $exists: false } }, { faceIndexNextAttemptAt: { $lte: now } }] },
+          ],
+        };
+        const activeCollections = await this.collectionModel.find({
+          faceReindexStatus: { $in: ['queued', 'processing'] },
+        }).sort({ faceReindexRequestedAt: 1 }).limit(32).select('_id').lean();
+        const activeIds = activeCollections.map(item => String(item._id));
+        const recentCollections = await this.collectionModel.find({
+          faceIndexPriorityAt: { $gte: new Date(now.getTime() - 10 * 60 * 1000) },
+        }).sort({ faceIndexPriorityAt: -1 }).limit(12).select('_id').lean();
+        const recentIds = recentCollections.map(item => String(item._id));
+        const preparingCollections = await this.collectionModel.find({ faceReindexStatus: 'preparing' }).select('_id').lean();
+        const blocked = preparingCollections.map(item => String(item._id));
+        const pick = (ids?: string[]) => this.imageModel.findOne({
+          ...pendingFilter,
+          collectionId: { ...(ids ? { $in: ids } : {}), $nin: blocked },
+        }).sort({ faceIndexNextAttemptAt: 1, createdAt: 1 }).select('+originalObjectKey').lean();
+        let image = activeIds.length ? await pick(activeIds) : null;
+        if (!image && recentIds.length) image = await pick(recentIds);
+        if (!image) image = await pick();
+        if (!image) {
+          await this.finishCompletedReindexCollections();
+          this.nextBackgroundSweepAt = Date.now() + 5000;
+          break;
+        }
+        const collectionId = String(image.collectionId);
+        if ((image as any).faceIndexedAt && Number((image as any).faceIndexVersion ?? 0) !== FACE_INDEX_VERSION) {
+          await this.prepareCollectionFaceReindex(collectionId);
+        }
+        await this.collectionModel.updateOne({ _id: image.collectionId, faceReindexStatus: 'queued' }, { $set: { faceReindexStatus: 'processing' } });
+        const scanStarted = Date.now();
+        const faces = await this.indexImage(image as IndexedImage, activeIds.includes(collectionId) || recentIds.includes(collectionId));
+        this.logger.log('Face index image=' + String(image._id) + ' elapsedMs=' + (Date.now() - scanStarted) + ' faces=' + faces);
+        await this.finishCompletedReindexCollections(collectionId);
       }
-
-      if (!image) {
-        await this.finishCompletedReindexCollections();
-        // Empty queues should stay very cheap. The 250 ms timer only makes the
-        // worker react quickly while work exists; it does not poll MongoDB four
-        // times per second forever.
-        this.nextBackgroundSweepAt = Date.now() + 5_000;
-        return;
-      }
-
-      const collectionId = String(image.collectionId);
-      if (
-        (image as any).faceIndexedAt &&
-        Number((image as any).faceIndexVersion ?? 0) !== FACE_INDEX_VERSION
-      ) {
-        await this.deleteCollectionFaces(collectionId);
-        await this.imageModel.updateMany(
-          { collectionId, mediaType: { $ne: 'video' } },
-          {
-            $set: { faceCount: 0, faceIndexAttempts: 0, faceIndexLastError: '' },
-            $unset: {
-              faceIndexedAt: 1,
-              faceIndexVersion: 1,
-              faceIndexNextAttemptAt: 1,
-            },
-          },
-        );
-      }
-
-      await this.collectionModel.updateOne(
-        { _id: image.collectionId, faceReindexStatus: 'queued' },
-        { $set: { faceReindexStatus: 'processing' } },
-      );
-      await this.indexImage(
-        image as IndexedImage,
-        recentCollectionIds.includes(collectionId),
-      );
-      await this.finishCompletedReindexCollections(String(image.collectionId));
     } catch (error) {
       this.nextBackgroundSweepAt = Date.now() + 2_000;
       this.logger.warn(
         `Background face index tick failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
-      this.nextBackgroundSweepAt = Math.max(this.nextBackgroundSweepAt, Date.now() + 5_000);
+      this.nextBackgroundSweepAt = Math.max(this.nextBackgroundSweepAt, Date.now() + this.configNumber('FACE_BACKGROUND_SWEEP_GAP_MS', 100, 0, 30000));
       this.backgroundSweepRunning = false;
       releaseBackgroundWork();
     }
@@ -293,9 +258,13 @@ export class FaceSearchService implements OnModuleInit {
       // out of the API process RAM.
       faces = await this.extractFacesFromImageUrl(sourceUrl);
     } catch (error) {
-      this.logger.warn(
-        `Direct face-model URL scan failed for ${imageId}; falling back to byte upload: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const message = error instanceof Error ? error.message : String(error);
+      if (!(error instanceof FaceSourceFetchError)) {
+        await this.markFaceIndexFailure(imageId, message);
+        this.logger.warn('Face URL scan failed without duplicate inference for ' + imageId + ': ' + message);
+        return 0;
+      }
+      this.logger.warn('Face source fetch failed for ' + imageId + '; trying byte upload: ' + message);
     }
 
     if (faces === undefined) {
@@ -331,16 +300,10 @@ export class FaceSearchService implements OnModuleInit {
       return 0;
     }
 
-    const assignedFaces = await this.assignPersonIds(
-      String(image.userId),
-      collectionId,
-      imageId,
-      image.url,
-      faces,
-    );
-
-    const referenceVersion = randomUUID();
+    let assignedFaces: AssignedFace[];
     try {
+      assignedFaces = await this.assignPersonIds(String(image.userId), collectionId, imageId, image.url, faces);
+      const referenceVersion = randomUUID();
       await this.qdrant!.upsert(this.vectorCollection(), {
         wait: true,
         points: assignedFaces.map((face, index) => ({
@@ -355,28 +318,24 @@ export class FaceSearchService implements OnModuleInit {
             faceIndex: index,
             referenceVersion,
             box: face.box,
+            ...(face.quality ? { quality: face.quality } : {}),
           },
         })),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`Qdrant upsert failed for ${imageId}: ${message}`);
-      this.ready = false;
+      this.logger.warn('Face index persistence failed for ' + imageId + ': ' + message);
 
-      // Person counters were already updated while assigning IDs. Reset this
-      // collection and let the slow background sweep rebuild it cleanly instead
-      // of counting the same face again on the next retry.
-      await this.deleteCollectionFaces(collectionId).catch(() => undefined);
-      await this.imageModel
-        .updateMany(
-          { collectionId, mediaType: { $ne: 'video' } },
-          {
-            $unset: { faceIndexedAt: 1, faceIndexVersion: 1 },
-            $set: { faceCount: 0 },
-          },
-        )
-        .catch(() => undefined);
-      await this.markFaceIndexFailure(imageId, `vector store failed: ${message}`);
+      this.identityCache.delete(String(image.userId));
+      this.ready = false;
+      // A persistence failure may leave partial grouping writes. Queue a clean
+      // rebuild instead of continuing with inconsistent derived metadata.
+      const now = new Date();
+      await this.collectionModel.updateOne({ _id: collectionId, faceReindexStatus: { $ne: 'preparing' } }, {
+        $set: { faceReindexStatus: 'preparing', faceReindexRequestedAt: now, faceIndexPriorityAt: now },
+        $unset: { faceReindexCompletedAt: 1 },
+      }).catch(() => undefined);
+      await this.markFaceIndexFailure(imageId, 'face persistence failed: ' + message);
       return 0;
     }
 
@@ -408,7 +367,7 @@ export class FaceSearchService implements OnModuleInit {
         $inc: { faceIndexAttempts: 1 },
         $set: {
           faceIndexLastError: String(reason || 'Face indexing failed').slice(0, 500),
-          faceIndexNextAttemptAt: new Date(Date.now() + 15 * 60 * 1000),
+          faceIndexNextAttemptAt: new Date(Date.now() + this.configNumber('FACE_INDEX_RETRY_DELAY_MS', 60000, 1000, 3600000)),
         },
       },
     );
@@ -478,26 +437,15 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   async reindexCollectionFaces(collectionId: string) {
-    if (!(await this.ensureReady())) {
-      throw new BadRequestException('Face search is not ready');
-    }
-
-    await this.deleteCollectionFaces(collectionId);
-
-    let imageCount = 0;
-    let faces = 0;
-    const cursor = this.imageModel
-      .find({ collectionId, mediaType: { $ne: 'video' } })
-      .select('+originalObjectKey')
-      .lean()
-      .cursor();
-    for await (const image of cursor) {
-      // Stream rows instead of holding a whole large collection in RAM.
-      faces += await this.indexImage(image as IndexedImage);
-      imageCount += 1;
-    }
-
-    return { collectionId, images: imageCount, faces };
+    if (!(await this.ensureReady()) || !this.qdrant) throw new BadRequestException('Face search is not ready');
+    const now = new Date();
+    const result = await this.collectionModel.updateOne({ _id: collectionId }, {
+      $set: { faceReindexRequestedAt: now, faceReindexStatus: 'preparing', faceIndexPriorityAt: now },
+      $unset: { faceReindexCompletedAt: 1 },
+    });
+    if (!result.matchedCount) throw new NotFoundException('Collection not found');
+    const images = await this.imageModel.countDocuments({ collectionId, mediaType: { $ne: 'video' } });
+    return { collectionId, queued: true, images, faces: 0 };
   }
 
   async requestCollectionFaceReindex(userId: string, collectionId: string) {
@@ -519,13 +467,7 @@ export class FaceSearchService implements OnModuleInit {
       throw new BadRequestException('Face search is not ready. Retry when the model and vector database are online.');
     }
 
-    const cooldownHours = this.configNumber(
-      'FACE_REINDEX_COOLDOWN_HOURS',
-      DEFAULT_FACE_REINDEX_COOLDOWN_HOURS,
-      24,
-      30,
-    );
-    const cooldownMs = cooldownHours * 60 * 60 * 1000;
+    const cooldownMs = this.reindexCooldownMs();
     const now = new Date();
     const cutoff = new Date(now.getTime() - cooldownMs);
 
@@ -542,7 +484,8 @@ export class FaceSearchService implements OnModuleInit {
         {
           $set: {
             faceReindexRequestedAt: now,
-            faceReindexStatus: 'queued',
+            faceReindexStatus: 'preparing',
+            faceIndexPriorityAt: now,
           },
           $unset: { faceReindexCompletedAt: 1 },
         },
@@ -568,45 +511,50 @@ export class FaceSearchService implements OnModuleInit {
       );
     }
 
-    // A failed vector cleanup must not silently start a mixed old/new index.
-    try {
-      await this.deleteCollectionFaces(collectionId, true);
-    } catch (error) {
-      const $set: Record<string, any> = {};
-      const $unset: Record<string, 1> = {};
-      for (const key of ['faceReindexRequestedAt', 'faceReindexCompletedAt', 'faceReindexStatus'] as const) {
-        if (collection[key] === undefined) $unset[key] = 1;
-        else $set[key] = collection[key];
-      }
-      await this.collectionModel.updateOne({ _id: collectionId, userId, faceReindexRequestedAt: now }, { $set, $unset });
-      this.logger.warn(`Face re-index cleanup failed for ${collectionId}: ${error instanceof Error ? error.message : String(error)}`);
-      throw new BadRequestException('Face re-index could not be prepared. Please retry.');
-    }
-
-    const reset = await this.imageModel.updateMany(
-      { collectionId, mediaType: { $ne: 'video' } },
-      {
-        $set: {
-          faceCount: 0,
-          faceIndexAttempts: 0,
-          faceIndexLastError: '',
-        },
-        $unset: {
-          faceIndexedAt: 1,
-          faceIndexVersion: 1,
-          faceIndexNextAttemptAt: 1,
-        },
-      },
-    );
-
+    // Worker serializes cleanup and scans. No original storage objects are removed.
+    const images = await this.imageModel.countDocuments({ collectionId, mediaType: { $ne: 'video' } });
     return {
-      collectionId,
-      queued: true,
-      images: Number(reset.modifiedCount ?? 0),
+      collectionId, queued: true, images,
       requestedAt: now,
       nextAllowedAt: new Date(now.getTime() + cooldownMs),
+      cooldownMinutes: cooldownMs / 60000,
       ready: Boolean(this.ready && this.qdrant),
     };
+  }
+
+  private reindexCooldownMs() {
+    const minutes = this.configService.get<string>('FACE_REINDEX_COOLDOWN_MINUTES');
+    if (minutes !== undefined && minutes !== null && String(minutes).trim() !== '') {
+      return this.configNumber('FACE_REINDEX_COOLDOWN_MINUTES', DEFAULT_FACE_REINDEX_COOLDOWN_MINUTES, 0, 43200) * 60000;
+    }
+    return this.configNumber('FACE_REINDEX_COOLDOWN_HOURS', 24, 0, 720) * 3600000;
+  }
+
+  async getCollectionFaceReindexStatus(userId: string, collectionId: string) {
+    const collection = await this.collectionModel.findOne({ _id: collectionId, userId })
+      .select('faceReindexStatus faceReindexRequestedAt faceReindexCompletedAt').lean();
+    if (!collection) throw new NotFoundException('Collection not found');
+    const cooldownMs = this.reindexCooldownMs();
+    return {
+      status: collection.faceReindexStatus || '',
+      requestedAt: collection.faceReindexRequestedAt,
+      completedAt: collection.faceReindexCompletedAt,
+      nextAllowedAt: collection.faceReindexRequestedAt ? new Date(new Date(collection.faceReindexRequestedAt).getTime() + cooldownMs) : null,
+      cooldownMinutes: cooldownMs / 60000,
+      ...(await this.collectionFaceIndexProgress(collectionId)),
+    };
+  }
+
+  private async prepareCollectionFaceReindex(collectionId: string, requestedAt?: Date) {
+    await this.deleteCollectionFaces(collectionId, true);
+    await this.imageModel.updateMany({ collectionId, mediaType: { $ne: 'video' } }, {
+      $set: { faceCount: 0, faceIndexAttempts: 0, faceIndexLastError: '' },
+      $unset: { faceIndexedAt: 1, faceIndexVersion: 1, faceIndexNextAttemptAt: 1 },
+    });
+    if (requestedAt) {
+      // A newer request received during cleanup stays preparing.
+      await this.collectionModel.updateOne({ _id: collectionId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requestedAt }, { $set: { faceReindexStatus: 'queued' } });
+    }
   }
 
   private async finishCompletedReindexCollections(collectionId?: string) {
@@ -631,7 +579,7 @@ export class FaceSearchService implements OnModuleInit {
       if (pending) continue;
 
       await this.collectionModel.updateOne(
-        { _id: collection._id },
+        { _id: collection._id, faceReindexStatus: { $in: ['queued', 'processing'] } },
         {
           $set: {
             faceReindexStatus: 'completed',
@@ -691,6 +639,9 @@ export class FaceSearchService implements OnModuleInit {
     const usedPersonIds = new Set<string>();
     const usedIdentityKeys = new Set<string>();
     const assigned: AssignedFace[] = [];
+    const personWrites: any[] = [];
+    const identityWrites: any[] = [];
+    const cacheUpdates: IdentityCandidate[] = [];
 
     for (const [index, face] of faces.entries()) {
       const vector = vectors[index];
@@ -709,24 +660,30 @@ export class FaceSearchService implements OnModuleInit {
       const identityKey = globalMatch?.identityKey ?? this.newIdentityKey(userId, personKey);
       const area = this.boxArea(face.box);
       const oldRepresentativeArea = match?.representativeArea ?? 0;
+      const qualityRank = this.representativeQuality(face.quality);
       const isNewPerson = !match;
+      const replaceRepresentative = isNewPerson || (qualityRank !== undefined
+        ? match?.representativeQuality === undefined || qualityRank > match.representativeQuality ||
+          (qualityRank === match.representativeQuality && area >= oldRepresentativeArea)
+        : match?.representativeQuality === undefined && area >= oldRepresentativeArea);
       const nextFaceCount = (match?.faceCount ?? 0) + 1;
       const nextCentroid = match
         ? this.normalizeVector(match.centroid.map((value, vectorIndex) =>
           ((value * match.faceCount) + vector[vectorIndex]) / nextFaceCount)) ?? vector
         : vector;
 
-      await this.facePersonModel.updateOne(
-        { collectionId, personKey },
-        {
+      personWrites.push({ updateOne: {
+        filter: { collectionId, personKey },
+        update: {
           $set: {
             userId,
             collectionId,
             personKey,
             identityKey,
             centroid: nextCentroid,
-            ...(isNewPerson || area >= oldRepresentativeArea
+            ...(replaceRepresentative
               ? {
+                ...(qualityRank !== undefined ? { representativeQuality: qualityRank } : {}),
                 representativeImageId: imageId,
                 representativeFaceId: String(this.pointId(collectionId + '-' + imageId + '-' + index)),
                 representativeUrl: imageUrl,
@@ -740,8 +697,8 @@ export class FaceSearchService implements OnModuleInit {
             imageCount: usedPersonIds.has(personKey) ? 0 : 1,
           },
         },
-        { upsert: true },
-      );
+        upsert: true,
+      } });
 
       const globalFaceCount = (globalMatch?.faceCount ?? 0) + 1;
       const globalCentroid = globalMatch
@@ -750,9 +707,9 @@ export class FaceSearchService implements OnModuleInit {
         : vector;
       const globalRepresentativeArea = globalMatch?.representativeArea ?? 0;
 
-      await this.faceIdentityModel.updateOne(
-        { userId, identityKey },
-        {
+      identityWrites.push({ updateOne: {
+        filter: { userId, identityKey },
+        update: {
           $set: {
             userId,
             identityKey,
@@ -773,10 +730,10 @@ export class FaceSearchService implements OnModuleInit {
             imageCount: usedIdentityKeys.has(identityKey) ? 0 : 1,
           },
         },
-        { upsert: true },
-      );
+        upsert: true,
+      } });
 
-      this.updateCachedIdentity(userId, {
+      cacheUpdates.push({
         identityKey, centroid: globalCentroid, faceCount: globalFaceCount,
         representativeArea: Math.max(area, globalRepresentativeArea),
       });
@@ -786,6 +743,9 @@ export class FaceSearchService implements OnModuleInit {
       assigned.push({ ...face, personId: personKey, identityKey });
     }
 
+    if (personWrites.length) await this.facePersonModel.bulkWrite(personWrites, { ordered: true });
+    if (identityWrites.length) await this.faceIdentityModel.bulkWrite(identityWrites, { ordered: true });
+    for (const candidate of cacheUpdates) this.updateCachedIdentity(userId, candidate);
     return assigned;
   }
 
@@ -889,12 +849,13 @@ export class FaceSearchService implements OnModuleInit {
       centroid: this.normalizeVector(identity.centroid) ?? identity.centroid,
       faceCount: Number(identity.faceCount || 0),
       representativeArea: Number(identity.representativeArea ?? this.boxArea(identity.representativeBox)),
+      ...(Number.isFinite(identity.representativeQuality) ? { representativeQuality: Number(identity.representativeQuality) } : {}),
     };
   }
 
   private async *loadCollectionPeople(collectionId: string): AsyncGenerator<PersonCandidate> {
     const cursor = this.facePersonModel.find({ collectionId })
-      .select('personKey identityKey centroid faceCount representativeBox').lean().cursor({ batchSize: 64 });
+      .select('personKey identityKey centroid faceCount representativeBox representativeQuality').lean().cursor({ batchSize: 64 });
     try {
       for await (const person of cursor) {
         yield { ...this.identityCandidate(person), personKey: String(person.personKey) };
@@ -955,7 +916,7 @@ export class FaceSearchService implements OnModuleInit {
         if (list.length > limit) list.pop();
       }
       // A giant gallery must not monopolize the HTTP event loop.
-      if (++processed % 64 === 0) await new Promise(resolve => setTimeout(resolve, 5));
+      if (++processed % 64 === 0) await new Promise<void>(resolve => setImmediate(resolve));
     }
     return ranked.map(list => list.map(item => item.candidate));
   }
@@ -1200,6 +1161,21 @@ export class FaceSearchService implements OnModuleInit {
     ])).digest('hex').slice(0, 32);
   }
 
+  private hasSidebarFaceDetail(box: NonNullable<NonNullable<FacePoint['payload']>['box']>, image: { width?: number; height?: number; originalObjectKey?: string; metadata?: Record<string, unknown> }, quality?: FaceQuality) {
+    const minPixels = this.configNumber('FACE_SIDEBAR_MIN_FACE_PIXELS', 32, 0, 256);
+    if (quality) return Number.isFinite(quality.minPixels) && quality.minPixels >= minPixels;
+    const width = Number(image.width);
+    const height = Number(image.height);
+    // Legacy data may not know dimensions; the browser checks actual decoded
+    // preview dimensions as a second safeguard.
+    if (!(width > 0 && height > 0)) return true;
+    const usesImagor = this.imagorService.isEnabled() && Boolean(image.originalObjectKey || image.metadata?.directUploadObjectKey);
+    const viewWidth = this.configNumber('IMAGOR_VIEW_WIDTH', 1800, 1200, 3200);
+    const viewHeight = this.configNumber('IMAGOR_VIEW_HEIGHT', 1800, 1200, 3200);
+    const scale = usesImagor ? Math.min(1, viewWidth / width, viewHeight / height) : 1;
+    return Math.min(box.width / 100 * width * scale, box.height / 100 * height * scale) >= minPixels;
+  }
+
   private async verifiedSidebarFaces(
     collection: any,
     representatives: Array<{ id: string; personId: string; imageId: string; photoCount: number }>,
@@ -1215,7 +1191,7 @@ export class FaceSearchService implements OnModuleInit {
           payload.imageId !== person.imageId || payload.personId !== person.personId) return [];
       const reference = this.faceReference(point);
       if (!reference || !payload.box) return [];
-      return [{ ...person, box: payload.box, reference }];
+      return [{ ...person, box: payload.box, reference, quality: payload.quality }];
     });
     const imageIds = [...new Set(valid.map(person => person.imageId))];
     const images = imageIds.length ? await this.imageModel.find({
@@ -1225,14 +1201,16 @@ export class FaceSearchService implements OnModuleInit {
     const byImageId = new Map(images.map(image => [String(image._id), image]));
     return valid.flatMap((person, index) => {
       const image = byImageId.get(person.imageId);
-      if (!image) return [];
+      if (!image || !this.hasSidebarFaceDetail(person.box, image, person.quality)) return [];
       const delivery = this.publicFaceResultImage(image, collection);
       // Fit-in gallery derivatives retain the whole image coordinate space.
       // Small faces get a sharper existing derivative; no original is exposed.
       const imageUrl = Math.min(person.box.width, person.box.height) >= 12
         ? delivery.responsive?.small || delivery.url : delivery.url;
       if (!imageUrl) return [];
-      return [{ ...person, imageUrl, label: `Face ${index + 1}` }];
+      // Quality metrics are internal; clients receive only safe preview data.
+      const { quality: _quality, ...publicPerson } = person;
+      return [{ ...publicPerson, imageUrl, label: `Face ${index + 1}` }];
     });
   }
 
@@ -1679,12 +1657,12 @@ export class FaceSearchService implements OnModuleInit {
     if (priority) {
       return this.configNumber(
         'FACE_ACTIVE_BACKGROUND_GAP_MS',
-        5000,
-        1000,
+        0,
+        0,
         30000,
       );
     }
-    return this.configNumber('FACE_BACKGROUND_GAP_MS', 5000, 1000, 30000);
+    return this.configNumber('FACE_BACKGROUND_GAP_MS', 100, 0, 30000);
   }
 
   private faceIndexImageUrl(image: IndexedImage) {
@@ -1719,6 +1697,13 @@ export class FaceSearchService implements OnModuleInit {
       .update(userId + ':' + personKey)
       .digest('hex')
       .slice(0, 20);
+  }
+
+  private representativeQuality(quality?: FaceQuality) {
+    if (!quality) return undefined;
+    // Dimensionless ranking for preview quality, not an identity-match score.
+    return Math.min(1, quality.sharpness / 160) * 0.5 +
+      Math.min(1, quality.minPixels / 100) * 0.3 + quality.confidence * 0.2;
   }
 
   private boxArea(box?: { width: number; height: number }) {
@@ -1885,6 +1870,16 @@ export class FaceSearchService implements OnModuleInit {
     return headers;
   }
 
+  private readFaceQuality(value: unknown): FaceQuality | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'object') throw new Error('Invalid face quality metadata');
+    const { minPixels, confidence, sharpness, visibleFraction } = value as FaceQuality;
+    if (![minPixels, confidence, sharpness, visibleFraction].every(Number.isFinite) ||
+        minPixels <= 0 || confidence < 0 || confidence > 1 || sharpness < 0 ||
+        visibleFraction < 0 || visibleFraction > 1.001) throw new Error('Invalid face quality metadata');
+    return { minPixels, confidence, sharpness, visibleFraction };
+  }
+
   private detectedFacesFromPayload(payload: any): DetectedFace[] {
     if (!Array.isArray(payload?.faces)) throw new Error('Invalid face model response');
     // Older model deployments omit this response field, but must still pass
@@ -1897,6 +1892,7 @@ export class FaceSearchService implements OnModuleInit {
     return faces
       .map((face: any) => ({
         vector: Array.isArray(face.embedding) ? face.embedding.map(Number) : [],
+        quality: this.readFaceQuality(face.quality),
         box: {
           x: Number(face.boxPercent?.x ?? 0),
           y: Number(face.boxPercent?.y ?? 0),
@@ -1921,7 +1917,7 @@ export class FaceSearchService implements OnModuleInit {
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),
-      this.configNumber('FACE_MODEL_SCAN_TIMEOUT_MS', 60000, 5000, 120000),
+      this.configNumber('FACE_MODEL_SCAN_TIMEOUT_MS', 180000, 5000, 300000),
     );
 
     try {
@@ -1934,6 +1930,9 @@ export class FaceSearchService implements OnModuleInit {
       if (response.status === 404 || response.status === 405) return undefined;
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
+        if (response.status === 502 && String(payload?.detail ?? '').startsWith('Could not fetch source image')) {
+          throw new FaceSourceFetchError(String(payload.detail));
+        }
         throw new Error(
           payload?.detail ??
             payload?.message ??
@@ -1957,7 +1956,7 @@ export class FaceSearchService implements OnModuleInit {
       method: 'POST',
       headers: this.imageModelHeaders(),
       body: form,
-      signal: AbortSignal.timeout(this.configNumber('FACE_MODEL_SCAN_TIMEOUT_MS', 120000, 5000, 120000)),
+      signal: AbortSignal.timeout(this.configNumber('FACE_MODEL_SCAN_TIMEOUT_MS', 180000, 5000, 300000)),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {

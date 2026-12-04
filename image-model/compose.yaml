@@ -8,27 +8,32 @@ services:
       # Changing model weights requires a separate, rebuilt face index.
       MODEL_NAME: buffalo_s
       MODEL_ROOT: /models
-      # FP16 weights/graphs; unsupported CPU operations run through FP32 casts.
-      MODEL_PRECISION: fp16
+      # Native FP32 execution is preferred on the CPU-only service.
+      MODEL_PRECISION: "${MODEL_PRECISION:-fp32}"
+      ALLOW_CPU_FP16: "${ALLOW_CPU_FP16:-false}"
+      RECOGNITION_BATCH_SIZE: "${RECOGNITION_BATCH_SIZE:-8}"
 
       # Bigger detector + mirror/tile scans catch more small and side faces in group photos.
       DETECTION_SIZE: "960"
-      DETECTION_THRESHOLD: "0.20"
+      DETECTION_THRESHOLD: "0.55"
+      FACE_QUALITY_MIN_CONFIDENCE: "${FACE_QUALITY_MIN_CONFIDENCE:-0.55}"
       WORKER_COUNT: "1"
       # Heavy face requests wait behind this app-level gate. Health checks do not.
       FACE_REQUEST_CONCURRENCY: "2"
-      # Still below normal process priority, but no longer intentionally sleeps
-      # as much between detector passes. This speeds large queues without adding
-      # another model copy in RAM.
-      PROCESS_NICE: "5"
-      SCAN_YIELD_MS: "1"
+      # Normal process priority and no artificial pause between detector passes.
+      PROCESS_NICE: "0"
+      SCAN_YIELD_MS: "0"
       GROUP_SCAN: "true"
       MIRROR_SCAN: "true"
+      TILE_MIRROR_SCAN: "${TILE_MIRROR_SCAN:-false}"
       TILE_SIZE: "896"
       TILE_OVERLAP: "320"
       MAX_TILES: "48"
       MAX_IMAGE_SIDE: "3200"
-      MIN_FACE_SIZE: "6"
+      MIN_FACE_SIZE: "32"
+      FACE_QUALITY_MIN_PIXELS: "${FACE_QUALITY_MIN_PIXELS:-32}"
+      FACE_QUALITY_MIN_VISIBLE: "${FACE_QUALITY_MIN_VISIBLE:-0.90}"
+      FACE_QUALITY_MIN_SHARPNESS: "${FACE_QUALITY_MIN_SHARPNESS:-35}"
       MAX_UPLOAD_MB: "80"
       SOURCE_FETCH_TIMEOUT_SECONDS: "20"
 

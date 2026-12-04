@@ -8,10 +8,11 @@ This container exposes one private HTTP endpoint that receives an image and retu
 - Default host URL: `http://127.0.0.1:8010`
 - Auth header: `x-api-key: <API_KEY>`
 - Default model: `buffalo_s` (keeps the existing embeddings compatible; changing model weights requires a separate index migration)
-- Default precision: `MODEL_PRECISION=fp16` for both detector and embedder. Converted ONNX files are cached under each downloaded model's `.fp16-v1/` directory; the original FP32 files are preserved. The cache is keyed by the original file's SHA-256, so updated weights are converted again.
-- CPU execution keeps FP32 inputs/outputs and lets ONNX Runtime promote unsupported FP16 operations to FP32. This is FP16 model storage with CPU fallback, not a promise of native FP16 inference, lower runtime RAM, or faster execution. `/health` reports `modelPrecision`, `modelIoPrecision`, and `cpuFp32Fallback`. Set `MODEL_PRECISION=fp32` to load the original graphs.
+- Default precision: CPU-native FP32. A legacy MODEL_PRECISION=fp16 setting is automatically resolved to FP32 unless ALLOW_CPU_FP16=true is explicitly set. ONNX Runtime CPU does not guarantee native FP16 acceleration; conversion may introduce casts, slow inference, and slightly change embeddings.
+- Optional FP16 experiments cache converted graphs separately, preserve original weights and summarize clipping warnings. /health reports both requestedModelPrecision and effective modelPrecision.
+- Full-frame detection, a full-image mirror pass and normal tile scans remain enabled. Mirrored tile passes are optional and off by default. Near-identical boxes are filtered before embedding; recognition crops are processed in bounded batches (RECOGNITION_BATCH_SIZE=8). Fixed-batch exports use their supported shape.
 - The recognition input remains the model's required `112x112` aligned face crop; it is independent of the detector resolution.
-- Default detector: `960x960`, tiled group scan, mirror scan for side-face recovery
+- Default detector: `960x960`, normal tiled group scan and full-image mirror pass.
 - Low-pressure defaults: one inference worker (no duplicate model RAM), OS nice priority, short CPU yields between scans
 - Large queues use the direct URL endpoint plus a shorter Nest background gap; opening Face Filter prioritizes that gallery without increasing inference concurrency
 - Recommended collection: `album_faces_insightface`
@@ -19,7 +20,7 @@ This container exposes one private HTTP endpoint that receives an image and retu
 
 ## Deploy
 
-If you deploy the Dockerfile directly in EasyPanel, copy the variables from `image-model/.env.example` into that service's Environment section. In particular, start with `PROCESS_NICE=5`, `SCAN_YIELD_MS=1`, `ORT_NUM_THREADS=3`, `SOURCE_FETCH_TIMEOUT_SECONDS=20`, `WORKER_COUNT=1`, and `FACE_REQUEST_CONCURRENCY=2`. For a shared 8-vCPU / 16 GB VPS, set the service's hard CPU limit to 3 cores and memory limit to 5 GB. Docker Compose enforces this quota; when deploying the Dockerfile directly, configure the same CPU limit in EasyPanel. The Python inference thread budget is also capped at three even if an old environment requests more. Measure latency and resource usage before increasing concurrency. The Dockerfile deliberately does not use Uvicorn `--limit-concurrency`; heavy face requests are gated inside FastAPI so `/health` remains responsive during indexing.
+If you deploy the Dockerfile directly in EasyPanel, copy the variables from `image-model/.env.example` into that service's Environment section. In particular, start with `PROCESS_NICE=0`, `SCAN_YIELD_MS=0`, `ORT_NUM_THREADS=3`, `SOURCE_FETCH_TIMEOUT_SECONDS=20`, `WORKER_COUNT=1`, and `FACE_REQUEST_CONCURRENCY=2`. For a shared 8-vCPU / 16 GB VPS, set the service's hard CPU limit to 3 cores and memory limit to 5 GB. Docker Compose enforces this quota; when deploying the Dockerfile directly, configure the same CPU limit in EasyPanel. The Python inference thread budget is also capped at three even if an old environment requests more. Measure latency and resource usage before increasing concurrency. The Dockerfile deliberately does not use Uvicorn `--limit-concurrency`; heavy face requests are gated inside FastAPI so `/health` remains responsive during indexing.
 
 For Compose deployments:
 
@@ -31,7 +32,7 @@ docker compose up -d --build
 docker compose logs -f insightface-vector-api
 ```
 
-The first start downloads the model into the named Docker volume and converts the active detector and recognition graphs to FP16. It must have outgoing internet access once. Subsequent starts use the persisted files. Compare representative face matches before deploying a precision change; FP16 can slightly change embeddings and scores.
+The first start downloads the original FP32 model into the named Docker volume. Conversion is performed only if explicitly enabled for an FP16 experiment. It must have outgoing internet access once. Subsequent starts use the persisted files. Compare representative gallery results before switching precision or scan settings. Reindex the affected gallery when changing precision; no automatic mass rebuild is triggered.
 
 ## Test locally on the VPS
 
@@ -95,10 +96,19 @@ FACE_MATCH_MARGIN=0.06
 FACE_SEARCH_EXACT=true
 FACE_SEARCH_SCAN_LIMIT=100000
 FACE_INDEX_USE_THUMBNAIL=false
-FACE_BACKGROUND_GAP_MS=150
-FACE_ACTIVE_BACKGROUND_GAP_MS=50
-FACE_MODEL_SCAN_TIMEOUT_MS=120000
+FACE_BACKGROUND_GAP_MS=100
+FACE_ACTIVE_BACKGROUND_GAP_MS=0
+FACE_BACKGROUND_SWEEP_GAP_MS=100
+FACE_BACKGROUND_BATCH_SIZE=4
+FACE_BACKGROUND_BATCH_MAX_MS=20000
+FACE_MODEL_SCAN_TIMEOUT_MS=180000
+FACE_INDEX_RETRY_DELAY_MS=60000
+FACE_REINDEX_COOLDOWN_MINUTES=1440
 ```
+
+For a one-minute manual cooldown, set FACE_REINDEX_COOLDOWN_MINUTES=1 in the Nest backend environment, then restart the backend. Use 30 for half an hour, 60 for an hour, 1440 for a day, or 0 to disable the cooldown. The minutes variable overrides legacy FACE_REINDEX_COOLDOWN_HOURS. The owner dashboard reads the actual server policy and progress. Manual requests are durable and prioritized. Restarting a running rebuild after cooldown queues preparation after the current scan instead of clearing the index concurrently.
+
+The faster default TILE_MIRROR_SCAN=false skips mirrored tile passes but keeps the normal tile scan and full-image mirror pass. Set true for extra profile-face recovery; measure the tradeoff on representative photos. /health reports the effective precision and batch settings; logs report decode, queue, inference and total scan timing. Actual throughput depends on CPU, image sizes, face count and database latency.
 
 The face selector only displays groups containing at least two distinct indexed photos. Single-photo groups remain indexed and can still be found by face search. Changing the display minimum or search similarity does not require reindexing.
 
@@ -119,3 +129,21 @@ The compose file binds `127.0.0.1:8010`, so it is not reachable from the public 
 ## License
 
 InsightFace's Python code is MIT, but InsightFace's supplied pretrained model packs (including automatic downloads) are stated by InsightFace to be for non-commercial research only. For a commercial product, use a model you have licensed or trained yourself, or obtain a license from InsightFace.
+
+### Face quality controls
+
+These conservative starting thresholds reject weak detections before alignment and recognition, rather than adding blurry or heavily clipped crops to the index:
+
+```env
+DETECTION_THRESHOLD=0.55
+MIN_FACE_SIZE=32
+FACE_QUALITY_MIN_CONFIDENCE=0.55
+FACE_QUALITY_MIN_PIXELS=32
+FACE_QUALITY_MIN_VISIBLE=0.90
+FACE_QUALITY_MIN_SHARPNESS=35
+TILE_MIRROR_SCAN=false
+```
+
+The effective confidence and size are the larger of the legacy and new quality settings. Size is measured in the decoded working image before any face upscaling. At least 90% of the bounding rectangle must be visible, landmarks must be plausible and within the frame, and the grayscale inner crop must meet a Laplacian-variance threshold on a standardized 32-pixel grid. This is a heuristic, not a guaranteed occlusion detector or a calibrated accuracy score. Tune the thresholds on a representative crowd-photo set; increasing them may exclude genuine but distant faces.
+
+New face vectors carry internal quality metadata. The backend prefers clear representative previews and filters legacy tiny cards with FACE_SIDEBAR_MIN_FACE_PIXELS=32. The frontend also checks the actual decoded preview resolution. Old blurry vectors lack blur measurements; manually reindex the affected collection after redeploying both services. The index version is intentionally unchanged to avoid mass reindexing existing collections.

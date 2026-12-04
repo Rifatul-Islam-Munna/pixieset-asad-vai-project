@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import math
+import logging
 import os
 import secrets
 import time
@@ -25,46 +26,50 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, s
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 from insightface.app import FaceAnalysis
+from insightface.utils import face_align
 
 from .model_precision import configure_model_precision
+from .face_quality import assess_face
+from .scan_batch import Candidate, PendingFace, effective_model_precision, embed_crops, iou, unique_detection_crops
 
 
 @dataclass(frozen=True)
 class Settings:
     model_name: str = os.getenv("MODEL_NAME", "buffalo_s")
     model_root: str = os.getenv("MODEL_ROOT", "/models")
-    model_precision: str = os.getenv("MODEL_PRECISION", "fp16").strip().lower()
+    model_precision: str = os.getenv("MODEL_PRECISION", "fp32").strip().lower()
+    allow_cpu_fp16: bool = os.getenv("ALLOW_CPU_FP16", "false").lower() in {"1", "true", "yes"}
+    recognition_batch_size: int = max(1, min(32, int(os.getenv("RECOGNITION_BATCH_SIZE", "8"))))
+    tile_mirror_scan: bool = os.getenv("TILE_MIRROR_SCAN", "false").lower() in {"1", "true", "yes"}
     detection_size: int = int(os.getenv("DETECTION_SIZE", "960"))
-    detection_threshold: float = float(os.getenv("DETECTION_THRESHOLD", "0.20"))
+    detection_threshold: float = max(float(os.getenv("DETECTION_THRESHOLD", "0.55")), float(os.getenv("FACE_QUALITY_MIN_CONFIDENCE", "0.55")))
     worker_count: int = int(os.getenv("WORKER_COUNT", "1"))
     ort_threads: int = max(1, min(3, int(os.getenv("ORT_NUM_THREADS", "3"))))
     request_concurrency: int = int(os.getenv("FACE_REQUEST_CONCURRENCY", "2"))
-    process_nice: int = int(os.getenv("PROCESS_NICE", "5"))
-    scan_yield_ms: float = float(os.getenv("SCAN_YIELD_MS", "1"))
+    process_nice: int = int(os.getenv("PROCESS_NICE", "0"))
+    scan_yield_ms: float = float(os.getenv("SCAN_YIELD_MS", "0"))
     group_scan: bool = os.getenv("GROUP_SCAN", "true").lower() in {"1", "true", "yes"}
     mirror_scan: bool = os.getenv("MIRROR_SCAN", "true").lower() in {"1", "true", "yes"}
     tile_size: int = int(os.getenv("TILE_SIZE", "896"))
     tile_overlap: int = int(os.getenv("TILE_OVERLAP", "320"))
     max_tiles: int = int(os.getenv("MAX_TILES", "48"))
     max_image_side: int = int(os.getenv("MAX_IMAGE_SIDE", "3200"))
-    min_face_size: int = int(os.getenv("MIN_FACE_SIZE", "8"))
+    min_face_size: int = max(int(os.getenv("MIN_FACE_SIZE", "32")), int(os.getenv("FACE_QUALITY_MIN_PIXELS", "32")))
+    min_face_visible: float = float(os.getenv("FACE_QUALITY_MIN_VISIBLE", "0.90"))
+    min_face_sharpness: float = float(os.getenv("FACE_QUALITY_MIN_SHARPNESS", "35"))
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "80"))
     source_fetch_timeout_seconds: int = int(os.getenv("SOURCE_FETCH_TIMEOUT_SECONDS", "20"))
     api_key: str = os.getenv("API_KEY", "")
 
 
 SETTINGS = Settings()
+LOGGER = logging.getLogger("uvicorn.error")
+
+
 face_apps: list[FaceAnalysis] = []
 worker_queue: asyncio.Queue[FaceAnalysis] | None = None
 request_gate: asyncio.Semaphore | None = None
 
-
-@dataclass
-class Candidate:
-    bbox: np.ndarray
-    kps: np.ndarray | None
-    score: float
-    embedding: np.ndarray
 
 
 def decode_image(data: bytes) -> tuple[np.ndarray, int, int, float, float]:
@@ -92,66 +97,42 @@ def decode_image(data: bytes) -> tuple[np.ndarray, int, int, float, float]:
     return bgr, original_width, original_height, scale_x, scale_y
 
 
-def normalize_embedding(value: Any) -> np.ndarray | None:
-    embedding = np.asarray(value, dtype=np.float32).reshape(-1)
-    norm = float(np.linalg.norm(embedding))
-    if not math.isfinite(norm) or norm <= 0:
-        return None
-    return embedding / norm
-
-
 def read_faces(
     app: FaceAnalysis,
     image: np.ndarray,
     offset_x: int = 0,
     offset_y: int = 0,
     mirrored: bool = False,
-) -> list[Candidate]:
-    output: list[Candidate] = []
+) -> list[PendingFace]:
+    output: list[PendingFace] = []
     source_width = image.shape[1]
-    for face in app.get(image):
-        bbox = np.asarray(face.bbox, dtype=np.float32).copy()
-        if bbox.shape[0] < 4:
+    # FaceAnalysis.get runs recognition separately for every detection, including
+    # overlaps and mirrored copies. Detect first, then embed the retained crops.
+    boxes, landmarks = app.det_model.detect(image, max_num=0, metric="default")
+    if landmarks is None:
+        if len(boxes):
+            raise RuntimeError("Face detector did not provide alignment landmarks")
+        return output
+    recognition = app.models["recognition"]
+    for index, row in enumerate(boxes):
+        bbox = np.asarray(row[:4], dtype=np.float32).copy()
+        kps = np.asarray(landmarks[index], dtype=np.float32).copy()
+        assessed = assess_face(image, bbox, kps, float(row[4]), SETTINGS.min_face_size,
+                               SETTINGS.detection_threshold, SETTINGS.min_face_visible,
+                               SETTINGS.min_face_sharpness)
+        if assessed is None:
             continue
-
+        bbox, quality = assessed
+        crop = face_align.norm_crop(image, landmark=kps, image_size=recognition.input_size[0])
         if mirrored:
-            x1 = float(bbox[0])
-            x2 = float(bbox[2])
-            bbox[0] = source_width - x2
-            bbox[2] = source_width - x1
-
-        width = float(bbox[2] - bbox[0])
-        height = float(bbox[3] - bbox[1])
-        if min(width, height) < SETTINGS.min_face_size:
-            continue
-
-        embedding = normalize_embedding(getattr(face, "embedding", None))
-        if embedding is None:
-            continue
-
+            x1, x2 = float(bbox[0]), float(bbox[2])
+            bbox[0], bbox[2] = source_width - x2, source_width - x1
+            kps[:, 0] = source_width - kps[:, 0]
         bbox[[0, 2]] += offset_x
         bbox[[1, 3]] += offset_y
-
-        raw_kps = getattr(face, "kps", None)
-        kps = None
-        if raw_kps is not None:
-            kps = np.asarray(raw_kps, dtype=np.float32).copy()
-            if kps.ndim == 2 and kps.shape[1] >= 2:
-                if mirrored:
-                    kps[:, 0] = source_width - kps[:, 0]
-                kps[:, 0] += offset_x
-                kps[:, 1] += offset_y
-            else:
-                kps = None
-
-        output.append(
-            Candidate(
-                bbox=bbox,
-                kps=kps,
-                score=float(getattr(face, "det_score", 0.0)),
-                embedding=embedding,
-            )
-        )
+        kps[:, 0] += offset_x
+        kps[:, 1] += offset_y
+        output.append(PendingFace(bbox, kps, float(row[4]), crop, quality))
     return output
 
 
@@ -167,10 +148,11 @@ def tile_starts(length: int, tile_size: int, overlap: int) -> list[int]:
 
 
 def selected_tiles(width: int, height: int) -> list[tuple[int, int, int, int]]:
-    tile_size = min(SETTINGS.tile_size, width, height)
-    xs = tile_starts(width, tile_size, SETTINGS.tile_overlap)
-    ys = tile_starts(height, tile_size, SETTINGS.tile_overlap)
-    tiles = [(x, y, tile_size, tile_size) for y in ys for x in xs]
+    tile_width = min(SETTINGS.tile_size, width)
+    tile_height = min(SETTINGS.tile_size, height)
+    xs = tile_starts(width, tile_width, min(SETTINGS.tile_overlap, tile_width // 2))
+    ys = tile_starts(height, tile_height, min(SETTINGS.tile_overlap, tile_height // 2))
+    tiles = [(x, y, tile_width, tile_height) for y in ys for x in xs]
 
     if len(tiles) <= SETTINGS.max_tiles:
         return tiles
@@ -178,18 +160,6 @@ def selected_tiles(width: int, height: int) -> list[tuple[int, int, int, int]]:
     # Preserve a spread across the image instead of processing only the first rows.
     positions = np.linspace(0, len(tiles) - 1, num=SETTINGS.max_tiles, dtype=int)
     return [tiles[index] for index in sorted(set(positions.tolist()))]
-
-
-def iou(a: np.ndarray, b: np.ndarray) -> float:
-    left = max(float(a[0]), float(b[0]))
-    top = max(float(a[1]), float(b[1]))
-    right = min(float(a[2]), float(b[2]))
-    bottom = min(float(a[3]), float(b[3]))
-    intersection = max(0.0, right - left) * max(0.0, bottom - top)
-    area_a = max(0.0, float(a[2] - a[0])) * max(0.0, float(a[3] - a[1]))
-    area_b = max(0.0, float(b[2] - b[0])) * max(0.0, float(b[3] - b[1]))
-    union = area_a + area_b - intersection
-    return intersection / union if union > 0 else 0.0
 
 
 def deduplicate(candidates: list[Candidate]) -> list[Candidate]:
@@ -228,10 +198,10 @@ def yield_cpu() -> None:
         time.sleep(SETTINGS.scan_yield_ms / 1000.0)
 
 
-def read_with_mirror(app: FaceAnalysis, image: np.ndarray, offset_x: int = 0, offset_y: int = 0) -> list[Candidate]:
+def read_with_mirror(app: FaceAnalysis, image: np.ndarray, offset_x: int = 0, offset_y: int = 0, mirror: bool = True) -> list[PendingFace]:
     candidates = read_faces(app, image, offset_x=offset_x, offset_y=offset_y)
     yield_cpu()
-    if SETTINGS.mirror_scan:
+    if SETTINGS.mirror_scan and mirror:
         mirrored = cv2.flip(image, 1)
         candidates.extend(read_faces(app, mirrored, offset_x=offset_x, offset_y=offset_y, mirrored=True))
         yield_cpu()
@@ -247,9 +217,10 @@ def analyze_image(app: FaceAnalysis, image: np.ndarray) -> list[Candidate]:
     if SETTINGS.group_scan and (image_width > SETTINGS.tile_size or image_height > SETTINGS.tile_size):
         for x, y, width, height in selected_tiles(image_width, image_height):
             tile = image[y : y + height, x : x + width]
-            candidates.extend(read_with_mirror(app, tile, offset_x=x, offset_y=y))
+            candidates.extend(read_with_mirror(app, tile, offset_x=x, offset_y=y, mirror=SETTINGS.tile_mirror_scan))
 
-    return deduplicate(candidates)
+    detections = unique_detection_crops(candidates)
+    return deduplicate(embed_crops(app.models["recognition"], detections, SETTINGS.recognition_batch_size, yield_cpu))
 
 
 def candidate_response(
@@ -284,6 +255,8 @@ def candidate_response(
         "boxPercent": box_percent,
         "embedding": candidate.embedding.astype(float).tolist(),
     }
+    if candidate.quality is not None:
+        response["quality"] = candidate.quality.payload()
     if candidate.kps is not None:
         response["landmarks"] = [
             {"x": round(float(x) * scale_x, 2), "y": round(float(y) * scale_y, 2)}
@@ -355,11 +328,14 @@ async def analyze_content(content: bytes) -> dict[str, Any]:
             detail=f"Image exceeds {SETTINGS.max_upload_mb} MB limit",
         )
 
+    started = time.perf_counter()
     image, original_width, original_height, scale_x, scale_y = await asyncio.to_thread(decode_image, content)
+    decoded = time.perf_counter()
     if worker_queue is None:
         raise HTTPException(status_code=503, detail="Face model is not ready")
 
     worker = await worker_queue.get()
+    inference_started = time.perf_counter()
     try:
         candidates = await asyncio.to_thread(analyze_image, worker, image)
     finally:
@@ -370,6 +346,7 @@ async def analyze_content(content: bytes) -> dict[str, Any]:
         for candidate in candidates
     ]
     embedding_dimension = len(results[0]["embedding"]) if results else None
+    LOGGER.info("Face scan: %d faces, decode=%.2fs queue=%.2fs inference=%.2fs total=%.2fs", len(results), decoded - started, inference_started - decoded, time.perf_counter() - inference_started, time.perf_counter() - started)
     return {
         "model": SETTINGS.model_name,
         "faceCount": len(results),
@@ -382,8 +359,9 @@ async def analyze_content(content: bytes) -> dict[str, Any]:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global face_apps, worker_queue, request_gate
-    if SETTINGS.model_precision not in {"fp16", "fp32"}:
-        raise ValueError("MODEL_PRECISION must be fp16 or fp32")
+    precision = effective_model_precision(SETTINGS.model_precision, SETTINGS.allow_cpu_fp16)
+    if precision != SETTINGS.model_precision:
+        LOGGER.warning("CPU-only inference: using FP32 instead of requested FP16 to avoid CPU casting overhead. Set ALLOW_CPU_FP16=true only for explicit experiments.")
     Path(SETTINGS.model_root).mkdir(parents=True, exist_ok=True)
     try:
         if SETTINGS.process_nice > 0:
@@ -417,7 +395,7 @@ async def lifespan(_: FastAPI):
         )
         # FP16 graphs keep FP32 I/O for InsightFace and the vector API. ONNX
         # Runtime promotes unsupported CPU operations to FP32 during execution.
-        configure_model_precision(app, SETTINGS.model_precision, session_options)
+        configure_model_precision(app, precision, session_options)
         app.prepare(
             ctx_id=-1,
             det_thresh=SETTINGS.detection_threshold,
@@ -444,9 +422,12 @@ def health() -> dict[str, Any]:
         "ok": bool(face_apps),
         "model": SETTINGS.model_name,
         "provider": "CPUExecutionProvider",
-        "modelPrecision": SETTINGS.model_precision,
+        "modelPrecision": effective_model_precision(SETTINGS.model_precision, SETTINGS.allow_cpu_fp16),
+        "requestedModelPrecision": SETTINGS.model_precision,
+        "recognitionBatchSize": SETTINGS.recognition_batch_size,
+        "tileMirrorScan": SETTINGS.tile_mirror_scan,
         "modelIoPrecision": "fp32",
-        "cpuFp32Fallback": SETTINGS.model_precision == "fp16",
+        "cpuFp32Fallback": effective_model_precision(SETTINGS.model_precision, SETTINGS.allow_cpu_fp16) == "fp16",
         "workers": len(face_apps),
         "ortThreads": SETTINGS.ort_threads,
         "requestConcurrency": SETTINGS.request_concurrency,
@@ -456,6 +437,9 @@ def health() -> dict[str, Any]:
         "mirrorScan": SETTINGS.mirror_scan,
         "detectionSize": SETTINGS.detection_size,
         "detectionThreshold": SETTINGS.detection_threshold,
+        "minFaceSize": SETTINGS.min_face_size,
+        "minFaceVisible": SETTINGS.min_face_visible,
+        "minFaceSharpness": SETTINGS.min_face_sharpness,
         "tileSize": SETTINGS.tile_size,
         "tileOverlap": SETTINGS.tile_overlap,
         "maxTiles": SETTINGS.max_tiles,

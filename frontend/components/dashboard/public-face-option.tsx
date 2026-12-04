@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { UserRound } from "lucide-react";
-import { facePreviewGeometry, type FaceBox } from "@/lib/face-preview-geometry";
+import { facePreviewGeometry, hasFacePreviewDetail, type FaceBox } from "@/lib/face-preview-geometry";
 
 type Props = {
   src: string;
@@ -20,6 +20,9 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, onSele
   const crop = dimensions && !failed
     ? facePreviewGeometry(box, dimensions.width, dimensions.height)
     : null;
+  // Old indexes have no blur/quality metadata. Do not magnify a few source
+  // pixels into a misleading selectable portrait. A reindex handles blur.
+  if (!src || failed || (dimensions && !hasFacePreviewDetail(box, dimensions.width, dimensions.height))) return null;
 
   return (
     <button

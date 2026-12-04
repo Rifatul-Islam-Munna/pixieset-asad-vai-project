@@ -429,6 +429,12 @@ export class CollectionsController {
     return { data, message: 'Marketing contacts added' };
   }
 
+  @Get(':id/face-reindex-status')
+  @Header('Cache-Control', 'private, no-store')
+  async faceReindexStatus(@Param('id') id: string, @Req() req: ExpressRequest) {
+    return { data: await this.faceSearchService.getCollectionFaceReindexStatus(req.user.id, id) };
+  }
+
   @Post(':id/reindex-faces')
   async reindexFaces(
     @Param('id') id: string,
@@ -439,7 +445,7 @@ export class CollectionsController {
       id,
     );
     return {
-      message: 'Face re-index queued. It will run slowly in the background.',
+      message: 'Face re-index queued. Progress updates automatically.',
       data,
     };
   }

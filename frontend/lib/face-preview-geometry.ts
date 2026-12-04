@@ -22,3 +22,9 @@ export function facePreviewGeometry(box: FaceBox | undefined, imageWidth: number
     top: (0.5 - centerY / side) * 100 + "%",
   };
 }
+
+/** Measure the actual delivered crop, not the CSS zoomed circle. */
+export function hasFacePreviewDetail(box: FaceBox | undefined, imageWidth: number, imageHeight: number, minPixels = 24) {
+  if (!facePreviewGeometry(box, imageWidth, imageHeight) || !box) return false;
+  return Math.min(box.width / 100 * imageWidth, box.height / 100 * imageHeight) >= minPixels;
+}

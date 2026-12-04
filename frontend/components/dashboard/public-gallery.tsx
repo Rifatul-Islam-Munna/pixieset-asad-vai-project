@@ -1632,7 +1632,7 @@ export function PublicGallery({
         </section>
       </main>
       ) : (
-    <main style={{ backgroundColor: bg, color: fg, fontFamily }} className="public-gallery-page min-h-screen overflow-x-hidden scroll-smooth" lang={galleryLanguageCode(generalSettings.language)} dir={galleryLanguageCode(generalSettings.language) === "ar" ? "rtl" : "ltr"}>
+    <main style={{ backgroundColor: bg, color: fg, fontFamily }} className="public-gallery-page min-h-screen overflow-x-hidden scroll-smooth pb-[calc(6rem+env(safe-area-inset-bottom))]" lang={galleryLanguageCode(generalSettings.language)} dir={galleryLanguageCode(generalSettings.language) === "ar" ? "rtl" : "ltr"}>
       <section className="w-full p-0">
         <div className={cn("cover-preview-container aspect-video w-full overflow-hidden", `gallery-cover-motion--${advancedCoverAnimationActive ? "none" : design.coverMotion || "slow-zoom"}`)}>
           <CoverPreview
@@ -2167,7 +2167,7 @@ export function PublicGallery({
 
       {faceSheetOpen && (
         <div className="fixed inset-0 z-40 flex justify-end bg-black/30">
-          <aside className="h-full w-full max-w-[380px] overflow-y-auto bg-white p-5 text-[#111] shadow-[-18px_0_40px_rgba(0,0,0,0.18)] sm:p-6">
+          <aside className="h-full w-full max-w-[380px] overflow-y-auto overscroll-contain bg-white px-5 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] text-[#111] shadow-[-18px_0_40px_rgba(0,0,0,0.18)] sm:px-6 sm:pt-6">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0 pt-1">
                 <p className="text-xs font-bold uppercase tracking-[0.22em] text-[#777]">Face filter</p>

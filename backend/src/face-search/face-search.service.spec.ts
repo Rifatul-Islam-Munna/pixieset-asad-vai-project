@@ -34,8 +34,8 @@ function setup(settings: Record<string, string> = {}) {
     })),
     updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
   };
-  const facePersonModel = { find: jest.fn(), updateOne: jest.fn().mockResolvedValue({}) };
-  const faceIdentityModel = { updateOne: jest.fn().mockResolvedValue({}) };
+  const facePersonModel = { find: jest.fn(), updateOne: jest.fn().mockResolvedValue({}), bulkWrite: jest.fn().mockResolvedValue({}) };
+  const faceIdentityModel = { updateOne: jest.fn().mockResolvedValue({}), bulkWrite: jest.fn().mockResolvedValue({}) };
   const imagor = { isEnabled: jest.fn().mockReturnValue(false), hasWatermark: jest.fn().mockReturnValue(false), imageUrls: jest.fn() };
   const service = new FaceSearchService(config as any, {} as any, imageModel as any, faceIdentityModel as any, facePersonModel as any, {} as any, imagor as any);
   const internals = service as any;
@@ -99,6 +99,23 @@ describe('Face-search accuracy safeguards', () => {
     expect(internals.isCompatibleVectorSchema({ size: 128, distance: 'Cosine' })).toBe(false);
     expect(internals.isCompatibleVectorSchema({ face: { size: 512, distance: 'Cosine' } })).toBe(false);
     expect(internals.isCompatibleVectorSchema(null)).toBe(false);
+  });
+
+  it('filters tiny legacy sidebar crops and honors measured face resolution', () => {
+    const { internals } = setup();
+    expect(internals.hasSidebarFaceDetail({ x: 1, y: 1, width: 1, height: 1 }, { width: 1800, height: 1200 })).toBe(false);
+    expect(internals.hasSidebarFaceDetail({ x: 0, y: 0, width: 5, height: 5 }, { width: 1800, height: 1200 })).toBe(true);
+    expect(internals.hasSidebarFaceDetail(box, { width: 1800, height: 1200 }, { minPixels: 12, confidence: .99, sharpness: 200, visibleFraction: 1 })).toBe(false);
+  });
+
+  it('prefers clear, usable preview quality and validates model metadata', () => {
+    const { internals } = setup();
+    const clear = { minPixels: 60, confidence: .92, sharpness: 150, visibleFraction: 1 };
+    const lessClear = { minPixels: 100, confidence: .56, sharpness: 36, visibleFraction: .9 };
+    expect(internals.representativeQuality(clear)).toBeGreaterThan(internals.representativeQuality(lessClear));
+    expect(internals.detectedFacesFromPayload({ model: 'buffalo_s', faces: [{ embedding: basis(), boxPercent: box, quality: clear }] })[0].quality).toEqual(clear);
+    expect(() => internals.readFaceQuality({ ...clear, minPixels: -1 })).toThrow('Invalid face quality metadata');
+    expect(internals.readFaceQuality(undefined)).toBeUndefined();
   });
 
   it('uses authoritative point boxes for sidebar previews and rejects mismatched, deleted, or invalid representatives', async () => {
@@ -200,6 +217,57 @@ describe('Face-search accuracy safeguards', () => {
     expect(cleanup).not.toHaveBeenCalled();
   });
 
+  it.each([['0', 0], ['1', 60000], ['30', 1800000], ['60', 3600000], ['1440', 86400000]])('respects minute cooldown %s', (value, ms) => {
+    const { internals } = setup({ FACE_REINDEX_COOLDOWN_MINUTES: value, FACE_REINDEX_COOLDOWN_HOURS: '24' });
+    expect(internals.reindexCooldownMs()).toBe(ms);
+  });
+
+  it('uses the legacy hours variable if minutes are absent, including fractional hours', () => {
+    expect(setup().internals.reindexCooldownMs()).toBe(86400000);
+    expect(setup({ FACE_REINDEX_COOLDOWN_HOURS: '0.5' }).internals.reindexCooldownMs()).toBe(1800000);
+    expect(setup({ FACE_REINDEX_COOLDOWN_MINUTES: 'invalid' }).internals.reindexCooldownMs()).toBe(86400000);
+    expect(setup().internals.faceIndexGapMs(true)).toBe(0);
+    expect(setup().internals.faceIndexGapMs(false)).toBe(100);
+  });
+
+  it('reserves a durable rebuild without deleting vectors on the request thread', async () => {
+    const { service, internals } = setup({ FACE_REINDEX_COOLDOWN_MINUTES: '1' });
+    const query = (value: any) => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(value) });
+    internals.collectionModel.findOne = jest.fn().mockReturnValue(query({ _id: galleryId, userId: 'owner-a' }));
+    internals.collectionModel.findOneAndUpdate = jest.fn().mockReturnValue(query({ _id: galleryId }));
+    internals.imageModel.countDocuments = jest.fn().mockResolvedValue(100);
+    const cleanup = jest.spyOn(internals, 'deleteCollectionFaces').mockResolvedValue(undefined);
+    const result = await service.requestCollectionFaceReindex('owner-a', galleryId);
+    expect(result.images).toBe(100);
+    expect(result.nextAllowedAt.getTime() - result.requestedAt.getTime()).toBe(60000);
+    expect(internals.collectionModel.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: galleryId, userId: 'owner-a' }), expect.objectContaining({ $set: expect.objectContaining({ faceReindexStatus: 'preparing' }) }), expect.anything());
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('rebuild preparation resets derived fields and cannot overwrite a newer reservation', async () => {
+    const { internals } = setup();
+    const cleanup = jest.spyOn(internals, 'deleteCollectionFaces').mockResolvedValue(undefined);
+    internals.imageModel.updateMany = jest.fn().mockResolvedValue({});
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
+    const requested = new Date();
+    await internals.prepareCollectionFaceReindex(galleryId, requested);
+    expect(cleanup).toHaveBeenCalledWith(galleryId, true);
+    expect(internals.imageModel.updateMany).toHaveBeenCalledWith({ collectionId: galleryId, mediaType: { $ne: 'video' } }, expect.objectContaining({ $unset: expect.objectContaining({ faceIndexedAt: 1, faceIndexVersion: 1 }) }));
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested }, { $set: { faceReindexStatus: 'queued' } });
+  });
+
+  it('does not retry a timed-out inference as a second byte-upload scan', async () => {
+    const { internals } = setup();
+    jest.spyOn(internals, 'extractFacesFromImageUrl').mockRejectedValue(new Error('aborted'));
+    const fetchImage = jest.spyOn(internals, 'readImage').mockResolvedValue(Buffer.from('synthetic'));
+    const scan = jest.spyOn(internals, 'extractFaces').mockResolvedValue([]);
+    const failed = jest.spyOn(internals, 'markFaceIndexFailure').mockResolvedValue(undefined);
+    await internals.indexImageNow({ _id: 'photo', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/photo.jpg' });
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+    expect(failed).toHaveBeenCalledWith('photo', 'aborted');
+  });
+
   it('rejects a face reference from another gallery', async () => {
     const { service, qdrant } = setup();
     qdrant.retrieve.mockResolvedValue([{ id: 'foreign-face', vector: basis(), payload: { collectionId: 'gallery-b', imageId: 'foreign' } }]);
@@ -270,7 +338,7 @@ describe('Face-search accuracy safeguards', () => {
   });
 
   it('never groups two different face positions in one photo under the same person or global identity', async () => {
-    const { internals, facePersonModel } = setup();
+    const { internals, facePersonModel, faceIdentityModel } = setup();
     const person = { personKey: 'existing-person', identityKey: 'existing-identity', centroid: basis(), faceCount: 2, imageCount: 2, representativeBox: box };
     facePersonModel.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), cursor: jest.fn().mockReturnValue(mockCursor([person])) });
     jest.spyOn(internals, 'backfillLegacyFacePersons').mockResolvedValue(undefined);
@@ -284,6 +352,10 @@ describe('Face-search accuracy safeguards', () => {
     expect(assigned[0].identityKey).toBe('existing-identity');
     expect(assigned[1].personId).not.toBe(assigned[0].personId);
     expect(assigned[1].identityKey).not.toBe(assigned[0].identityKey);
+    expect(facePersonModel.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(faceIdentityModel.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(facePersonModel.bulkWrite.mock.calls[0][0]).toHaveLength(2);
+    expect(faceIdentityModel.bulkWrite.mock.calls[0][0]).toHaveLength(2);
   });
 
   it('expires inactive vector and sidebar caches even without another request', () => {
