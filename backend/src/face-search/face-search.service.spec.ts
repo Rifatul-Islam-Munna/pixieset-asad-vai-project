@@ -701,6 +701,121 @@ describe('Face-search accuracy safeguards', () => {
     await expect(service.listCollectionFaces(galleryId, 'invalid')).rejects.toThrow('Invalid face list cursor');
   });
 
+  function inferenceWindowFixture(settings: Record<string, string> = {}) {
+    const fixture = setup({ FACE_BACKGROUND_GAP_MS: '0', ...settings });
+    const { internals } = fixture;
+    internals.legacyCentroidMigrationComplete = true;
+    const revisions: Record<string, any> = {
+      [galleryId]: { faceReindexStatus: 'processing', faceReindexRunId: 'run-a' },
+      'gallery-b': { faceReindexStatus: 'processing', faceReindexRunId: 'run-b' },
+    };
+    internals.collectionModel.findOne = jest.fn((filter: any) => ({
+      select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(),
+      lean: jest.fn(async () => revisions[filter._id]),
+    }));
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
+    const jobs = ['photo-a', 'photo-b'].map(id => ({
+      image: { _id: id, collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/' + id + '.jpg' },
+      priority: true,
+    }));
+    const inference = jest.spyOn(internals, 'extractFacesFromImageUrl');
+    jest.spyOn(internals, 'deleteImageFaces').mockResolvedValue(undefined);
+    jest.spyOn(internals, 'assignPersonIds').mockImplementation(async (_user, _gallery, id) =>
+      [{ vector: basis(), box, personId: 'group-' + id, identityKey: 'identity-' + id }]);
+    const success = jest.spyOn(internals, 'markFaceIndexSuccess').mockResolvedValue(undefined);
+    return { ...fixture, jobs, revisions, inference, success };
+  }
+
+  it('keeps one-photo mode by default and bounds optional inference concurrency', () => {
+    expect(setup().internals.backgroundInferenceConcurrency()).toBe(1);
+    expect(setup({ FACE_BACKGROUND_INFERENCE_CONCURRENCY: '2' }).internals.backgroundInferenceConcurrency()).toBe(2);
+    expect(setup({ FACE_BACKGROUND_INFERENCE_CONCURRENCY: '99' }).internals.backgroundInferenceConcurrency()).toBe(3);
+  });
+
+  it('runs two model requests concurrently but serializes all centroid and progress commits in selected order', async () => {
+    jest.useFakeTimers();
+    try {
+      const { internals, jobs, inference, success } = inferenceWindowFixture();
+      const finish = new Map<string, (faces: any[]) => void>();
+      inference.mockImplementation((url: any) => new Promise(resolve => finish.set(url, resolve)));
+      const run = internals.indexImageWindow(jobs);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(inference).toHaveBeenCalledTimes(2);
+      expect(internals.activeFaceScans.size).toBe(2);
+      finish.get(jobs[1].image.url)!([{ vector: basis(), box }]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(internals.assignPersonIds).not.toHaveBeenCalled();
+      let releaseFirst!: () => void;
+      success.mockImplementationOnce(() => new Promise<void>(resolve => { releaseFirst = resolve; }));
+      finish.get(jobs[0].image.url)!([{ vector: basis(), box }]);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(internals.assignPersonIds).toHaveBeenCalledTimes(1);
+      expect(internals.assignPersonIds.mock.calls[0][2]).toBe('photo-a');
+      expect(success).toHaveBeenCalledTimes(1);
+      releaseFirst();
+      await expect(run).resolves.toEqual([1, 1]);
+      expect(success.mock.calls.map((call: any[]) => call[0])).toEqual(['photo-a', 'photo-b']);
+      expect(internals.activeFaceScans.size).toBe(0);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('does not commit a prefetched result after its gallery revision has changed', async () => {
+    jest.useFakeTimers();
+    try {
+      const { internals, jobs, revisions, inference, success } = inferenceWindowFixture();
+      jobs[1].image.collectionId = 'gallery-b';
+      let releaseFirst!: (faces: any[]) => void;
+      inference.mockImplementationOnce(() => new Promise(resolve => { releaseFirst = resolve; }));
+      inference.mockResolvedValueOnce([{ vector: basis(), box }]);
+      jest.spyOn(internals, 'cancelImageModelScan').mockResolvedValue(undefined);
+      const run = internals.indexImageWindow(jobs);
+      await jest.advanceTimersByTimeAsync(0);
+      revisions['gallery-b'] = { faceReindexStatus: 'preparing', faceReindexRunId: 'new-run' };
+      await jest.advanceTimersByTimeAsync(500);
+      releaseFirst([{ vector: basis(), box }]);
+      await expect(run).resolves.toEqual([1, 0]);
+      expect(success.mock.calls.map((call: any[]) => call[0])).toEqual(['photo-a']);
+      expect(internals.activeFaceScans.size).toBe(0);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('releases the commit lane after an earlier inference fails and retains the earlier photo vectors', async () => {
+    const { internals, jobs, inference, success } = inferenceWindowFixture();
+    inference.mockRejectedValueOnce(new Error('temporary inference failure'));
+    inference.mockResolvedValueOnce([{ vector: basis(), box }]);
+    const failed = jest.spyOn(internals, 'markFaceIndexFailure').mockResolvedValue(undefined);
+    await expect(internals.indexImageWindow(jobs)).resolves.toEqual([0, 1]);
+    expect(failed).toHaveBeenCalledWith('photo-a', 'temporary inference failure');
+    expect(internals.deleteImageFaces).toHaveBeenCalledTimes(1);
+    expect(success).toHaveBeenCalledWith('photo-b', 1);
+    expect(internals.activeFaceScans.size).toBe(0);
+  });
+
+  it('does not commit later prefetched results after an earlier persistence failure', async () => {
+    const { internals, jobs, inference, success } = inferenceWindowFixture();
+    inference.mockResolvedValue([{ vector: basis(), box }]);
+    internals.assignPersonIds.mockRejectedValueOnce(new Error('group storage unavailable'));
+    jest.spyOn(internals, 'markFaceIndexFailure').mockResolvedValue(undefined);
+    await expect(internals.indexImageWindow(jobs)).resolves.toEqual([0, 0]);
+    expect(internals.assignPersonIds).toHaveBeenCalledTimes(1);
+    expect(success).not.toHaveBeenCalled();
+    expect(internals.ready).toBe(false);
+  });
+
+  it('selects distinct pending photos in a window, including when both belong to one gallery', async () => {
+    const { internals } = setup();
+    const gallery = { _id: galleryId };
+    const query = (value: any) => ({ sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(value) });
+    internals.collectionModel.find = jest.fn((filter: any) => query(filter.faceReindexStatus?.$in ? [gallery] : []));
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
+    internals.imageModel.findOne = jest.fn((filter: any) => query({
+      _id: filter._id?.$nin?.includes('photo-a') ? 'photo-b' : 'photo-a', collectionId: galleryId, url: 'https://example.test/photo.jpg',
+    }));
+    const jobs = await internals.pickBackgroundFaceJobs(2);
+    expect(jobs.map((job: any) => job.image._id)).toEqual(['photo-a', 'photo-b']);
+    expect(internals.imageModel.findOne.mock.calls[1][0]._id).toEqual({ $nin: ['photo-a'] });
+  });
+
   it('writes at most 128 deterministic points per request without duplicating photo URLs', async () => {
     const { internals, qdrant } = setup();
     const detections = Array.from({length: 260}, (_, i) => ({ vector: basis(), box, personId: 'p' + i, identityKey: 'i' + i }));
@@ -848,15 +963,19 @@ describe('Face-search accuracy safeguards', () => {
     internals.collectionModel.findOneAndUpdate = jest.fn().mockReturnValue(query({ _id: galleryId }));
     internals.imageModel.countDocuments = jest.fn().mockResolvedValue(100);
     const cancel = jest.fn();
-    internals.activeFaceScan = { collectionId: galleryId, runId: 'old-run', cancel };
+    internals.activeFaceScans.set('scan-a', { collectionId: galleryId, runId: 'old-run', cancel });
+    const cancelSecond = jest.fn();
+    internals.activeFaceScans.set('scan-b', { collectionId: galleryId, runId: 'old-run', cancel: cancelSecond });
     const result = await service.requestCollectionFaceReindex('owner-a', galleryId);
     expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancelSecond).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ status: 'preparing', indexedImages: 0, totalImages: 100 });
     expect(internals.collectionModel.findOneAndUpdate.mock.calls[0][1].$set.faceReindexRunId).not.toBe('old-run');
-    internals.activeFaceScan = { collectionId: 'other-gallery', runId: 'old-run', cancel };
+    internals.activeFaceScans.clear();
+    internals.activeFaceScans.set('scan-c', { collectionId: 'other-gallery', runId: 'old-run', cancel });
     await service.requestCollectionFaceReindex('owner-a', galleryId);
     expect(cancel).toHaveBeenCalledTimes(1);
-    internals.activeFaceScan = { collectionId: galleryId, runId: 'newer-run', cancel };
+    internals.activeFaceScans.set('scan-d', { collectionId: galleryId, runId: 'newer-run', cancel });
     internals.cancelSupersededScan(galleryId, 'old-run');
     expect(cancel).toHaveBeenCalledTimes(1);
   });
@@ -883,7 +1002,7 @@ describe('Face-search accuracy safeguards', () => {
       await jest.advanceTimersByTimeAsync(500);
       await expect(pending).resolves.toBe(0);
       expect(cancelRemote).toHaveBeenCalledTimes(1);
-      expect(internals.activeFaceScan).toBeUndefined();
+      expect(internals.activeFaceScans.size).toBe(0);
       expect(internals.nextFaceIndexAt).toBe(0);
       expect(jest.getTimerCount()).toBe(0);
     } finally { jest.useRealTimers(); }
@@ -1131,8 +1250,7 @@ describe('Face-search accuracy safeguards', () => {
     });
     groupFixture(fixture, people, people);
     jest.spyOn(internals, 'backfillLegacyFacePersons').mockResolvedValue(undefined);
-    internals.activeFaceScan = { collectionId: galleryId, runId: 'test-revision', cancel: jest.fn() };
-    const scan = { signal: new AbortController().signal, scanId: 'synthetic', check: jest.fn().mockResolvedValue(undefined) };
+    const scan = { signal: new AbortController().signal, scanId: 'synthetic', runId: 'test-revision', check: jest.fn().mockResolvedValue(undefined) };
     const faces = people.slice(0, 10).map(person => ({ vector: person.centroid, box, quality: clearQuality }));
     const timings: number[] = [];
     for (let index = 0; index < 3; index++) {

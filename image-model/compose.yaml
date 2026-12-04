@@ -20,9 +20,9 @@ services:
       DETECTION_SIZE: "960"
       DETECTION_THRESHOLD: "0.55"
       FACE_QUALITY_MIN_CONFIDENCE: "${FACE_QUALITY_MIN_CONFIDENCE:-0.55}"
-      WORKER_COUNT: "1"
+      WORKER_COUNT: "${WORKER_COUNT:-1}"
       # Heavy face requests wait behind this app-level gate. Health checks do not.
-      FACE_REQUEST_CONCURRENCY: "2"
+      FACE_REQUEST_CONCURRENCY: "${FACE_REQUEST_CONCURRENCY:-2}"
       # Normal process priority and no artificial pause between detector passes.
       PROCESS_NICE: "0"
       SCAN_YIELD_MS: "0"
@@ -48,7 +48,7 @@ services:
       OPENBLAS_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
       NUMEXPR_NUM_THREADS: "1"
-      ORT_NUM_THREADS: "3"
+      ORT_NUM_THREADS: "${ORT_NUM_THREADS:-3}"
     volumes:
       # Persists downloaded model files across container restarts.
       - insightface_models:/models

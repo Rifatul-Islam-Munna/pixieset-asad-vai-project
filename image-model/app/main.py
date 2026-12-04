@@ -74,6 +74,9 @@ face_apps: list[FaceAnalysis] = []
 worker_queue: asyncio.Queue[FaceAnalysis] | None = None
 request_gate: asyncio.Semaphore | None = None
 scan_registry = ScanRegistry()
+effective_cpu_budget = 1
+effective_ort_threads = 1
+effective_request_concurrency = 1
 
 
 
@@ -389,9 +392,37 @@ async def analyze_content(content: bytes, event=None) -> dict[str, Any]:
     }
 
 
+def available_cpu_budget() -> int:
+    # Honor cpuset/CPU affinity and Docker's cgroup quota, not just the host
+    # core count. Round fractional quotas up; the OS enforces the hard limit.
+    budgets = [3, os.cpu_count() or 1]
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            budgets.append(len(os.sched_getaffinity(0)))
+        except OSError:
+            pass
+    for quota_path, period_path in (
+        ("/sys/fs/cgroup/cpu.max", None),
+        ("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+        ("/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us"),
+    ):
+        try:
+            raw = Path(quota_path).read_text().strip()
+            if period_path is None:
+                quota, period = raw.split()
+            else:
+                quota, period = raw, Path(period_path).read_text().strip()
+            if quota != "max" and int(quota) > 0 and int(period) > 0:
+                budgets.append(math.ceil(int(quota) / int(period)))
+        except (OSError, ValueError):
+            pass
+    return max(1, min(budgets))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global face_apps, worker_queue, request_gate
+    global effective_cpu_budget, effective_ort_threads, effective_request_concurrency
     precision = selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16)
     model_version = selected_model_version(SETTINGS.model_name, precision)
     LOGGER.info("Recognition model: %s (%s), precision=%s", SETTINGS.model_name, model_version, precision)
@@ -404,9 +435,15 @@ async def lifespan(_: FastAPI):
     except (AttributeError, OSError):
         # Nice is available in the Linux container; ignore unsupported hosts.
         pass
-    cpu_budget = max(1, min(3, os.cpu_count() or 1))
+    cpu_budget = available_cpu_budget()
     worker_total = max(1, min(cpu_budget, SETTINGS.worker_count))
-    request_total = max(1, min(16, SETTINGS.request_concurrency))
+    # Cap outstanding source downloads/decoded images as well as model copies.
+    request_total = max(1, min(2 * worker_total, 16, SETTINGS.request_concurrency))
+    effective_cpu_budget = cpu_budget
+    effective_ort_threads = min(SETTINGS.ort_threads, max(1, cpu_budget // worker_total))
+    effective_request_concurrency = request_total
+    LOGGER.info("Face CPU plan: budget=%d workers=%d ortThreadsPerWorker=%d requestConcurrency=%d",
+                effective_cpu_budget, worker_total, effective_ort_threads, effective_request_concurrency)
     face_apps = []
     worker_queue = asyncio.Queue(maxsize=worker_total)
     request_gate = asyncio.Semaphore(request_total)
@@ -414,7 +451,7 @@ async def lifespan(_: FastAPI):
     # Keep one model copy by default and share a maximum of three inference threads.
     cv2.setNumThreads(1)
     session_options = ort.SessionOptions()
-    session_options.intra_op_num_threads = min(SETTINGS.ort_threads, max(1, cpu_budget // worker_total))
+    session_options.intra_op_num_threads = effective_ort_threads
     session_options.inter_op_num_threads = 1
     session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     session_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -471,8 +508,12 @@ def health() -> dict[str, Any]:
         "modelIoPrecision": "fp32",
         "cpuFp32Fallback": SETTINGS.model_precision == "fp16" and selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16) == "fp32",
         "workers": len(face_apps),
-        "ortThreads": SETTINGS.ort_threads,
-        "requestConcurrency": SETTINGS.request_concurrency,
+        "ortThreads": effective_ort_threads,
+        "requestedOrtThreads": SETTINGS.ort_threads,
+        "cpuBudget": effective_cpu_budget,
+        "busyWorkers": len(face_apps) - worker_queue.qsize() if worker_queue is not None else 0,
+        "requestConcurrency": effective_request_concurrency,
+        "requestedRequestConcurrency": SETTINGS.request_concurrency,
         "processNice": SETTINGS.process_nice,
         "scanYieldMs": SETTINGS.scan_yield_ms,
         "groupScan": SETTINGS.group_scan,

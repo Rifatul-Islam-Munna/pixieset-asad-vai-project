@@ -34,11 +34,26 @@ IMAGE_UPLOAD_MAX_HEIGHT=1920
 
 If `IMAGE_MODEL_URL` is missing or the health check fails, face indexing/search is disabled. There is no NestJS CPU fallback.
 
-For background indexing, Nest first calls the image-model URL endpoint so the image-model downloads the configured full-frame gallery derivative directly. This avoids routing every image through Nest RAM/network. The worker remains serialized by default; recently opened Face Filter galleries use the shorter active gap so big galleries progress faster without multiplying model memory.
+For background indexing, Nest first calls the image-model URL endpoint so the image-model downloads the configured full-frame gallery derivative directly. This avoids routing every image through Nest RAM/network. The worker remains serialized by default; recently opened Face Filter galleries use the shorter active gap. Set FACE_BACKGROUND_INFERENCE_CONCURRENCY=2 to overlap two complete photo inference requests in a bounded window. The grouping and persistence lane remains serialized, in selection order. Both results retain their own cancellation/revision fences. A new reindex preparation waits until the previous window settles.
 
 Unique-face grouping uses cosine similarity. Lower values merge people more; higher values split people more. Old `FACE_CLUSTER_DISTANCE` / `FACE_MATCH_DISTANCE` env vars are still accepted, but similarity vars are preferred.
 
 ## Manual reindex cooldown and worker tuning
+
+For a two-core image-model budget, a throughput test can use
+WORKER_COUNT=2, ORT_NUM_THREADS=1, FACE_REQUEST_CONCURRENCY=2 on the
+image-model, and FACE_BACKGROUND_INFERENCE_CONCURRENCY=2 plus
+FACE_BACKGROUND_BATCH_SIZE=8 on Nest. Keep the service's hard CPU quota
+at 2 cores (or 1.5 for a tighter limit). These are starting points, not
+measured speed guarantees. Full-photo windows are separate from the
+recognition crop batch size. The model health response reports actual
+worker/thread counts and instantaneous busy workers; backend window logs
+report elapsed time and photo count, and per-photo logs include
+commitWaitMs. If throughput does not improve, compare one worker with
+two ORT threads versus two workers with one thread each. Memory use
+may rise with a second model copy. Keep the image quality and matching
+settings unchanged. Changing these concurrency settings alone does not
+require reindexing.
 
 Set FACE_REINDEX_COOLDOWN_MINUTES in the backend environment (1, 30, 60, or 1440 for a day; 0 disables cooldown). This overrides legacy FACE_REINDEX_COOLDOWN_HOURS. Restart the backend after editing. The owner dashboard uses the server policy and progress endpoint. Manual reindexing is queued and prioritized; an allowed restart waits for the current scan before resetting derived face data. Use MODEL_PRECISION=fp32 in the CPU-only model service. See image-model/README.md for other options.
 
@@ -65,7 +80,7 @@ PATCH /collections/album_faces_insightface
 The empty vector name refers to the existing unnamed 512-dimensional vector. This is an in-place storage change, not a model or similarity change. Qdrant may rewrite segments and temporarily consume extra disk/CPU. Keep the HNSW index cached unless memory measurements show a need to move it to disk as well. Do not apply a quantization or datatype change without validating quality. Wait until collection optimization completes, inspect GET /collections/album_faces_insightface again, and monitor Qdrant disk and RAM. Store Qdrant data on a persistent local SSD volume mounted at /qdrant/storage. Keep Qdrant private/authenticated and back up snapshots separately.
 
 Sizing example: 1,000 galleries x 100 photos x 30-50 accepted faces = 3-5 million points. Raw float32 vectors alone take 6.14-10.24 GB (decimal), before metadata, graph, payload indexes, WAL, snapshots and temporary optimization space. Plan an initial dedicated 30-50 GB SSD volume, check actual usage on representative galleries, and expand before it fills. This is a planning allowance, not a verified capacity guarantee. On-disk vectors reduce RAM pressure but do not impose a disk quota, and read speed depends on SSD and available page cache. See https://qdrant.tech/documentation/capacity-planning/ and https://qdrant.tech/documentation/manage-data/storage/.
-\nManual reindex jobs rotate by their persisted last-served time, allowing a newly queued gallery to start without waiting for an older large gallery to finish. Only one photo is scanned at a time. The progress counter is collection-specific; compare the collection ID in the owner dashboard URL to the collection ID in worker logs when diagnosing a queued gallery. An indexed photo's progress is counted only after its database write succeeds.
+\nManual reindex jobs rotate by their persisted last-served time, allowing a newly queued gallery to start without waiting for an older large gallery to finish. One photo is scanned at a time by default; optional bounded inference windows scan up to three, without concurrent centroid commits. The progress counter is collection-specific; compare the collection ID in the owner dashboard URL to the collection ID in worker logs when diagnosing a queued gallery. An indexed photo's progress is counted only after its database write succeeds.
 
 ## Restart cancellation
 

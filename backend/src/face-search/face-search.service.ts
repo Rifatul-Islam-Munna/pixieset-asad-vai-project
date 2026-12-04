@@ -94,7 +94,12 @@ class FaceSourceFetchError extends Error {}
 class FaceIndexCancelled extends Error {
   constructor() { super('Face indexing superseded'); }
 }
-type FaceScan = { signal: AbortSignal; scanId: string; check: () => Promise<void> };
+type FaceScan = {
+  signal: AbortSignal; scanId: string; check: () => Promise<void>;
+  runId?: string;
+  waitForCommit?: () => Promise<void>;
+};
+type FaceIndexJob = { image: IndexedImage; priority: boolean };
 
 /**
  * Face indexing/search service.
@@ -109,7 +114,7 @@ export class FaceSearchService implements OnModuleInit {
   private readonly reindexingCollections = new Set<string>();
   // Only the designated background worker can run this lane. Mongo holds
   // the durable revision, so requests on other PM2 processes cancel it too.
-  private activeFaceScan?: { collectionId: string; runId: string; cancel: () => void };
+  private readonly activeFaceScans = new Map<string, { collectionId: string; runId: string; cancel: () => void }>();
   private readonly backfillingUsers = new Set<string>();
   private readonly backfilledUsers = new BoundedTtlCache<boolean>(128, 128);
   // Identity values contain 512-number vectors. A TTL alone does not release
@@ -223,57 +228,34 @@ export class FaceSearchService implements OnModuleInit {
       const started = Date.now();
       const batchSize = Math.floor(this.configNumber('FACE_BACKGROUND_BATCH_SIZE', 4, 1, 32));
       const batchBudget = this.configNumber('FACE_BACKGROUND_BATCH_MAX_MS', 20000, 1000, 120000);
-      for (let processed = 0; processed < batchSize; processed++) {
-        if (processed && Date.now() - started >= batchBudget) break;
-        const now = new Date();
-        // Only the durable worker prepares the rebuild, between image scans.
+      // Concurrency only applies to fetching/decoding/inference. The ordered
+      // commit lane still owns all shared person/identity centroid mutations.
+      const inferenceConcurrency = this.backgroundInferenceConcurrency();
+      let processed = 0;
+      while (processed < batchSize && (!processed || Date.now() - started < batchBudget)) {
+        // Rebuild preparation runs only between windows, never while a scan
+        // from the preceding window can still persist a group.
         const preparation = await this.collectionModel.findOne({ faceReindexStatus: 'preparing' })
           .sort({ faceReindexRequestedAt: 1 }).select('_id faceReindexRequestedAt faceReindexRunId').lean();
         if (preparation) {
           await this.prepareCollectionFaceReindex(String(preparation._id), preparation.faceReindexRequestedAt, preparation.faceReindexRunId);
         }
 
-        const pendingFilter: Record<string, any> = {
-          mediaType: { $ne: 'video' },
-          $and: [
-            { $or: [{ faceIndexedAt: { $exists: false } }, { faceIndexVersion: { $ne: this.faceIndexVersion() } }] },
-            { $or: [{ faceIndexNextAttemptAt: { $exists: false } }, { faceIndexNextAttemptAt: { $lte: now } }] },
-          ],
-        };
-        // Rotate manual jobs by the last time each was offered a scan.
-        // Selecting the oldest photo across all active jobs starves newer
-        // galleries until the oldest gallery finishes.
-        const activeCollections = await this.collectionModel.find({
-          faceReindexStatus: { $in: ['queued', 'processing'] },
-        }).sort({ faceIndexLastServedAt: 1, faceReindexRequestedAt: -1 }).limit(32)
-          .select('_id faceReindexRequestedAt').lean();
-        const activeIds = activeCollections.map(item => String(item._id));
-        const recentCollections = await this.collectionModel.find({
-          faceIndexPriorityAt: { $gte: new Date(now.getTime() - 10 * 60 * 1000) },
-        }).sort({ faceIndexPriorityAt: -1 }).limit(12).select('_id').lean();
-        const recentIds = recentCollections.map(item => String(item._id));
-        const preparingCollections = await this.collectionModel.find({ faceReindexStatus: 'preparing' }).select('_id').lean();
-        const blocked = preparingCollections.map(item => String(item._id));
-        const pick = (ids?: string[]) => this.imageModel.findOne({
-          ...pendingFilter,
-          collectionId: { ...(ids ? { $in: ids } : {}), $nin: blocked },
-        }).sort({ faceIndexNextAttemptAt: 1, createdAt: 1 }).select('+originalObjectKey').lean();
-        // One eligible photo per gallery turn; the next iteration gives
-        // another waiting gallery a chance, including after a worker restart.
-        let image = await this.pickManualReindexImage(activeCollections, pick);
-        if (!image && recentIds.length) image = await pick(recentIds);
-        if (!image) image = await pick();
-        if (!image) {
+        const jobs = await this.pickBackgroundFaceJobs(Math.min(inferenceConcurrency, batchSize - processed));
+        if (!jobs.length) {
           await this.finishCompletedReindexCollections();
           this.nextBackgroundSweepAt = Date.now() + 5000;
           break;
         }
-        const collectionId = String(image.collectionId);
-        await this.collectionModel.updateOne({ _id: image.collectionId, faceReindexStatus: 'queued' }, { $set: { faceReindexStatus: 'processing' } });
         const scanStarted = Date.now();
-        const faces = await this.indexImage(image as IndexedImage, activeIds.includes(collectionId) || recentIds.includes(collectionId));
-        this.logger.log('Face index collection=' + collectionId + ' image=' + String(image._id) + ' elapsedMs=' + (Date.now() - scanStarted) + ' faces=' + faces);
-        await this.finishCompletedReindexCollections(collectionId);
+        const faces = await this.indexImageWindow(jobs);
+        processed += jobs.length;
+        this.logger.log('Face index window photos=' + jobs.length + ' faces=' +
+          faces.reduce((sum, count) => sum + count, 0) + ' elapsedMs=' + (Date.now() - scanStarted) +
+          ' inferenceConcurrency=' + inferenceConcurrency);
+        for (const collectionId of new Set(jobs.map(job => String(job.image.collectionId)))) {
+          await this.finishCompletedReindexCollections(collectionId);
+        }
       }
     } catch (error) {
       this.nextBackgroundSweepAt = Date.now() + 2_000;
@@ -285,6 +267,54 @@ export class FaceSearchService implements OnModuleInit {
       this.backgroundSweepRunning = false;
       releaseBackgroundWork();
     }
+  }
+
+  private backgroundInferenceConcurrency() {
+    return Math.floor(this.configNumber('FACE_BACKGROUND_INFERENCE_CONCURRENCY', 1, 1, 3));
+  }
+
+  private async pickBackgroundFaceJobs(limit: number): Promise<FaceIndexJob[]> {
+    const jobs: FaceIndexJob[] = [];
+    const selected: string[] = [];
+    for (let index = 0; index < limit; index++) {
+      const now = new Date();
+      const pendingFilter: Record<string, any> = {
+        mediaType: { $ne: 'video' },
+        ...(selected.length ? { _id: { $nin: [...selected] } } : {}),
+        $and: [
+          { $or: [{ faceIndexedAt: { $exists: false } }, { faceIndexVersion: { $ne: this.faceIndexVersion() } }] },
+          { $or: [{ faceIndexNextAttemptAt: { $exists: false } }, { faceIndexNextAttemptAt: { $lte: now } }] },
+        ],
+      };
+      // Re-read last-served order per slot so multiple active galleries
+      // rotate as before; a window never selects the same photo twice.
+      const activeCollections = await this.collectionModel.find({
+        faceReindexStatus: { $in: ['queued', 'processing'] },
+      }).sort({ faceIndexLastServedAt: 1, faceReindexRequestedAt: -1 }).limit(32)
+        .select('_id faceReindexRequestedAt').lean();
+      const activeIds = activeCollections.map(item => String(item._id));
+      const recentCollections = await this.collectionModel.find({
+        faceIndexPriorityAt: { $gte: new Date(now.getTime() - 10 * 60 * 1000) },
+      }).sort({ faceIndexPriorityAt: -1 }).limit(12).select('_id').lean();
+      const recentIds = recentCollections.map(item => String(item._id));
+      const preparingCollections = await this.collectionModel.find({ faceReindexStatus: 'preparing' }).select('_id').lean();
+      const blocked = preparingCollections.map(item => String(item._id));
+      const pick = (ids?: string[]) => this.imageModel.findOne({
+        ...pendingFilter,
+        collectionId: { ...(ids ? { $in: ids } : {}), $nin: blocked },
+      }).sort({ faceIndexNextAttemptAt: 1, createdAt: 1 }).select('+originalObjectKey').lean();
+      let image = await this.pickManualReindexImage(activeCollections, pick);
+      if (!image && recentIds.length) image = await pick(recentIds);
+      if (!image) image = await pick();
+      if (!image) break;
+      const imageId = String(image._id);
+      if (selected.includes(imageId)) throw new Error('Duplicate photo selected for face inference window');
+      selected.push(imageId);
+      const collectionId = String(image.collectionId);
+      await this.collectionModel.updateOne({ _id: image.collectionId, faceReindexStatus: 'queued' }, { $set: { faceReindexStatus: 'processing' } });
+      jobs.push({ image: image as IndexedImage, priority: activeIds.includes(collectionId) || recentIds.includes(collectionId) });
+    }
+    return jobs;
   }
 
   private async pickManualReindexImage<T>(
@@ -336,18 +366,35 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   async indexImage(image: IndexedImage, priority = false) {
-    // Any other indexing entry point must honor the migration barrier too.
-    // The durable sweep will pick this image up after verified migration.
-    if (!this.legacyCentroidMigrationComplete) return 0;
-    const run = this.faceIndexTail.then(
-      () => this.runQueuedFaceIndex(image, priority),
-      () => this.runQueuedFaceIndex(image, priority),
-    );
+    return (await this.indexImageWindow([{ image, priority }]))[0] ?? 0;
+  }
+
+  private async indexImageWindow(jobs: FaceIndexJob[]): Promise<number[]> {
+    if (!this.legacyCentroidMigrationComplete || !jobs.length) return jobs.map(() => 0);
+    const runWindow = async () => {
+      // Every request may infer independently, but its commit waits for all
+      // earlier photos in this window (even if one failed or was cancelled).
+      // Keep the outer tail too: independently submitted upload jobs cannot
+      // overlap the window's grouping/persistence work.
+      let previous: Promise<void> = Promise.resolve();
+      const runs = jobs.map(({ image, priority }) => {
+        const gate = previous;
+        const run = this.runQueuedFaceIndex(image, priority, () => gate);
+        const settled = run.then(() => undefined, () => undefined);
+        previous = Promise.all([gate, settled]).then(() => undefined);
+        return run;
+      });
+      const results = await Promise.allSettled(runs);
+      const rejected = results.find(result => result.status === 'rejected');
+      if (rejected?.status === 'rejected') throw rejected.reason;
+      return results.map(result => result.status === 'fulfilled' ? result.value : 0);
+    };
+    const run = this.faceIndexTail.then(runWindow, runWindow);
     this.faceIndexTail = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  private async runQueuedFaceIndex(image: IndexedImage, priority = false) {
+  private async runQueuedFaceIndex(image: IndexedImage, priority = false, waitForCommit?: () => Promise<void>) {
     const waitMs = Math.max(0, this.nextFaceIndexAt - Date.now());
     if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     const collectionId = String(image.collectionId || '');
@@ -383,7 +430,7 @@ export class FaceSearchService implements OnModuleInit {
       if (!current || current.faceReindexStatus === 'preparing' || !this.collectionUsesModel(current) || this.scanRevision(current) !== runId) cancel();
       controller.signal.throwIfAborted();
     };
-    this.activeFaceScan = { collectionId, runId, cancel };
+    this.activeFaceScans.set(scanId, { collectionId, runId, cancel });
     let stopped = false;
     let poll: ReturnType<typeof setTimeout> | undefined;
     const monitor = async () => {
@@ -396,7 +443,7 @@ export class FaceSearchService implements OnModuleInit {
     poll = setTimeout(monitor, 500);
     try {
       await check();
-      return await this.indexImageNow(image, { signal: controller.signal, scanId, check });
+      return await this.indexImageNow(image, { signal: controller.signal, scanId, check, runId, waitForCommit });
     } catch (error) {
       if (!controller.signal.aborted && !(error instanceof FaceIndexCancelled)) throw error;
       this.logger.log('Face scan cancelled collection=' + collectionId + ' image=' + String(image._id));
@@ -404,7 +451,7 @@ export class FaceSearchService implements OnModuleInit {
     } finally {
       stopped = true;
       if (poll) clearTimeout(poll);
-      if (this.activeFaceScan?.cancel === cancel) this.activeFaceScan = undefined;
+      this.activeFaceScans.delete(scanId);
       this.nextFaceIndexAt = controller.signal.aborted ? 0 : Date.now() + this.faceIndexGapMs(priority);
     }
   }
@@ -414,8 +461,9 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   private cancelSupersededScan(collectionId: string, previousRunId: string) {
-    const active = this.activeFaceScan;
-    if (active?.collectionId === collectionId && active.runId === previousRunId) active.cancel();
+    for (const active of this.activeFaceScans.values()) {
+      if (active.collectionId === collectionId && active.runId === previousRunId) active.cancel();
+    }
   }
 
   private async cancelImageModelScan(scanId: string) {
@@ -442,6 +490,12 @@ export class FaceSearchService implements OnModuleInit {
 
     const sourceUrl = this.faceIndexImageUrl(image);
     const started = Date.now();
+    const beforeCommit = async () => {
+      // Revalidate only after the previous photo has finished mutating
+      // shared state. Reindex/cancellation while waiting cannot persist.
+      await scan?.waitForCommit?.();
+      await scan?.check();
+    };
     let faces: DetectedFace[] | undefined;
     try {
       // Fast path: the image-model downloads the thumbnail itself. This avoids
@@ -452,6 +506,7 @@ export class FaceSearchService implements OnModuleInit {
       scan?.signal.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       if (!(error instanceof FaceSourceFetchError)) {
+        await beforeCommit();
         await this.markFaceIndexFailure(imageId, message);
         this.logger.warn('Face URL scan failed without duplicate inference for ' + imageId + ': ' + message);
         return 0;
@@ -465,6 +520,7 @@ export class FaceSearchService implements OnModuleInit {
         buffer = await this.readImage(sourceUrl, scan?.signal);
       } catch (error) {
         scan?.signal.throwIfAborted();
+        await beforeCommit();
         await this.markFaceIndexFailure(
           imageId,
           `image download failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -472,6 +528,7 @@ export class FaceSearchService implements OnModuleInit {
         return 0;
       }
       if (!buffer) {
+        await beforeCommit();
         await this.markFaceIndexFailure(imageId, 'image download failed');
         return 0;
       }
@@ -482,13 +539,20 @@ export class FaceSearchService implements OnModuleInit {
         scan?.signal.throwIfAborted();
         const message = error instanceof Error ? error.message : String(error);
         this.logger.warn(`Face indexing failed for ${imageId}: ${message}`);
+        await beforeCommit();
         await this.markFaceIndexFailure(imageId, message);
         return 0;
       }
     }
 
-    await scan?.check();
     const modelMs = Date.now() - started;
+    const commitWaitStarted = Date.now();
+    await beforeCommit();
+    const commitWaitMs = Date.now() - commitWaitStarted;
+    const commitStarted = Date.now();
+    // A previous window member may have hit a storage error or queued a
+    // rebuild. Do not commit more inferred vectors into a degraded store.
+    if (!this.ready || !this.qdrant) return 0;
     // A failed inference must not remove the existing searchable faces.
     try {
       await this.deleteImageFaces(collectionId, imageId, true);
@@ -498,10 +562,10 @@ export class FaceSearchService implements OnModuleInit {
       return 0;
     }
     await scan?.check();
-    const deleteMs = Date.now() - started - modelMs;
+    const deleteMs = Date.now() - commitStarted;
     if (!faces.length) {
       await this.markFaceIndexSuccess(imageId, 0);
-      this.logger.log('Face index saved collection=' + collectionId + ' image=' + imageId + ' faces=0 modelRequestMs=' + modelMs + ' deleteMs=' + deleteMs + ' persistMs=' + (Date.now() - started - modelMs - deleteMs));
+      this.logger.log('Face index saved collection=' + collectionId + ' image=' + imageId + ' faces=0 modelRequestMs=' + modelMs + ' commitWaitMs=' + commitWaitMs + ' deleteMs=' + deleteMs + ' persistMs=' + (Date.now() - commitStarted - deleteMs));
       return 0;
     }
 
@@ -511,7 +575,7 @@ export class FaceSearchService implements OnModuleInit {
     try {
       assignedFaces = await this.assignPersonIds(String(image.userId), collectionId, imageId, image.url, faces, scan);
       await scan?.check();
-      groupingMs = Date.now() - started - modelMs - deleteMs;
+      groupingMs = Date.now() - commitStarted - deleteMs;
       const vectorStarted = Date.now();
       const referenceVersion = randomUUID();
       const points = assignedFaces.map((face, index) => ({
@@ -557,7 +621,7 @@ export class FaceSearchService implements OnModuleInit {
     await scan?.check();
     const progressStarted = Date.now();
     await this.markFaceIndexSuccess(imageId, faces.length);
-    this.logger.log('Face index saved collection=' + collectionId + ' image=' + imageId + ' faces=' + faces.length + ' modelRequestMs=' + modelMs + ' deleteMs=' + deleteMs + ' groupingMs=' + groupingMs + ' vectorWriteMs=' + vectorWriteMs + ' progressWriteMs=' + (Date.now() - progressStarted));
+    this.logger.log('Face index saved collection=' + collectionId + ' image=' + imageId + ' faces=' + faces.length + ' modelRequestMs=' + modelMs + ' commitWaitMs=' + commitWaitMs + ' deleteMs=' + deleteMs + ' groupingMs=' + groupingMs + ' vectorWriteMs=' + vectorWriteMs + ' progressWriteMs=' + (Date.now() - progressStarted));
     this.faceSidebarCache.delete(collectionId);
     return assignedFaces.length;
   }
@@ -904,8 +968,7 @@ export class FaceSearchService implements OnModuleInit {
     // Each earlier face can exclude at most one candidate. Keeping only N+1
     // ranked candidates per face preserves exact matching and the runner-up
     // margin without retaining every vector in a large gallery or account.
-    const cacheRevision = scan && this.activeFaceScan?.collectionId === collectionId
-      ? this.activeFaceScan.runId : undefined;
+    const cacheRevision = scan?.runId;
     const candidateStarted = Date.now();
     // Independent projected reads can overlap their database round trips.
     // Wait for both cursor scans to close on errors before advancing the lane.
