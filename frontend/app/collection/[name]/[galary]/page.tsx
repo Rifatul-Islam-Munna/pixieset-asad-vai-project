@@ -7,6 +7,7 @@ import { PublicGallery } from "@/components/dashboard/public-gallery";
 import { PublicGalleryHashOpener } from "@/components/dashboard/public-gallery-hash-opener";
 import { PublicGalleryStoreBridge } from "@/components/dashboard/public-gallery-store-bridge";
 import { PublicGalleryViewTracker } from "@/components/dashboard/public-gallery-view-tracker";
+import { GalleryUnavailable } from "@/components/dashboard/gallery-unavailable";
 import { getHomeCms } from "@/lib/home-cms-server";
 import { apiBaseUrl } from "@/lib/api-base-url";
 import {
@@ -33,8 +34,10 @@ async function getCollection(identifier: string, siteSlug: string) {
     // "Mobile only" galleries are served to the Gallerista app only.
     if (blocked?.code === "MOBILE_ONLY") return { mobileOnly: true } as any;
   }
-  const payload = response?.ok ? await response.json() : null;
-  return payload?.data ?? null;
+  if (response?.status === 404 || response?.status === 403) return null;
+  if (!response?.ok) return { temporarilyUnavailable: true } as const;
+  const payload = await response.json().catch(() => null);
+  return payload?.data ?? { temporarilyUnavailable: true };
 }
 
 async function getOwnerPreview(collectionId?: string) {
@@ -163,7 +166,7 @@ export async function generateMetadata({
     autoText,
   });
   const visibility = collection?.preferences?.searchEngineVisibility;
-  if (collection?.mobileOnly || visibility === "hidden" || visibility === "homepage") {
+  if (collection?.temporarilyUnavailable || collection?.mobileOnly || visibility === "hidden" || visibility === "homepage") {
     metadata.robots = {
       index: false,
       follow: false,
@@ -214,6 +217,7 @@ export default async function CollectionGalleryPage({
     visitorWatermarkCode(),
   ]);
   if (!collection) notFound();
+  if (collection.temporarilyUnavailable === true) return <GalleryUnavailable />;
   if (collection?.mobileOnly === true) {
     return <MobileOnlyNotice studio={decodeURIComponent(name)} />;
   }

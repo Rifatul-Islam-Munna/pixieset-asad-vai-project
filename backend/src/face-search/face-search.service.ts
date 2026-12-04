@@ -171,11 +171,12 @@ export class FaceSearchService implements OnModuleInit {
     return models;
   }
 
-  async onModuleInit() {
-    this.logger.log(
-      `Face search boot: external image model=${this.imageModelUrl() || 'not configured'}; qdrant collection=${this.vectorCollection()}; vectorSize=${this.vectorSize()}; searchPolicy=${FACE_SEARCH_POLICY_VERSION}; similarityThreshold=${this.matchSimilarity()}`,
-    );
-    await this.refreshReadiness();
+  onModuleInit() {
+    // Face recognition is optional infrastructure, not an HTTP boot dependency.
+    // In particular a cold Qdrant collection or a model container restart must
+    // never prevent Nest from binding its public API port.
+    this.logger.log('Starting face-search readiness check independently of HTTP startup');
+    void this.refreshReadiness();
   }
 
   @Interval(5_000)
@@ -308,8 +309,17 @@ export class FaceSearchService implements OnModuleInit {
     if (this.readinessRefresh) return this.readinessRefresh;
     this.readinessRefresh = (async () => {
       this.ready = false;
-      await this.initQdrant();
-      await this.checkImageModel();
+      try {
+        // Validate the selected profile before creating or opening any index.
+        this.expectedImageModelName();
+        await this.initQdrant();
+        await this.checkImageModel();
+      } catch (error) {
+        this.ready = false;
+        this.qdrant = undefined;
+        this.logger.error('Face-search initialization failed; ordinary API remains available: ' +
+          (error instanceof Error ? error.message : String(error)));
+      }
       const ready = Boolean(this.ready && this.qdrant);
       this.nextReadinessRefreshAt = ready ? 0 : Date.now() + 30_000;
       return ready;
@@ -2369,6 +2379,7 @@ export class FaceSearchService implements OnModuleInit {
       url,
       apiKey: this.configService.get<string>('QDRANT_API_KEY')?.trim() || undefined,
       checkCompatibility: false,
+      timeout: 30_000,
     });
 
     await this.ensureQdrantCollection(this.vectorCollection(), ['collectionId', 'personId', 'imageId', 'identityKey']);

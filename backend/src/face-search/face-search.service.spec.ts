@@ -84,6 +84,44 @@ function groupFixture(setupResult: ReturnType<typeof setup>, people: any[], iden
 }
 
 describe('Face-search accuracy safeguards', () => {
+  it('does not block ordinary API startup while Qdrant is starting', async () => {
+    const { service, internals } = setup();
+    let resolve!: () => void;
+    const pending = new Promise<void>(done => { resolve = done; });
+    jest.spyOn(internals, 'initQdrant').mockReturnValue(pending);
+    jest.spyOn(internals, 'checkImageModel').mockResolvedValue(undefined);
+    expect(service.onModuleInit()).toBeUndefined();
+    const readiness = internals.readinessRefresh;
+    expect(readiness).toBeDefined();
+    expect(internals.ready).toBe(false);
+    expect(internals.checkImageModel).not.toHaveBeenCalled();
+    resolve();
+    await expect(readiness).resolves.toBe(false);
+    expect(internals.checkImageModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed for an invalid precision without crashing application startup', async () => {
+    const { service, internals } = setup({ FACE_MODEL_EXPECTED_NAME: 'buffalo_s', FACE_MODEL_EXPECTED_PRECISION: 'int8' });
+    const init = jest.spyOn(internals, 'initQdrant').mockResolvedValue(undefined);
+    expect(service.onModuleInit()).toBeUndefined();
+    await expect(internals.readinessRefresh).resolves.toBe(false);
+    expect(internals.ready).toBe(false);
+    expect(internals.qdrant).toBeUndefined();
+    expect(init).not.toHaveBeenCalled();
+    expect(internals.nextReadinessRefreshAt).toBeGreaterThan(Date.now());
+  });
+
+  it('recovers readiness after an optional infrastructure initialization error', async () => {
+    const { internals, qdrant } = setup();
+    const init = jest.spyOn(internals, 'initQdrant').mockRejectedValueOnce(new Error('Qdrant unavailable'))
+      .mockImplementationOnce(async () => { internals.qdrant = qdrant; });
+    jest.spyOn(internals, 'checkImageModel').mockImplementation(async () => { internals.ready = true; });
+    await expect(internals.refreshReadiness()).resolves.toBe(false);
+    expect(internals.qdrant).toBeUndefined();
+    await expect(internals.refreshReadiness()).resolves.toBe(true);
+    expect(init).toHaveBeenCalledTimes(2);
+  });
+
   it('migrates old centroids only after read-back verification, then unsets Mongo vector fields', async () => {
     const { internals, facePersonModel, qdrant } = setup();
     const row = { _id: 'row', collectionId: galleryId, personKey: 'p', centroid: basis() };
