@@ -122,21 +122,178 @@ describe('Face-search accuracy safeguards', () => {
     expect(init).toHaveBeenCalledTimes(2);
   });
 
+  function migrationFixture(personCount = 1, identityCount = 0) {
+    const fixture = setup();
+    const { internals, facePersonModel, faceIdentityModel, qdrant } = fixture;
+    const makeRows = (count: number, kind: 'person' | 'identity') => Array.from({ length: count }, (_, index) => ({
+      _id: index + 1, ...(kind === 'person' ? { collectionId: galleryId, personKey: 'p' + index } : { userId: 'owner-a', identityKey: 'i' + index }),
+      centroid: basis(),
+    }));
+    const persons = makeRows(personCount, 'person');
+    const identities = makeRows(identityCount, 'identity');
+    const makeCollection = (records: any[]) => {
+      const matching = (filter: any) => records.filter(row => {
+        if (filter.centroid?.$exists && !Object.prototype.hasOwnProperty.call(row, 'centroid')) return false;
+        if (filter._id?.$gt !== undefined && row._id <= filter._id.$gt) return false;
+        if (filter._id?.$in && !filter._id.$in.includes(row._id)) return false;
+        return true;
+      });
+      return {
+        countDocuments: jest.fn(async (filter: any) => matching(filter).length),
+        find: jest.fn((filter: any) => {
+          const result = matching(filter).sort((a, b) => a._id - b._id);
+          const cursor = {
+            sort: jest.fn().mockReturnThis(),
+            limit: jest.fn((count: number) => { result.splice(count); return cursor; }),
+            toArray: jest.fn(async () => result.map(row => ({ ...row }))),
+          };
+          return cursor;
+        }),
+        findOne: jest.fn(async (filter: any) => matching(filter)[0] ?? null),
+        bulkWrite: jest.fn(async (writes: any[], _options: any) => {
+          let modifiedCount = 0;
+          for (const { updateOne } of writes) {
+            const row = records.find(row => row._id === updateOne.filter._id &&
+              JSON.stringify(row.centroid) === JSON.stringify(updateOne.filter.centroid));
+            if (row && Object.prototype.hasOwnProperty.call(row, 'centroid')) {
+              delete row.centroid;
+              modifiedCount++;
+            }
+          }
+          return { modifiedCount };
+        }),
+      };
+    };
+    const personStore = makeCollection(persons);
+    const identityStore = makeCollection(identities);
+    (facePersonModel as any).collection = personStore;
+    (faceIdentityModel as any).collection = identityStore;
+    const stored = new Map<string, any>();
+    qdrant.upsert.mockImplementation(async (namespace, request) => {
+      for (const point of request.points) stored.set(namespace + ':' + point.id, point);
+      return {};
+    });
+    qdrant.retrieve.mockImplementation(async (namespace, request) => request.ids.map((id: string) => stored.get(namespace + ':' + id)).filter(Boolean));
+    return { ...fixture, persons, identities, personStore, identityStore, stored };
+  }
+
   it('migrates old centroids only after read-back verification, then unsets Mongo vector fields', async () => {
-    const { internals, facePersonModel, qdrant } = setup();
-    const row = { _id: 'row', collectionId: galleryId, personKey: 'p', centroid: basis() };
-    const cursor = { sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), toArray: jest.fn().mockResolvedValue([row]) };
-    const legacy = { find: jest.fn().mockReturnValue(cursor), bulkWrite: jest.fn().mockResolvedValue({}) };
-    (facePersonModel as any).collection = legacy;
-    qdrant.retrieve.mockResolvedValue([]);
+    const { internals, persons, personStore, qdrant } = migrationFixture();
+    qdrant.retrieve.mockResolvedValueOnce([]);
     await expect(internals.migrateLegacyCentroidBatch()).rejects.toThrow('verification failed');
-    expect(legacy.bulkWrite).not.toHaveBeenCalled();
-    qdrant.retrieve.mockResolvedValue([internals.groupVectorPoint('person', galleryId, 'p', basis())]);
+    expect(personStore.bulkWrite).not.toHaveBeenCalled();
+    expect(persons[0].centroid).toEqual(basis());
     expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
-    expect(legacy.bulkWrite).toHaveBeenCalledWith([{ updateOne: {
-      filter: { _id: 'row', centroid: row.centroid }, update: { $unset: { centroid: '' } },
-    } }], { ordered: true });
-    expect(qdrant.upsert.mock.invocationCallOrder.at(-1)!).toBeLessThan(legacy.bulkWrite.mock.invocationCallOrder[0]);
+    expect(personStore.bulkWrite).toHaveBeenCalledWith([{ updateOne: {
+      filter: { _id: 1, centroid: basis() }, update: { $unset: { centroid: '' } },
+    } }], { ordered: true, writeConcern: { w: 'majority' } });
+    expect(qdrant.retrieve.mock.invocationCallOrder.at(-1)!).toBeLessThan(personStore.bulkWrite.mock.invocationCallOrder[0]);
+    expect(persons[0]).not.toHaveProperty('centroid');
+  });
+
+  it('advances an indexed checkpoint through multiple batches and verifies every store before completion', async () => {
+    const { internals, persons, identities, personStore, identityStore, qdrant, stored } = migrationFixture(300, 2);
+    // Empty legacy schema defaults are cleared, not uploaded as zero vectors.
+    persons[299].centroid = [];
+    for (let batch = 0; batch < 4; batch++) {
+      expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    }
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(true);
+    expect(personStore.find.mock.calls.map(call => call[0]._id)).toEqual([undefined, { $gt: 128 }, { $gt: 256 }, { $gt: 300 }]);
+    expect(personStore.countDocuments).toHaveBeenCalledTimes(1);
+    expect(identityStore.countDocuments).toHaveBeenCalledTimes(1);
+    expect(personStore.findOne).toHaveBeenCalledTimes(1);
+    expect(identityStore.findOne).toHaveBeenCalledTimes(1);
+    expect([...persons, ...identities].every(row => !Object.prototype.hasOwnProperty.call(row, 'centroid'))).toBe(true);
+    expect(stored.size).toBe(301);
+    expect(qdrant.upsert.mock.calls.every(call => call[1].points.length <= 128)).toBe(true);
+  });
+
+  it('does not falsely report success or advance the checkpoint when MongoDB unsets nothing', async () => {
+    const { internals, persons, personStore } = migrationFixture(3);
+    const log = jest.spyOn(internals.logger, 'log').mockImplementation(() => undefined);
+    personStore.bulkWrite.mockResolvedValue({ modifiedCount: 0 });
+    await expect(internals.migrateLegacyCentroidBatch()).rejects.toThrow('cleanup left 3 records');
+    expect(persons.every(row => Object.prototype.hasOwnProperty.call(row, 'centroid'))).toBe(true);
+    expect(internals.legacyCentroidMigrationStates.get('buffalo_s/person').after).toBeUndefined();
+    expect(log.mock.calls.some(call => String(call[0]).includes('confirmedCleared='))).toBe(false);
+  });
+
+  it('retries a partial cleanup without re-uploading successfully cleared records', async () => {
+    const { internals, persons, personStore, qdrant } = migrationFixture(3);
+    const realWrite = personStore.bulkWrite.getMockImplementation()!;
+    personStore.bulkWrite.mockImplementationOnce((writes, options) => realWrite(writes.slice(0, 1), options));
+    await expect(internals.migrateLegacyCentroidBatch()).rejects.toThrow('cleanup left 2 records');
+    expect(internals.legacyCentroidMigrationStates.get('buffalo_s/person').cleared).toBe(1);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    expect(qdrant.upsert.mock.calls.map(call => call[1].points.length)).toEqual([3, 2]);
+    expect(persons.every(row => !Object.prototype.hasOwnProperty.call(row, 'centroid'))).toBe(true);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(true);
+  });
+
+  it('detects legacy fields reintroduced behind the checkpoint instead of declaring completion', async () => {
+    const { internals, persons } = migrationFixture(129);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    persons[0].centroid = basis(0, 1);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    await expect(internals.migrateLegacyCentroidBatch()).rejects.toThrow('reappeared behind a checkpoint');
+    expect(persons[0]).toHaveProperty('centroid');
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(true);
+  });
+
+  it('does not repeatedly copy legacy fields that a second worker keeps restoring', async () => {
+    const { internals, persons, qdrant } = migrationFixture(1);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    persons[0].centroid = basis(0, 1);
+    await expect(internals.migrateLegacyCentroidBatch()).rejects.toThrow('reappeared behind a checkpoint');
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    persons[0].centroid = basis();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      expect(await internals.runLegacyCentroidMigration()).toBe(false);
+    }
+    expect(internals.legacyCentroidMigrationPaused).toBe(true);
+    expect(qdrant.upsert).toHaveBeenCalledTimes(2);
+    expect(persons[0].centroid).toEqual(basis());
+  });
+
+  it('resumes from durable unsets after losing the in-memory checkpoint', async () => {
+    const { internals, persons, qdrant, stored } = migrationFixture(150);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    internals.legacyCentroidMigrationStates.clear(); // simulate process restart
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(true);
+    expect(qdrant.upsert.mock.calls.map(call => call[1].points.length)).toEqual([128, 22]);
+    expect(stored.size).toBe(150);
+    expect(persons.every(row => !Object.prototype.hasOwnProperty.call(row, 'centroid'))).toBe(true);
+  });
+
+  it('backs off and pauses after five consecutive failed migration attempts', async () => {
+    const { internals, service } = migrationFixture();
+    const migrate = jest.spyOn(internals, 'migrateLegacyCentroidBatch').mockRejectedValue(new Error('MongoDB made no progress'));
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      expect(await internals.runLegacyCentroidMigration()).toBe(false);
+      expect(internals.legacyCentroidMigrationFailures).toBe(attempt);
+      if (attempt < 5) expect(internals.nextBackgroundSweepAt).toBeGreaterThan(Date.now());
+    }
+    expect(internals.legacyCentroidMigrationPaused).toBe(true);
+    expect(await internals.runLegacyCentroidMigration()).toBe(false);
+    expect(migrate).toHaveBeenCalledTimes(5);
+    // No optional indexing entry point may bypass the migration barrier.
+    const scan = jest.spyOn(internals, 'runQueuedFaceIndex');
+    expect(await service.indexImage({} as any)).toBe(0);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('resumes after a failed batch when storage recovers', async () => {
+    const { internals, persons, personStore } = migrationFixture(2);
+    personStore.bulkWrite.mockRejectedValueOnce(new Error('temporary MongoDB outage'));
+    expect(await internals.runLegacyCentroidMigration()).toBe(false);
+    expect(internals.legacyCentroidMigrationFailures).toBe(1);
+    expect(await internals.runLegacyCentroidMigration()).toBe(true);
+    expect(internals.legacyCentroidMigrationFailures).toBe(0);
+    expect(internals.legacyCentroidMigrationPaused).toBe(false);
+    expect(persons.every(row => !Object.prototype.hasOwnProperty.call(row, 'centroid'))).toBe(true);
   });
 
   it('uses a consistent selected-group reference only for its scoped, vector-verified members', async () => {

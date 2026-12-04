@@ -54,6 +54,14 @@ type PersonCandidate = IdentityCandidate & { personKey: string };
 type GroupKind = 'person' | 'identity';
 type GroupVectorPoint = { id: string; vector: number[]; payload: { kind: GroupKind; scope: string; key: string } };
 const GROUP_VECTOR_BATCH = 128;
+const LEGACY_MIGRATION_MAX_FAILURES = 5;
+const LEGACY_MIGRATION_QUERY_TIMEOUT_MS = 10_000;
+type LegacyMigrationState = {
+  after?: unknown;
+  exhausted: boolean;
+  remainingEstimate: number | null;
+  cleared: number;
+};
 const IDENTITY_CACHE_LIMIT = 4096;
 const COLLECTION_PEOPLE_CACHE_LIMIT = 4096;
 const GROUPING_CURSOR_BATCH_SIZE = 256;
@@ -123,6 +131,10 @@ export class FaceSearchService implements OnModuleInit {
   private backgroundSweepRunning = false;
   private nextBackgroundSweepAt = 0;
   private legacyCentroidMigrationComplete = false;
+  private legacyCentroidMigrationPaused = false;
+  private legacyCentroidMigrationFailures = 0;
+  private legacyCentroidMigrationRepairPassUsed = false;
+  private readonly legacyCentroidMigrationStates = new Map<string, LegacyMigrationState>();
 
   constructor(
     private readonly configService: ConfigService,
@@ -192,6 +204,7 @@ export class FaceSearchService implements OnModuleInit {
   async processBackgroundFaceIndexTick() {
     if (
       !backgroundWorkerEnabled() ||
+      this.legacyCentroidMigrationPaused ||
       this.backgroundSweepRunning ||
       Date.now() < this.nextBackgroundSweepAt ||
       !tryAcquireBackgroundWork('face-index')
@@ -206,14 +219,7 @@ export class FaceSearchService implements OnModuleInit {
 
       // One designated worker copies old vectors and verifies them in Qdrant
       // before removing Mongo fields. Do not index against a half-migrated store.
-      if (!this.legacyCentroidMigrationComplete) {
-        const migrationStarted = Date.now();
-        for (let batch = 0; batch < 8 && Date.now() - migrationStarted < 5000; batch++) {
-          this.legacyCentroidMigrationComplete = await this.migrateLegacyCentroidBatch();
-          if (this.legacyCentroidMigrationComplete) break;
-        }
-        if (!this.legacyCentroidMigrationComplete) return;
-      }
+      if (!this.legacyCentroidMigrationComplete && !(await this.runLegacyCentroidMigration())) return;
       const started = Date.now();
       const batchSize = Math.floor(this.configNumber('FACE_BACKGROUND_BATCH_SIZE', 4, 1, 32));
       const batchBudget = this.configNumber('FACE_BACKGROUND_BATCH_MAX_MS', 20000, 1000, 120000);
@@ -330,6 +336,9 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   async indexImage(image: IndexedImage, priority = false) {
+    // Any other indexing entry point must honor the migration barrier too.
+    // The durable sweep will pick this image up after verified migration.
+    if (!this.legacyCentroidMigrationComplete) return 0;
     const run = this.faceIndexTail.then(
       () => this.runQueuedFaceIndex(image, priority),
       () => this.runQueuedFaceIndex(image, priority),
@@ -1403,43 +1412,156 @@ export class FaceSearchService implements OnModuleInit {
     return ranked;
   }
 
-  private async migrateLegacyCentroidBatch() {
-    if (!this.qdrant) throw new Error('Qdrant group store unavailable');
-    for (const model of this.configuredModels()) {
-      const stores = this.groupingModels(model);
-      for (const kind of ['person', 'identity'] as const) {
-        const collection = (kind === 'person' ? stores.people : stores.identities).collection as any;
-        // Raw cursor is intentional: the current schemas no longer contain
-        // centroid fields. Never expose the legacy vector in application APIs.
-        const scopeField = kind === 'person' ? 'collectionId' : 'userId';
-        const keyField = kind === 'person' ? 'personKey' : 'identityKey';
-        const rows: any[] = await collection.find({ centroid: { $exists: true } }, {
-          projection: { _id: 1, centroid: 1, [scopeField]: 1, [keyField]: 1 },
-        }).sort({ _id: 1 }).limit(GROUP_VECTOR_BATCH).toArray();
-        if (!rows.length) continue;
-        const points = rows.filter(row => !(Array.isArray(row.centroid) && row.centroid.length === 0))
-          .map(row => this.groupVectorPoint(kind, String(row[scopeField] || ''), String(row[keyField] || ''), row.centroid));
-        await this.writeGroupVectors(points, model);
-        const stored = points.length ? await this.qdrant.retrieve(this.groupVectorCollection(model), {
-          ids: points.map(point => point.id), with_payload: true, with_vector: true,
-        }) : [];
-        const verified = new Map(stored.map(point => [String(point.id), point]));
-        for (const point of points) {
-          const actual = this.readGroupPoint(verified.get(point.id) || {}, kind, point.payload.scope);
-          if (!actual || actual.key !== point.payload.key || this.cosine(point.vector, actual.vector) < .99999) {
-            throw new Error('Legacy centroid verification failed; MongoDB values retained');
-          }
-        }
-        // Match the original vector as well, so a concurrent legacy writer
-        // cannot cause a newer value to be dropped. Stop old workers first.
-        await collection.bulkWrite(rows.map(row => ({
-          updateOne: { filter: { _id: row._id, centroid: row.centroid }, update: { $unset: { centroid: '' } } },
-        })), { ordered: true });
-        this.logger.log('Migrated ' + rows.length + ' ' + model + ' ' + kind + ' centroids to Qdrant');
-        return false;
+  private async runLegacyCentroidMigration() {
+    if (this.legacyCentroidMigrationPaused) return false;
+    const started = Date.now();
+    try {
+      for (let batch = 0; batch < 8 && Date.now() - started < 5000; batch++) {
+        this.legacyCentroidMigrationComplete = await this.migrateLegacyCentroidBatch();
+        this.legacyCentroidMigrationFailures = 0;
+        if (this.legacyCentroidMigrationComplete) return true;
+      }
+    } catch (error) {
+      const failures = ++this.legacyCentroidMigrationFailures;
+      const reason = error instanceof Error ? error.message : 'Migration storage request failed';
+      if (failures >= LEGACY_MIGRATION_MAX_FAILURES) {
+        this.legacyCentroidMigrationPaused = true;
+        this.logger.error('Legacy centroid migration PAUSED after ' + failures +
+          ' consecutive failed attempts. Unverified MongoDB values retained; face indexing is paused. ' +
+          'Stop old backend workers, check MongoDB/Qdrant, then restart the backend. Reason: ' + reason);
+      } else {
+        const retryMs = Math.min(60_000, 5000 * 2 ** (failures - 1));
+        this.nextBackgroundSweepAt = Date.now() + retryMs;
+        this.logger.warn('Legacy centroid migration retry ' + failures + '/' + LEGACY_MIGRATION_MAX_FAILURES +
+          ' in ' + retryMs + 'ms; no unverified values will be removed. Reason: ' + reason);
       }
     }
-    this.logger.log('Legacy MongoDB centroid migration complete; grouping vectors are stored in Qdrant');
+    return false;
+  }
+
+  private legacyCentroidStores() {
+    return this.configuredModels().flatMap(model => {
+      const stores = this.groupingModels(model);
+      return (['person', 'identity'] as const).map(kind => ({
+        model, kind, name: model + '/' + kind,
+        collection: (kind === 'person' ? stores.people : stores.identities).collection as any,
+      }));
+    });
+  }
+
+  private async migrateLegacyCentroidBatch() {
+    if (!this.qdrant) throw new Error('Qdrant group store unavailable');
+    const stores = this.legacyCentroidStores();
+    const legacyFilter = { centroid: { $exists: true } };
+    for (const { model, kind, name, collection } of stores) {
+      let state = this.legacyCentroidMigrationStates.get(name);
+      if (!state) {
+        // Count once, not after every batch. The number is advisory; actual
+        // completion is established by the final existence checks below.
+        let remainingEstimate: number | null = null;
+        try {
+          remainingEstimate = await collection.countDocuments(legacyFilter, { maxTimeMS: LEGACY_MIGRATION_QUERY_TIMEOUT_MS, readPreference: 'primary' });
+        } catch {
+          this.logger.warn('Legacy centroid migration count unavailable for ' + name + '; continuing with bounded reads');
+        }
+        state = { exhausted: false, remainingEstimate, cleared: 0 };
+        this.legacyCentroidMigrationStates.set(name, state);
+        this.logger.log('Legacy centroid migration starting ' + name +
+          ' remaining=' + (state.remainingEstimate ?? 'unknown'));
+      }
+      if (state.exhausted) continue;
+      // The native collection API is intentional: centroid is not part of
+      // the current Mongoose schema. Use the existing _id index as a keyset
+      // checkpoint so we do not rescan already-cleared prefixes every batch.
+      const scopeField = kind === 'person' ? 'collectionId' : 'userId';
+      const keyField = kind === 'person' ? 'personKey' : 'identityKey';
+      const filter = { ...legacyFilter, ...(state.after !== undefined ? { _id: { $gt: state.after } } : {}) };
+      const rows: any[] = await collection.find(filter, {
+        projection: { _id: 1, centroid: 1, [scopeField]: 1, [keyField]: 1 },
+        hint: { _id: 1 }, maxTimeMS: LEGACY_MIGRATION_QUERY_TIMEOUT_MS, readPreference: 'primary',
+      }).sort({ _id: 1 }).limit(GROUP_VECTOR_BATCH).toArray();
+      if (!rows.length) {
+        state.exhausted = true;
+        this.logger.log('Legacy centroid migration reached end of ' + name + ' clearedThisRun=' + state.cleared);
+        continue;
+      }
+      const points = rows.filter(row => !(Array.isArray(row.centroid) && row.centroid.length === 0))
+        .map(row => this.groupVectorPoint(kind, String(row[scopeField] || ''), String(row[keyField] || ''), row.centroid));
+      if (new Set(points.map(point => point.id)).size !== points.length) {
+        throw new Error('Duplicate legacy group keys in ' + name + '; MongoDB values retained');
+      }
+      await this.writeGroupVectors(points, model);
+      const stored = points.length ? await this.qdrant.retrieve(this.groupVectorCollection(model), {
+        ids: points.map(point => point.id), with_payload: true, with_vector: true,
+      }) : [];
+      const verified = new Map(stored.map(point => [String(point.id), point]));
+      for (const point of points) {
+        const actual = this.readGroupPoint(verified.get(point.id) || {}, kind, point.payload.scope);
+        if (!actual || actual.key !== point.payload.key || this.cosine(point.vector, actual.vector) < .99999) {
+          throw new Error('Legacy centroid verification failed for ' + name + '; MongoDB values retained');
+        }
+      }
+      // Remove only the exact old values just verified in Qdrant. The
+      // compare-and-set protects against a concurrently changed value.
+      // A majority-acknowledged write is required before reporting success.
+      const result = await collection.bulkWrite(rows.map(row => ({
+        updateOne: { filter: { _id: row._id, centroid: row.centroid }, update: { $unset: { centroid: '' } } },
+      })), { ordered: true, writeConcern: { w: 'majority' } });
+      const modified = result?.modifiedCount;
+      if (!Number.isInteger(modified) || modified < 0 || modified > rows.length) {
+        throw new Error('Legacy centroid cleanup returned no valid modifiedCount for ' + name);
+      }
+      // Normally modifiedCount proves the unset. If some rows were not
+      // modified, verify their absence using only ids (never copy again
+      // merely because the attempted batch size was 128).
+      let pending = 0;
+      if (modified !== rows.length) {
+        const remaining: any[] = await collection.find({
+          _id: { $in: rows.map(row => row._id) }, ...legacyFilter,
+        }, { projection: { _id: 1 }, maxTimeMS: LEGACY_MIGRATION_QUERY_TIMEOUT_MS, readPreference: 'primary' }).limit(rows.length).toArray();
+        pending = remaining.length;
+      }
+      const cleared = rows.length - pending;
+      state.cleared += cleared;
+      if (state.remainingEstimate !== null) state.remainingEstimate = Math.max(0, state.remainingEstimate - cleared);
+      if (pending) {
+        this.logger.warn('Legacy centroid migration incomplete ' + name + ' attempted=' + rows.length +
+          ' mongoModified=' + modified + ' stillPresent=' + pending + ' clearedThisRun=' + state.cleared);
+        // Never advance past uncleared rows. The bounded retry handler will
+        // back off and eventually pause instead of endlessly claiming success.
+        throw new Error('Legacy centroid cleanup left ' + pending + ' records in ' + name +
+          '; check for old concurrent workers or MongoDB write failures');
+      }
+      state.after = rows[rows.length - 1]._id;
+      this.logger.log('Legacy centroid migration ' + name + ' verifiedQdrant=' + points.length +
+        ' mongoModified=' + modified + ' confirmedCleared=' + cleared + ' clearedThisRun=' + state.cleared +
+        ' remainingEstimate=' + (state.remainingEstimate ?? 'unknown'));
+      return false;
+    }
+    // The keyset is only an in-memory optimization. The durable checkpoint
+    // is the unset field itself. Verify every registered store from the
+    // beginning once before allowing new grouping writes; if an older writer
+    // reintroduced a field behind a checkpoint, do not declare completion.
+    const residual: string[] = [];
+    for (const { name, collection } of stores) {
+      const remaining = await collection.findOne(legacyFilter, {
+        projection: { _id: 1 }, maxTimeMS: LEGACY_MIGRATION_QUERY_TIMEOUT_MS, readPreference: 'primary',
+      });
+      if (remaining) residual.push(name);
+    }
+    if (residual.length) {
+      // Allow one corrective pass for an interrupted/concurrent legacy
+      // write, but never reset the checkpoint indefinitely if an older
+      // writer keeps restoring these fields. Further failures consume
+      // the same bounded retry budget, requiring operator intervention.
+      if (!this.legacyCentroidMigrationRepairPassUsed) {
+        this.legacyCentroidMigrationRepairPassUsed = true;
+        for (const name of residual) this.legacyCentroidMigrationStates.delete(name);
+      }
+      throw new Error('Legacy centroid fields reappeared behind a checkpoint in ' + residual.join(', ') +
+        '; stop older backend workers before retrying');
+    }
+    this.logger.log('Legacy MongoDB centroid migration complete; grouping vectors are stored in Qdrant (all stores verified empty)');
     return true;
   }
 

@@ -112,12 +112,21 @@ names, membership photo IDs, counts, and progress, not embeddings.
 The designated worker migrates old Mongo centroid fields in bounded batches
 before indexing new photos. It waits for Qdrant persistence and verifies
 each vector by read-back before unsetting the corresponding old field.
-Migration is resumable after interruption. During the one-time migration,
-new indexing may wait; watch the "Migrated ... centroids to Qdrant" and
-"Legacy MongoDB centroid migration complete" log messages. Invalid nonempty
-legacy vectors or a failed Qdrant verification stop migration without
-discarding that data. Fix the storage failure/invalid record before retrying.
-No same-model reindex is required merely to move the old vectors.
+Migration is resumable after interruption: the verified MongoDB unset is
+the durable checkpoint. Within a running worker an indexed _id keyset cursor
+avoids repeatedly scanning cleared records. The worker reports verified
+Qdrant writes, actual MongoDB modifiedCount, confirmed-cleared counts and a
+remaining estimate (counted once per store). All registered stores are
+checked again before declaring "Legacy MongoDB centroid migration complete".
+A partial/no-progress cleanup does not advance the cursor. One corrective
+pass is allowed for legacy fields reintroduced behind a checkpoint; persistent
+rewrites consume the bounded retry budget instead of triggering endless
+reuploads. Storage failures retry with increasing delays; after five consecutive failed attempts the
+migration and new face indexing pause, leaving the ordinary API available.
+Check Qdrant/MongoDB and ensure no older worker is still writing legacy
+centroids, then restart the backend to resume. Invalid vectors and failed
+Qdrant verification never cause the corresponding MongoDB values to be
+discarded. No same-model reindex is required merely to move the old vectors.
 
 After migration, normal metadata writes cannot persist a centroid field.
 Cold grouping uses batched exact Qdrant nearest-group queries and loads only
