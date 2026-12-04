@@ -10,6 +10,7 @@ export type FaceIndexProgress = {
   failedImages: number;
   indexing: boolean;
   lastIndexedAt?: string;
+  sidebarCountsRevision?: string;
 };
 
 export function validFaceIndexProgress(value: unknown, collectionId: string): value is FaceIndexProgress {

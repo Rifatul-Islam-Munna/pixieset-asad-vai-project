@@ -76,6 +76,20 @@ export class Collection {
   @Prop()
   faceIndexLastServedAt?: Date;
 
+  // Durable metadata-only sidebar materialization queue. A restart resumes
+  // from the last processed group, without requiring a face reindex.
+  @Prop({ index: true })
+  faceSidebarPendingAt?: Date;
+
+  @Prop()
+  faceSidebarJobRevision?: string;
+
+  @Prop()
+  faceSidebarJobCursor?: string;
+
+  @Prop()
+  faceSidebarCompletedRevision?: string;
+
   @Prop({ type: String, enum: ['', 'preparing', 'queued', 'processing', 'completed'], default: '', index: true })
   faceReindexStatus?: 'preparing' | 'queued' | 'processing' | 'completed' | '';
 

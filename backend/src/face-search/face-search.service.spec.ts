@@ -21,6 +21,7 @@ function mockCursor<T>(items: Iterable<T>) {
 function setup(settings: Record<string, string> = {}) {
   const config = { get: jest.fn((key: string) => settings[key]) };
   const imageModel = {
+    collection: { name: 'collectionimages' },
     find: jest.fn((filter: any) => ({
       select: jest.fn().mockReturnValue({
         lean: jest.fn().mockResolvedValue(
@@ -38,7 +39,7 @@ function setup(settings: Record<string, string> = {}) {
   const facePersonModel = { find: jest.fn(), aggregate: jest.fn(), exists: jest.fn().mockResolvedValue(true), updateOne: jest.fn().mockResolvedValue({}), bulkWrite: jest.fn().mockResolvedValue({}) };
   const faceIdentityModel = { updateOne: jest.fn().mockResolvedValue({}), bulkWrite: jest.fn().mockResolvedValue({}) };
   const imagor = { isEnabled: jest.fn().mockReturnValue(false), hasWatermark: jest.fn().mockReturnValue(false), imageUrls: jest.fn() };
-  const service = new FaceSearchService(config as any, {} as any, imageModel as any, faceIdentityModel as any, facePersonModel as any, {} as any, imagor as any);
+  const service = new FaceSearchService(config as any, { updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }) } as any, imageModel as any, faceIdentityModel as any, facePersonModel as any, {} as any, imagor as any);
   const internals = service as any;
   const qdrant = { retrieve: jest.fn().mockResolvedValue([]), search: jest.fn(), scroll: jest.fn(), searchBatch: jest.fn(), upsert: jest.fn().mockResolvedValue({}) };
   internals.ready = true;
@@ -46,6 +47,15 @@ function setup(settings: Record<string, string> = {}) {
   jest.spyOn(internals, 'assertCollectionFeature').mockResolvedValue({ _id: galleryId, userId: 'owner-a' });
   jest.spyOn(internals, 'ensureReady').mockResolvedValue(true);
   return { service, internals, qdrant, imageModel, facePersonModel, faceIdentityModel, imagor };
+}
+
+function savedPreview<T extends { representativeImageId: string }>(row: T) {
+  return { ...row, representativeBox: box, representativeReferenceVersion: '',
+    representativeFaceQuality: clearQuality, previewImage: {
+      _id: row.representativeImageId, url: 'https://example.test/' + row.representativeImageId,
+      width: 2400, height: 1600,
+    },
+  };
 }
 
 function groupFixture(setupResult: ReturnType<typeof setup>, people: any[], identities: any[], collectionId = galleryId, userId = 'owner-a') {
@@ -337,10 +347,143 @@ describe('Face-search accuracy safeguards', () => {
     expect(qdrant.scroll.mock.calls[0][1].filter.must).toEqual([
       { key: 'collectionId', match: { value: galleryId } }, { key: 'personId', match: { value: 'group-a' } },
     ]);
-    const count = await service.countCollectionByFaceId(galleryId, selected.id, internals.faceReference(selected));
-    expect(count.count).toBe(result.images.length);
-    expect(count).not.toHaveProperty('images');
-    expect(count.matching).toEqual(result.matching);
+    qdrant.searchBatch.mockImplementation(async (_namespace: string, request: any) =>
+      Promise.all(request.searches.map((search: any) => qdrant.search(_namespace, search))));
+    const card = { id: selected.id, personId: 'group-a', imageId: 'selected-photo',
+      photoCount: 6, reference: internals.faceReference(selected) };
+    await internals.verifySidebarCounts(galleryId, [card], [selected]);
+    expect(card).toMatchObject({ verifiedPhotoCount: result.images.length });
+  });
+
+  it('materializes counts in a durable batch, then reads saved previews and counts without Qdrant', async () => {
+    const { service, internals, qdrant, imageModel, facePersonModel } = setup({
+      FACE_MATCH_SIMILARITY: '0.62', FACE_MATCH_MIN_SIMILARITY: '0.62',
+    });
+    const point = (imageId: string, score: number, group: string) => ({
+      id: imageId + '-face',
+      vector: unitWithScore(score).map(value => group === 'b' ? -value : value),
+      payload: { collectionId: galleryId, imageId, personId: group, box, quality: clearQuality },
+    });
+    const chosen = [point('chosen-a', 1, 'a'), point('chosen-b', 1, 'b')];
+    const faces = [...chosen, ...['a', 'b'].flatMap(group => [
+      point('anchor1-' + group, .8, group), point('anchor2-' + group, .75, group),
+      point('recover-' + group, .53, group), point('conflict-' + group, .4, group),
+      point('deleted-' + group, .8, group),
+      { ...point('anchor1-' + group, .8, group), id: 'duplicate-' + group },
+    ])];
+    const centroids = ['a', 'b'].map(group => internals.groupVectorPoint('person', galleryId, group,
+      unitWithScore(.8).map(value => group === 'b' ? -value : value)));
+    const lookup = new Map([...faces, ...centroids].map(p => [p.id, p]));
+    qdrant.retrieve.mockImplementation(async (_namespace: string, request: any) =>
+      request.ids.map((id: string) => lookup.get(id)).filter(Boolean));
+    const scoped = (filter: any) => faces.filter(p => filter.must.every((f: any) => {
+      const value = (p.payload as any)[f.key];
+      return f.match.any ? f.match.any.includes(value) : value === f.match.value;
+    }));
+    const search = (request: any) => scoped(request.filter).map(p => ({
+      ...p, score: internals.cosine(request.vector, p.vector),
+    })).filter(p => p.score >= request.score_threshold)
+      .sort((a, b) => b.score - a.score).slice(request.offset ?? 0, (request.offset ?? 0) + request.limit);
+    qdrant.search.mockImplementation(async (_namespace: string, request: any) => search(request));
+    qdrant.searchBatch.mockImplementation(async (_namespace: string, request: any) => request.searches.map(search));
+    qdrant.scroll.mockImplementation(async (_namespace: string, request: any) => ({ points: scoped(request.filter) }));
+    imageModel.find.mockImplementation((filter: any) => ({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(
+        filter._id.$in.filter((id: string) => !id.startsWith('deleted-')).map((id: string) => ({
+          _id: id, collectionId: galleryId, url: 'https://example.test/' + id, width: 2400, height: 1600,
+        })),
+      ) }),
+    }));
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({
+      totalImages: 20, indexedImages: 20, missingImages: 0, retryingImages: 0, failedImages: 0,
+    });
+    const rows: any[] = chosen.map((p, i) => ({
+      _id: String(i + 1).padStart(24, '0'), personKey: p.payload.personId,
+      representativeFaceId: p.id, representativeImageId: p.payload.imageId, photoCount: 7,
+    }));
+    const collection: any = { _id: galleryId, faceSidebarPendingAt: new Date() };
+    (facePersonModel as any).findOne = jest.fn((filter: any) => ({
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(rows.find(row =>
+        row.representativeFaceId === filter.representativeFaceId &&
+        row.verifiedCountRevision === filter.verifiedCountRevision &&
+        row.verifiedCountReference === filter.verifiedCountReference)),
+    }));
+    internals.assertCollectionFeature.mockResolvedValue(collection);
+    internals.collectionModel.findOne = jest.fn(() => ({
+      select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(collection),
+    }));
+    internals.collectionModel.updateOne.mockImplementation(async (_filter: any, update: any) => {
+      Object.assign(collection, update.$set);
+      for (const key of Object.keys(update.$unset || {})) delete collection[key];
+      return { matchedCount: 1 };
+    });
+    facePersonModel.aggregate.mockImplementation((pipeline: any[]) => ({
+      option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(
+        pipeline.some(stage => stage.$lookup) ? rows.map(savedPreview) : rows),
+    }));
+    facePersonModel.bulkWrite.mockImplementation(async (writes: any[]) => {
+      for (const write of writes) {
+        const row = rows.find(row => row._id === write.updateOne.filter._id);
+        Object.assign(row, write.updateOne.update.$set);
+        for (const key of Object.keys(write.updateOne.update.$unset || {})) delete row[key];
+      }
+      return { matchedCount: writes.length };
+    });
+    const before = await service.listCollectionFaces(galleryId);
+    expect(before.sidebarCountsPending).toBe(true);
+    expect(qdrant.retrieve).not.toHaveBeenCalled();
+    expect(qdrant.searchBatch).not.toHaveBeenCalled();
+    await internals.materializeSidebarBatch(collection);
+    expect(rows.map(row => row.verifiedPhotoCount)).toEqual([4, 4]);
+    expect(rows.map(row => row.verifiedMatches.length)).toEqual([4, 4]);
+    expect(rows[0].verifiedMatches.every((item: any) => !item.vector)).toBe(true);
+    expect(collection.faceSidebarPendingAt).toBeUndefined();
+    expect(qdrant.retrieve).toHaveBeenCalledTimes(2);
+    expect(qdrant.search).not.toHaveBeenCalled();
+    expect(qdrant.searchBatch).toHaveBeenCalledTimes(1);
+    expect(qdrant.searchBatch.mock.calls[0][1].searches).toHaveLength(4);
+    expect(qdrant.scroll).toHaveBeenCalledTimes(1);
+    expect(imageModel.find).toHaveBeenCalledTimes(2);
+    qdrant.retrieve.mockClear(); qdrant.searchBatch.mockClear(); qdrant.scroll.mockClear();
+    imageModel.find.mockClear();
+    internals.faceSidebarCache.clear(); // simulate a fresh API process
+    const page = await service.listCollectionFaces(galleryId);
+    expect(page.faces).toHaveLength(2);
+    expect(page.faces.map((face: any) => face.verifiedPhotoCount)).toEqual([4, 4]);
+    expect(page.faces.every((face: any) => face.imageUrl && !face.vector)).toBe(true);
+    expect(qdrant.retrieve).not.toHaveBeenCalled();
+    expect(qdrant.searchBatch).not.toHaveBeenCalled();
+    expect(qdrant.scroll).not.toHaveBeenCalled();
+    expect(imageModel.find).not.toHaveBeenCalled();
+    expect(page.sidebarCountsPending).toBe(false);
+    for (const face of page.faces) {
+      const result = await service.searchCollectionByFaceId(galleryId, face.id, face.reference);
+      expect(result.count).toBe(face.verifiedPhotoCount);
+      expect(result.cacheHit).toBe(true);
+    }
+    expect(qdrant.retrieve).not.toHaveBeenCalled();
+    expect(qdrant.search).not.toHaveBeenCalled();
+    expect(qdrant.searchBatch).not.toHaveBeenCalled();
+    // Compare the same saved membership to a fresh vector verification.
+    const fresh = await service.searchCollectionByFaceId(galleryId, page.faces[0].id);
+    expect(fresh.cacheHit).toBe(false);
+    expect(fresh.count).toBe(page.faces[0].verifiedPhotoCount);
+    // A changed image count invalidates old counts, even after restart.
+    internals.collectionFaceIndexProgress.mockResolvedValue({ totalImages: 19, indexedImages: 19, missingImages: 0 });
+    const changed = await service.listCollectionFaces(galleryId);
+    expect(changed.faces.every((face: any) => face.verifiedPhotoCount === undefined)).toBe(true);
+    expect(changed.sidebarCountsPending).toBe(true);
+  });
+
+  it('does not publish a partial count when the configured result limit is reached', async () => {
+    const { internals, qdrant } = setup({ FACE_SEARCH_SCAN_LIMIT: '2', FACE_MATCH_SIMILARITY: '0.62', FACE_MATCH_MIN_SIMILARITY: '0.62' });
+    const selected = { ...hit('chosen', 1), payload: { ...hit('chosen', 1).payload, personId: 'a' } };
+    const card = { id: selected.id, personId: 'a', imageId: 'chosen', photoCount: 9, reference: internals.faceReference(selected) };
+    qdrant.searchBatch.mockResolvedValue([[hit('first', .9), hit('second', .8)]]);
+    await internals.verifySidebarCounts(galleryId, [card], [selected]);
+    expect(card).not.toHaveProperty('verifiedPhotoCount');
+    expect(qdrant.scroll).not.toHaveBeenCalled();
   });
 
   it('does not count duplicate faces from one photo as independent corroboration', async () => {
@@ -701,7 +844,7 @@ describe('Face-search accuracy safeguards', () => {
     internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
     jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 3, indexedImages: 2, missingImages: 1 });
     const exec = jest.fn().mockResolvedValue([
-      { personKey: 'pair', representativeFaceId: 'pair-face', representativeImageId: 'photo-1', photoCount: 2 },
+      savedPreview({ personKey: 'pair', representativeFaceId: 'pair-face', representativeImageId: 'photo-1', photoCount: 2 }),
     ]);
     facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(), exec });
     qdrant.retrieve.mockResolvedValue([{ id: 'pair-face', payload: { collectionId: galleryId, imageId: 'photo-1', personId: 'pair', box, quality: clearQuality } }]);
@@ -720,7 +863,7 @@ describe('Face-search accuracy safeguards', () => {
     expect(qdrant.scroll).not.toHaveBeenCalled();
   });
 
-  it('applies the two-distinct-photo minimum to legacy vector groups', async () => {
+  it('flags Qdrant-only legacy galleries for metadata rebuild without scanning vectors on read', async () => {
     const { service, internals, qdrant, facePersonModel } = setup();
     jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 3, indexedImages: 3, missingImages: 0 });
     facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([]) });
@@ -731,7 +874,9 @@ describe('Face-search accuracy safeguards', () => {
       point('pair-a', 'pair', 'photo-2'), point('pair-b', 'pair', 'photo-3'),
     ] });
     const result = await service.listCollectionFaces(galleryId);
-    expect(result.faces).toEqual([expect.objectContaining({ id: 'pair-a', photoCount: 2 })]);
+    expect(result.faces).toEqual([]);
+    expect(result.legacyLimited).toBe(true);
+    expect(qdrant.scroll).not.toHaveBeenCalled();
   });
 
   it('hides one-photo groups while indexing, then refreshes eligible groups', async () => {
@@ -743,7 +888,7 @@ describe('Face-search accuracy safeguards', () => {
     const initial = await service.listCollectionFaces(galleryId);
     expect(initial).toMatchObject({ indexing: true, minPhotos: 2, indexedImages: 1, count: 0 });
     progress.mockResolvedValue({ totalImages: 100, indexedImages: 2, missingImages: 98 });
-    exec.mockResolvedValue([{ personKey: 'pair', representativeFaceId: 'first-face', representativeImageId: 'photo-1', photoCount: 2 }]);
+    exec.mockResolvedValue([savedPreview({ personKey: 'pair', representativeFaceId: 'first-face', representativeImageId: 'photo-1', photoCount: 2 })]);
     qdrant.retrieve.mockResolvedValue([{ id: 'first-face', payload: { collectionId: galleryId, imageId: 'photo-1', personId: 'pair', box, quality: clearQuality } }]);
     const result = await service.listCollectionFaces(galleryId);
     expect(result).toMatchObject({ indexing: true, minPhotos: 2, indexedImages: 2, count: 1 });
@@ -756,7 +901,7 @@ describe('Face-search accuracy safeguards', () => {
     const rows = Array.from({length: 17}, (_, i) => ({
       _id: (1000 - i).toString(16).padStart(24, '0'), personKey: 'p' + i, representativeFaceId: 'f' + i, representativeImageId: 'photo-' + i, photoCount: 30 - i,
     }));
-    facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(rows) });
+    facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(rows.map(savedPreview)) });
     qdrant.retrieve.mockResolvedValue(rows.map(row => ({ id: row.representativeFaceId, payload: { collectionId: galleryId, imageId: row.representativeImageId, personId: row.personKey, box, quality: clearQuality } })));
     const result = await service.listCollectionFaces(galleryId);
     const pipeline = facePersonModel.aggregate.mock.calls[0][0];
@@ -765,7 +910,8 @@ describe('Face-search accuracy safeguards', () => {
     expect(result.faces).toHaveLength(16);
     expect(result.faces.map((face: any) => face.photoCount)).toEqual(rows.slice(0, 16).map(row => row.photoCount));
     expect(result.nextCursor).toBe(rows[15].photoCount + ':' + rows[15]._id);
-    expect(qdrant.retrieve.mock.calls[0][1].ids).toHaveLength(16);
+    expect(qdrant.retrieve).not.toHaveBeenCalled();
+    expect(pipeline[6].$lookup.from).toBe('collectionimages');
     await service.listCollectionFaces(galleryId, result.nextCursor);
     expect(facePersonModel.aggregate.mock.calls[1][0][2].$match.$or).toEqual([
       { photoCount: { $lt: rows[15].photoCount } },

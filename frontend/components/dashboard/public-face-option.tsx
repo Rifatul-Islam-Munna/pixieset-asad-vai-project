@@ -12,13 +12,11 @@ type Props = {
   disabled: boolean;
   selected?: boolean;
   lastSearchCount?: number;
-  faceId: string;
-  reference: string;
   onSelect: () => void;
 };
 
 /** Only the small selector is zoomed. Gallery images and downloads stay full-frame. */
-export function PublicFaceOption({ src, label, box, photoCount, disabled, selected = false, lastSearchCount, faceId, reference, onSelect }: Props) {
+export function PublicFaceOption({ src, label, box, photoCount, disabled, selected = false, lastSearchCount, onSelect }: Props) {
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
   const [failed, setFailed] = useState(false);
   const crop = dimensions && !failed
@@ -33,8 +31,6 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, select
       type="button"
       disabled={disabled || !crop}
       aria-pressed={selected}
-      data-face-id={faceId}
-      data-face-reference={reference}
       aria-label={label + (lastSearchCount === undefined ? ", view matching photos" : ", " + lastSearchCount + " matching photos")}
       title={failed ? "Face preview unavailable" : "Select this detected face"}
       onClick={onSelect}

@@ -34,12 +34,6 @@ export class FaceSearchController {
     return { data };
   }
 
-  @Get(':collectionId/faces/:faceId/count')
-  @Header('Cache-Control', 'private, no-store')
-  async faceCount(@Param('collectionId') collectionId: string, @Param('faceId') faceId: string, @Query('reference') reference: string) {
-    return { data: await this.faceSearchService.countCollectionByFaceId(collectionId, faceId, reference) };
-  }
-
   @Get(':collectionId/faces/:faceId')
   @Header('Cache-Control', 'private, no-store')
   async face(@Param('collectionId') collectionId: string, @Param('faceId') faceId: string, @Query('reference') reference?: string) {

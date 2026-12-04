@@ -34,6 +34,27 @@ export class FacePerson {
   @Prop()
   representativeQuality?: number;
 
+  // Non-vector metadata only. The reference version is the same one stored
+  // on the corresponding Qdrant point. Counts are materialized by the worker.
+  @Prop()
+  representativeReferenceVersion?: string;
+
+  @Prop({ type: Object })
+  representativeFaceQuality?: { minPixels: number; confidence: number; sharpness: number; visibleFraction: number };
+
+  @Prop()
+  verifiedPhotoCount?: number;
+
+  @Prop()
+  verifiedCountRevision?: string;
+
+  @Prop()
+  verifiedCountReference?: string;
+
+  // Only image IDs and scalar similarity scores, never embeddings.
+  @Prop({ type: [{ _id: false, imageId: String, score: Number }], default: undefined })
+  verifiedMatches?: { imageId: string; score: number }[];
+
   @Prop({ default: 0 })
   faceCount: number;
 

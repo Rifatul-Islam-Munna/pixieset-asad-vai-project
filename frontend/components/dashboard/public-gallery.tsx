@@ -76,6 +76,7 @@ type PublicFace = {
   imageUrl?: string;
   box?: { x: number; y: number; width: number; height: number };
   photoCount: number;
+  verifiedPhotoCount?: number;
 };
 
 
@@ -429,9 +430,11 @@ export function PublicGallery({
     setFaces([]);
     facePageCursorRef.current = undefined;
     faceProgressRef.current = null;
+    faceListSnapshotRef.current = null;
     setFacePageCursor(undefined);
     setFaceNextCursor(null);
     setFaceLegacyLimited(false);
+    setSidebarCountsPending(false);
     setFaceMinPhotos(2);
     setFaceProgress(null);
     setFaceProgressStale(false);
@@ -474,15 +477,14 @@ export function PublicGallery({
   const faceSearchInFlightRef = useRef<AbortController | null>(null);
   const lastFaceSearchRef = useRef<{ selection: string; progress: string; startedAt: number } | null>(null);
   const faceListInFlightRef = useRef<AbortController | null>(null);
+  const faceListSnapshotRef = useRef<{ revision: string; cursor: string | null } | null>(null);
   const [faceListLoading, setFaceListLoading] = useState(false);
   const [faces, setFaces] = useState<PublicFace[]>([]);
-  const faceGridRef = useRef<HTMLDivElement>(null);
-  const verifiedCountsRef = useRef(new Map<string, number>());
-  const [verifiedCounts, setVerifiedCounts] = useState<Record<string, number>>({});
   const facePageCursorRef = useRef<string | undefined>(undefined);
   const [facePageCursor, setFacePageCursor] = useState<string | undefined>(undefined);
   const [faceNextCursor, setFaceNextCursor] = useState<string | null>(null);
   const [faceLegacyLimited, setFaceLegacyLimited] = useState(false);
+  const [sidebarCountsPending, setSidebarCountsPending] = useState(false);
   const [faceMinPhotos, setFaceMinPhotos] = useState(2);
   const faceProgressRef = useRef<FaceIndexProgress | null>(null);
   const [faceReady, setFaceReady] = useState(true);
@@ -490,9 +492,6 @@ export function PublicGallery({
   const [faceProgressStale, setFaceProgressStale] = useState(false);
   const facesIndexing = faceProgress?.indexing ?? true;
   const [faceSheetOpen, setFaceSheetOpen] = useState(false);
-  // Count previews use the same gallery revision as the actual face filter.
-  const faceCountRevision = JSON.stringify([collection?._id, faceProgress?.model, faceProgress?.requestedAt,
-    faceProgress?.indexedImages, faceProgress?.lastIndexedAt, faceProgress?.indexing, faceProgress?.totalImages]);
   const [shareNotice, setShareNotice] = useState("");
   const [readyDownloadUrl, setReadyDownloadUrl] = useState("");
   const [shareTarget, setShareTarget] = useState<{
@@ -1252,6 +1251,12 @@ export function PublicGallery({
     if (openSheet) setFaceSheetOpen(true);
     const collectionId = collection?._id;
     if (!collectionId || faceSearchInFlightRef.current || faceListInFlightRef.current) return;
+    const snapshot = faceListSnapshotRef.current;
+    const progress = faceProgressRef.current;
+    // The progress poll and fallback timer may both notice the same revision.
+    // Do not fetch a second face-list page unless its data actually changed.
+    if (force && !openSheet && snapshot && progress && snapshot.cursor === pageCursor &&
+        snapshot.revision === faceListRevisionKey(progress)) return;
     const controller = new AbortController();
     faceListInFlightRef.current = controller;
     setFaceListLoading(true);
@@ -1280,19 +1285,28 @@ export function PublicGallery({
       }
       setFaceError("");
       setFaceReady(ready);
+      faceListSnapshotRef.current = ready && validFaceIndexProgress(payload?.data, String(collectionId))
+        ? { revision: faceListRevisionKey(payload.data), cursor: pageCursor } : null;
       if (ready) {
         const minimum = Math.max(2, Number(payload?.data?.minPhotos) || 2);
         setFaceMinPhotos(minimum);
-        setFaces(nextFaces.filter(face => Number(face.photoCount) >= minimum).sort((a, b) => b.photoCount - a.photoCount));
+        setFaces(nextFaces.filter(face => Number(face.photoCount) >= minimum).map(face => ({
+          ...face,
+          verifiedPhotoCount: Number.isSafeInteger(face.verifiedPhotoCount) && Number(face.verifiedPhotoCount) >= 0
+            ? face.verifiedPhotoCount : undefined,
+        })).sort((a, b) => b.photoCount - a.photoCount));
         facePageCursorRef.current = pageCursor ?? undefined;
         setFacePageCursor(pageCursor ?? undefined);
         setFaceNextCursor(typeof payload?.data?.nextCursor === "string" ? payload.data.nextCursor : null);
         setFaceLegacyLimited(payload?.data?.legacyLimited === true);
+        setSidebarCountsPending(payload?.data?.sidebarCountsPending === true);
       }
 
     } catch (error) {
       if (faceListInFlightRef.current !== controller) return;
-      // Retain the last successful snapshot while the server is busy.
+      // Retain the last successful cards while the server is busy, but
+      // allow a single page-level retry on the next refresh.
+      faceListSnapshotRef.current = null;
       setFaceReady(false);
       setFaceError(controller.signal.aborted ? "Face list took too long. Retrying..." : error instanceof Error ? error.message : "Could not load faces.");
     } finally {
@@ -1303,19 +1317,10 @@ export function PublicGallery({
       }
     }
   };
-  const verifiedFaceCountKey = (face: Pick<PublicFace, "id" | "reference">) =>
-    faceCountRevision + ":" + face.id + ":" + face.reference;
-  const rememberVerifiedFaceCount = (key: string, count: number) => {
-    const cache = verifiedCountsRef.current;
-    cache.delete(key);
-    cache.set(key, count);
-    while (cache.size > 256) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-    setVerifiedCounts(Object.fromEntries(cache));
-  };
+  const faceListRevisionKey = (progress: FaceIndexProgress) => JSON.stringify([
+    progress.collectionId, progress.model ?? "", progress.requestedAt ?? "", progress.status,
+    progress.totalImages, progress.indexedImages, progress.lastIndexedAt ?? "", progress.indexing, progress.sidebarCountsRevision ?? "",
+  ]);
   const faceSearchProgressKey = (progress: FaceIndexProgress | null) => JSON.stringify([
     progress?.model ?? '', progress?.requestedAt ?? '', progress?.indexedImages ?? -1,
     progress?.lastIndexedAt ?? '', progress?.indexing ?? true,
@@ -1375,7 +1380,9 @@ export function PublicGallery({
       setFaceMatchThreshold(threshold);
       setFaceResults(data.images);
       if (options.selected && !data.truncated) {
-        rememberVerifiedFaceCount(verifiedFaceCountKey(options.selected), data.count);
+        setFaces(previous => previous.map(face =>
+          face.id === options.selected?.id && face.reference === options.selected?.reference
+            ? { ...face, verifiedPhotoCount: data.count } : face));
       }
       if (!options.refresh) {
         setSlideshowIndex(null);
@@ -1397,6 +1404,7 @@ export function PublicGallery({
           setFaceMatchThreshold(null);
           setFaceResults([]);
           setFaces([]);
+          faceListSnapshotRef.current = null;
           void loadFaces(true, false);
         }
       }
@@ -1461,6 +1469,7 @@ export function PublicGallery({
           }
           faceListInFlightRef.current?.abort();
           faceListInFlightRef.current = null;
+          faceListSnapshotRef.current = null;
           setFaceListLoading(false);
           facePageCursorRef.current = undefined;
           setFacePageCursor(undefined);
@@ -1505,80 +1514,13 @@ export function PublicGallery({
   }, [selectedFace, faceProgress?.model, faceProgress?.requestedAt, faceProgress?.indexedImages, faceProgress?.lastIndexedAt,
     faceProgress?.indexing, faceProgress?.status, faceProgressStale, faceFilterActive, faceBusy, faceMatchThreshold, advancedFaceSearchEnabled]);
 
-  // Count only visible sidebar cards, one request at a time, once the
-  // gallery is indexed. An unverified membership count is never advertised
-  // as a matching-photo count. Clicking a card always runs the real search.
-  useEffect(() => {
-    const grid = faceGridRef.current;
-    const collectionId = collection?._id;
-    if (!grid || !collectionId || !faceSheetOpen || !faceReady || faceBusy || faceListLoading ||
-        !faceProgress || faceProgress.indexing || faceProgressStale || faceProgress.status === "preparing" ||
-        !advancedFaceSearchEnabled || typeof IntersectionObserver === "undefined") return;
-    let stopped = false;
-    let running = false;
-    let controller: AbortController | undefined;
-    const visible = new Map<string, PublicFace>();
-    const attempted = new Set<string>();
-    const byKey = new Map(faces.map(face => [face.id + ":" + face.reference, face]));
-    const pump = async () => {
-      if (stopped || running) return;
-      running = true;
-      try {
-        while (!stopped && !faceSearchInFlightRef.current) {
-          const next = [...visible.entries()].find(([key]) =>
-            !attempted.has(key) && !verifiedCountsRef.current.has(key));
-          if (!next) break;
-          const [key, face] = next;
-          attempted.add(key);
-          controller = new AbortController();
-          const timeout = window.setTimeout(() => controller?.abort(), 12000);
-          try {
-            const response = await fetch(apiBase + "/public/face-search/" + encodeURIComponent(collectionId) +
-              "/faces/" + encodeURIComponent(face.id) + "/count?reference=" + encodeURIComponent(face.reference),
-              { cache: "no-store", signal: controller.signal });
-            if (!response.ok) continue;
-            const data = (await response.json())?.data;
-            if (!stopped && data?.collectionId === String(collectionId) && data.reference === face.reference &&
-                data.matching?.verifiedVectors === true && data.matching?.policyVersion === 3 &&
-                !data.truncated && Number.isSafeInteger(data.count) && data.count >= 0) {
-              rememberVerifiedFaceCount(key, data.count);
-            }
-          } catch {
-            // A count is optional. The user can still select the face.
-          } finally {
-            window.clearTimeout(timeout);
-          }
-        }
-      } finally {
-        running = false;
-      }
-    };
-    const observer = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const element = entry.target as HTMLElement;
-        const face = byKey.get(element.dataset.faceId + ":" + element.dataset.faceReference);
-        if (!face) continue;
-        const key = verifiedFaceCountKey(face);
-        if (entry.isIntersecting) visible.set(key, face);
-        else visible.delete(key);
-      }
-      void pump();
-    }, { root: grid.closest("aside"), threshold: 0.05 });
-    grid.querySelectorAll("[data-face-id]").forEach(element => observer.observe(element));
-    return () => {
-      stopped = true;
-      controller?.abort();
-      observer.disconnect();
-    };
-  }, [faceCountRevision, faces, faceSheetOpen, faceReady, faceBusy, faceListLoading, faceProgressStale,
-    advancedFaceSearchEnabled, collection?._id, apiBase]);
-
   // Refresh as soon as a completed scan changes the authoritative revision,
   // without waiting for the whole gallery or interrupting an active search.
   useEffect(() => {
     if (!faceSheetOpen || !advancedFaceSearchEnabled || !collection?._id || faceProgress?.status === "preparing") return;
     void loadFaces(true, false);
-  }, [faceSheetOpen, advancedFaceSearchEnabled, collection?._id, faceProgress?.requestedAt, faceProgress?.indexedImages, faceProgress?.lastIndexedAt, faceProgress?.status]);
+  }, [faceSheetOpen, advancedFaceSearchEnabled, collection?._id, faceProgress?.model, faceProgress?.requestedAt,
+    faceProgress?.totalImages, faceProgress?.indexedImages, faceProgress?.lastIndexedAt, faceProgress?.status, faceProgress?.indexing, faceProgress?.sidebarCountsRevision]);
 
   // A bounded fallback refresh also covers missed revisions and transient errors.
   useEffect(() => {
@@ -2474,15 +2416,16 @@ export function PublicGallery({
                   : "Face groups appear after at least " + faceMinPhotos + " distinct photos."}
               </p>}
             </div>
-            {faceReady && !faceBusy && !faceListLoading && !faces.length && !facesIndexing && !faceError && (
+            {sidebarCountsPending && !facesIndexing && !faceLegacyLimited && <p className="mt-4 text-xs leading-5 text-[#777]">Preparing saved face counts...</p>}
+            {faceReady && !faceBusy && !faceListLoading && !faces.length && !facesIndexing && !sidebarCountsPending && !faceError && (
               <p className="mt-8 text-sm leading-6 text-[#666]">
                 {faceNextCursor ? "No usable face previews on this page. Open the next page." : "No usable face previews found yet."}
               </p>
             )}
             {faces.length > 0 && <p className="mt-4 text-xs leading-5 text-[#777]">
-              Select a face to see matching photos across all sets. Counts are verified before they appear.
+              Select a face to see matching photos across all sets.
             </p>}
-            <div ref={faceGridRef} className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
+            <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
               {(faceProgress?.status === "preparing" ? [] : faces).map((face) => (
                 <PublicFaceOption
                   key={face.id + ":" + face.reference + ":" + face.imageUrl}
@@ -2490,11 +2433,9 @@ export function PublicGallery({
                   label={face.label}
                   box={face.box}
                   photoCount={face.photoCount}
-                  faceId={face.id}
-                  reference={face.reference}
                   selected={selectedFace?.id === face.id && selectedFace?.reference === face.reference}
                   lastSearchCount={selectedFace?.id === face.id && selectedFace?.reference === face.reference && faceMatchThreshold !== null && faceResults !== null && !faceBusy
-                    ? faceResults.length : verifiedCounts[verifiedFaceCountKey(face)]}
+                    ? faceResults.length : face.verifiedPhotoCount}
                   disabled={faceBusy || !faceReady}
                   onSelect={() => void filterBySavedFace(face)}
                 />

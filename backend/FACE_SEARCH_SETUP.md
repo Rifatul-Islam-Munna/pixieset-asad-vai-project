@@ -181,13 +181,26 @@ rectangle within the image, not actual facial occlusion.
 
 ## Verified sidebar counts and corroborated recovery
 
-Mongo group membership is only a candidate count; it is not proof that every
-photo matches a particular face reference. The public sidebar now lazily
-requests count-only verification for visible cards after indexing completes,
-one at a time; until verified, a card says View matches. The count endpoint
-and actual search share the same vector verification, gallery filtering,
-deduplication and existing-image checks. Count previews are bounded to one
-in-flight count request per API process and cannot overwhelm the search pool.
+Mongo group membership is only a candidate count. The worker persists
+representativeReferenceVersion, representativeFaceQuality, verifiedPhotoCount,
+verifiedCountRevision, verifiedCountReference and verifiedMatches (image IDs
+and scalar scores) on each model-specific Mongo person record. Only metadata
+is persisted; embeddings and centroids remain in Qdrant. A durable collection-level queue materializes counts in bounded
+batches after indexing completes. A saved job cursor resumes after restart;
+existing galleries queue a metadata-only backfill on the first visit, without
+re-running image inference. A model, indexing revision, photo-count or matching
+policy change invalidates the saved counts. The sidebar reads all cards and
+their saved counts in one Mongo aggregate with an indexed image lookup. It
+does not query Qdrant or run recognition. Ordinary gallery feature authorization
+and indexing progress are still checked separately. Counts that cannot be
+fully verified are omitted rather than fabricated. Qdrant-only legacy galleries
+without Mongo person records must use the existing reindex flow to rebuild
+metadata. Selecting a card reuses the saved verified matches for the same
+reference and current gallery/configuration revision, loading current delivery
+metadata from MongoDB. If the snapshot is missing or stale, the selected-face
+search falls back to live Qdrant verification.
+The progress response includes a sidebarCountsRevision so the client reloads
+the page once the worker publishes the completed snapshot.
 
 Selected-group recovery retains direct search and the compatible-centroid
 pass. It also checks existing same-group vectors in bounded pages using up
