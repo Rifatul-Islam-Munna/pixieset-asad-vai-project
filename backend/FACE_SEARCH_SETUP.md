@@ -177,3 +177,25 @@ by lowering the sidebar setting. If the detector threshold is changed,
 restart the image-model and reindex only the affected galleries to recover
 eligible detections. Visibility here measures the fraction of the bounding
 rectangle within the image, not actual facial occlusion.
+
+
+## Verified sidebar counts and corroborated recovery
+
+Mongo group membership is only a candidate count; it is not proof that every
+photo matches a particular face reference. The public sidebar now lazily
+requests count-only verification for visible cards after indexing completes,
+one at a time; until verified, a card says View matches. The count endpoint
+and actual search share the same vector verification, gallery filtering,
+deduplication and existing-image checks. Count previews are bounded to one
+in-flight count request per API process and cannot overwhelm the search pool.
+
+Selected-group recovery retains direct search and the compatible-centroid
+pass. It also checks existing same-group vectors in bounded pages using up
+to eight distinct, direct-verified reference photos. Two distinct supporting
+references must independently meet the normal matching threshold. A member
+below the ordinary selected-crop margin additionally requires a compatible
+centroid meeting the threshold; the maximum extended crop margin is 0.12
+(and never more than twice FACE_MATCH_MARGIN). Recovered photos never become
+new reference anchors. No automatic inclusion of raw group members occurs.
+Changing this search policy does not require reindexing. Actual precision
+and recall should be evaluated on representative labeled gallery data.

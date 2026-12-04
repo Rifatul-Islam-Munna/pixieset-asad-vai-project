@@ -52,6 +52,8 @@ type AssignedFace = DetectedFace & { personId: string; identityKey: string };
 type IdentityCandidate = { identityKey: string; centroid: number[]; faceCount: number; representativeArea: number; representativeQuality?: number };
 type PersonCandidate = IdentityCandidate & { personKey: string };
 type GroupKind = 'person' | 'identity';
+type GroupSearchReference = { personKey: string; vector?: number[] };
+type VerifiedGroupAnchor = { imageId: string; vector: number[]; score: number };
 type GroupVectorPoint = { id: string; vector: number[]; payload: { kind: GroupKind; scope: string; key: string } };
 const GROUP_VECTOR_BATCH = 128;
 const LEGACY_MIGRATION_MAX_FAILURES = 5;
@@ -128,6 +130,8 @@ export class FaceSearchService implements OnModuleInit {
   private readonly faceSidebarCache = new BoundedTtlCache<Record<string, any>>(64, 4096);
   // Exact searches can return many vector pages; keep simultaneous heavy reads bounded.
   private readonly faceQueryPool = new AsyncTaskPool(2);
+  // Count previews must not flood the normal interactive search pool.
+  private sidebarCountRunning = false;
   private readonly sidebarRequests = new Map<string, Promise<Record<string, any>>>();
   private faceIndexTail: Promise<void> = Promise.resolve();
   private nextFaceIndexAt = 0;
@@ -2005,7 +2009,18 @@ export class FaceSearchService implements OnModuleInit {
     });
   }
 
-  async searchCollectionByFaceId(collectionIdOrSlug: string, faceId: string, reference?: string) {
+  async countCollectionByFaceId(collectionId: string, faceId: string, reference: string) {
+    if (!reference || this.sidebarCountRunning) throw new ServiceUnavailableException('Face count is busy or needs a refreshed reference');
+    this.sidebarCountRunning = true;
+    try {
+      const result = await this.searchCollectionByFaceId(collectionId, faceId, reference, true);
+      return { collectionId: result.collectionId, count: result.count, truncated: result.truncated, matching: result.matching, reference };
+    } finally {
+      this.sidebarCountRunning = false;
+    }
+  }
+
+  async searchCollectionByFaceId(collectionIdOrSlug: string, faceId: string, reference?: string, countOnly = false) {
     const collection = await this.assertCollectionFeature(
       collectionIdOrSlug, 'advancedFaceSearch', 'Advanced Face Search',
     );
@@ -2031,8 +2046,9 @@ export class FaceSearchService implements OnModuleInit {
       throw new HttpException('Face reference changed. Refresh the face list and select it again.', HttpStatus.CONFLICT);
     }
     const personKey = target.payload?.personId;
-    let groupReference: { personKey: string; vector: number[] } | undefined;
+    let groupReference: GroupSearchReference | undefined;
     if (personKey) {
+      groupReference = { personKey };
       try {
         const centroid = (await this.readGroupVectors('person', collectionId, [personKey])).get(personKey);
         const selected = this.normalizeVector(vector);
@@ -2047,7 +2063,7 @@ export class FaceSearchService implements OnModuleInit {
       }
     }
     const result = await this.searchByVectors(
-      collectionId, [vector], collection, target.payload?.imageId, groupReference,
+      collectionId, [vector], collection, target.payload?.imageId, groupReference, countOnly,
     );
     if (!result.images.some(image => String(image._id) === target.payload?.imageId)) {
       throw new HttpException('Face reference changed. Refresh the face list and select it again.', HttpStatus.CONFLICT);
@@ -2195,14 +2211,14 @@ export class FaceSearchService implements OnModuleInit {
 
   private searchByVectors(
     collectionId: string, vectors: number[][], collection?: any, selectedImageId?: string,
-    groupReference?: { personKey: string; vector: number[] },
+    groupReference?: GroupSearchReference, countOnly = false,
   ) {
-    return this.faceQueryPool.run(() => this.searchByVectorsNow(collectionId, vectors, collection, selectedImageId, groupReference));
+    return this.faceQueryPool.run(() => this.searchByVectorsNow(collectionId, vectors, collection, selectedImageId, groupReference, countOnly));
   }
 
   private async searchByVectorsNow(
     collectionId: string, vectors: number[][], collection?: any, selectedImageId?: string,
-    groupReference?: { personKey: string; vector: number[] },
+    groupReference?: GroupSearchReference, countOnly = false,
   ) {
     if (!this.qdrant) throw new BadRequestException('Face search is not ready');
     const minSimilarity = this.matchSimilarity();
@@ -2224,13 +2240,14 @@ export class FaceSearchService implements OnModuleInit {
     const maxResults = Math.floor(this.configNumber('FACE_SEARCH_SCAN_LIMIT', 100000, 1, 100000));
     const approximateLimit = Math.min(maxResults, Math.floor(this.configNumber('FACE_APPROXIMATE_MAX_RESULTS', 2048, 1, 4096)));
     const similarityMap = new Map<string, number>();
+    const anchors: VerifiedGroupAnchor[] = [];
     let truncated = false;
     // The selected point itself is a verified reference from this gallery.
     if (selectedImageId) similarityMap.set(String(selectedImageId), 1);
 
     const searchQueries = [
       ...queries.map(vector => ({ vector, personKey: undefined as string | undefined })),
-      ...(groupReference ? [{ vector: groupReference.vector, personKey: groupReference.personKey }] : []),
+      ...(groupReference?.vector ? [{ vector: groupReference.vector, personKey: groupReference.personKey }] : []),
     ];
     for (const { vector, personKey } of searchQueries) {
       let limit = Math.min(512, exact ? maxResults : approximateLimit);
@@ -2240,7 +2257,7 @@ export class FaceSearchService implements OnModuleInit {
           vector, limit, score_threshold: minSimilarity,
           ...(exact && offset > 0 ? { offset } : {}),
           params: exact ? { exact: true } : { hnsw_ef: 128 },
-          with_payload: ['collectionId', 'imageId', 'box', ...(personKey ? ['personId'] : [])],
+          with_payload: ['collectionId', 'imageId', 'box', ...(groupReference ? ['personId'] : [])],
           with_vector: true,
           filter: { must: [
             { key: 'collectionId', match: { value: collectionId } },
@@ -2266,6 +2283,10 @@ export class FaceSearchService implements OnModuleInit {
           const score = Number(Math.min(1, this.cosine(vector, candidate)).toFixed(6));
           if (!Number.isFinite(score) || score < minSimilarity) continue;
           similarityMap.set(imageId, Math.max(similarityMap.get(imageId) ?? 0, score));
+          if (!personKey && groupReference && payload?.personId === groupReference.personKey &&
+              imageId !== selectedImageId) {
+            this.rememberGroupAnchor(anchors, { imageId, vector: candidate, score });
+          }
         }
         if (results.length < limit) break;
         if (exact) {
@@ -2282,19 +2303,110 @@ export class FaceSearchService implements OnModuleInit {
       }
     }
 
+    // Recover pose/lighting variations using multiple independent direct
+    // matches in the selected group. Never trust Mongo membership alone.
+    // Keep the reference set fixed: recovered candidates cannot become
+    // anchors, which prevents transitive drift to unrelated groups.
+    if (groupReference && anchors.length >= 2) {
+      const live = await this.imageModel.find({
+        _id: { $in: anchors.map(anchor => anchor.imageId) }, collectionId, mediaType: { $ne: 'video' },
+      }).select('_id mediaType').lean();
+      const liveIds = new Set(live.filter(image => image.mediaType !== 'video').map(image => String(image._id)));
+      const verifiedAnchors = anchors.filter(anchor => liveIds.has(anchor.imageId));
+      if (verifiedAnchors.length >= 2) {
+        const recovered = await this.recoverGroupMatches(collectionId, queries[0], groupReference, verifiedAnchors,
+          similarityMap, minSimilarity, exact ? maxResults : approximateLimit);
+        truncated ||= recovered.truncated;
+        if (recovered.count) this.logger.log('Face search recovered ' + recovered.count + ' corroborated group photos');
+      }
+    }
+
     const imageIds = [...similarityMap.keys()];
     const images = imageIds.length ? await this.imageModel
       .find({ _id: { $in: imageIds }, collectionId })
-      .select('+originalObjectKey userId collectionId setId url thumbnailUrl blurDataUrl originalName filename mimetype mediaType width height watermarked order metadata')
+      .select(countOnly ? '_id mediaType' : '+originalObjectKey userId collectionId setId url thumbnailUrl blurDataUrl originalName filename mimetype mediaType width height watermarked order metadata')
       .lean() : [];
     const resolvedCollection = collection ?? await this.findCollection(collectionId);
     const matchedImages = images.filter(image =>
       image.mediaType !== 'video' && similarityMap.has(image._id.toString()),
     ).map(image => ({
-      ...this.publicFaceResultImage(image, resolvedCollection),
+      ...this.publicFaceResultImage(countOnly ? { _id: image._id } : image, resolvedCollection),
       faceScore: similarityMap.get(image._id.toString())!,
     })).sort((left, right) => right.faceScore - left.faceScore);
     return { collectionId, count: matchedImages.length, truncated, matching, images: matchedImages };
+  }
+
+  private rememberGroupAnchor(anchors: VerifiedGroupAnchor[], candidate: VerifiedGroupAnchor) {
+    if (anchors.some(anchor => anchor.imageId === candidate.imageId)) return;
+    // The first four are strong direct matches. The last four cover a
+    // wider range of already-verified poses near the search boundary.
+    if (anchors.length < 8) anchors.push(candidate);
+    else {
+      anchors.splice(4, 1);
+      anchors.push(candidate);
+    }
+  }
+
+  private async recoverGroupMatches(
+    collectionId: string, selected: number[], group: GroupSearchReference,
+    anchors: VerifiedGroupAnchor[], matches: Map<string, number>, threshold: number, maxResults: number,
+  ) {
+    if (!this.qdrant) throw new BadRequestException('Face search is not ready');
+    const margin = this.configNumber('FACE_MATCH_MARGIN', 0.06, 0, 0.3);
+    // A small, bounded extension is allowed only when the centroid AND
+    // two independently direct-verified photos corroborate the candidate.
+    // Ordinary direct search keeps its exact configured threshold.
+    const nearFloor = Math.max(0.1, threshold - Math.min(margin, .06));
+    const extendedFloor = Math.max(0.1, threshold - Math.min(2 * margin, .12));
+    let offset: string | number | undefined;
+    let scanned = 0;
+    let count = 0;
+    let truncated = false;
+    do {
+      const page = await this.qdrant.scroll(this.vectorCollection(), {
+        limit: Math.min(256, maxResults - scanned), offset,
+        with_vector: true, with_payload: ['collectionId', 'imageId', 'personId', 'box'],
+        filter: { must: [
+          { key: 'collectionId', match: { value: collectionId } },
+          { key: 'personId', match: { value: group.personKey } },
+        ] },
+      });
+      for (const point of page.points as FacePoint[]) {
+        const imageId = String(point.payload?.imageId ?? '');
+        if (!imageId || matches.has(imageId) || point.payload?.collectionId !== collectionId ||
+            point.payload?.personId !== group.personKey || !this.faceReference(point)) continue;
+        const raw = this.pointVector(point);
+        const candidate = raw.length === INSIGHT_VECTOR_SIZE ? this.normalizeVector(raw) : undefined;
+        if (!candidate) continue;
+        const selectedScore = this.cosine(selected, candidate);
+        if (selectedScore < extendedFloor) continue;
+        if (selectedScore < nearFloor && (!group.vector || this.cosine(group.vector, candidate) < threshold)) continue;
+        let best = -Infinity;
+        let second = -Infinity;
+        for (const anchor of anchors) {
+          if (anchor.imageId === imageId) continue;
+          const score = this.cosine(anchor.vector, candidate);
+          if (score > best) { second = best; best = score; }
+          else if (score > second) second = score;
+        }
+        // Both supporting reference photos must independently meet the
+        // unchanged similarity threshold; one lookalike is not enough.
+        if (second < threshold) continue;
+        matches.set(imageId, Math.min(1, Math.max(threshold, Number(second.toFixed(6)))));
+        count++;
+      }
+      scanned += page.points.length;
+      const next = page.next_page_offset ?? undefined;
+      if (scanned >= maxResults) { truncated = next !== undefined; break; }
+      if (!page.points.length || next === undefined) break;
+      if ((typeof next !== 'string' && typeof next !== 'number') || next === offset) {
+        // Never claim an exhaustive count from an invalid/nonadvancing cursor.
+        truncated = true;
+        break;
+      }
+      offset = next;
+    } while (offset !== undefined);
+    return { count, truncated };
   }
 
   /**

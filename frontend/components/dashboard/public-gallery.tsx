@@ -476,6 +476,9 @@ export function PublicGallery({
   const faceListInFlightRef = useRef<AbortController | null>(null);
   const [faceListLoading, setFaceListLoading] = useState(false);
   const [faces, setFaces] = useState<PublicFace[]>([]);
+  const faceGridRef = useRef<HTMLDivElement>(null);
+  const verifiedCountsRef = useRef(new Map<string, number>());
+  const [verifiedCounts, setVerifiedCounts] = useState<Record<string, number>>({});
   const facePageCursorRef = useRef<string | undefined>(undefined);
   const [facePageCursor, setFacePageCursor] = useState<string | undefined>(undefined);
   const [faceNextCursor, setFaceNextCursor] = useState<string | null>(null);
@@ -487,6 +490,9 @@ export function PublicGallery({
   const [faceProgressStale, setFaceProgressStale] = useState(false);
   const facesIndexing = faceProgress?.indexing ?? true;
   const [faceSheetOpen, setFaceSheetOpen] = useState(false);
+  // Count previews use the same gallery revision as the actual face filter.
+  const faceCountRevision = JSON.stringify([collection?._id, faceProgress?.model, faceProgress?.requestedAt,
+    faceProgress?.indexedImages, faceProgress?.lastIndexedAt, faceProgress?.indexing, faceProgress?.totalImages]);
   const [shareNotice, setShareNotice] = useState("");
   const [readyDownloadUrl, setReadyDownloadUrl] = useState("");
   const [shareTarget, setShareTarget] = useState<{
@@ -1297,6 +1303,19 @@ export function PublicGallery({
       }
     }
   };
+  const verifiedFaceCountKey = (face: Pick<PublicFace, "id" | "reference">) =>
+    faceCountRevision + ":" + face.id + ":" + face.reference;
+  const rememberVerifiedFaceCount = (key: string, count: number) => {
+    const cache = verifiedCountsRef.current;
+    cache.delete(key);
+    cache.set(key, count);
+    while (cache.size > 256) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    setVerifiedCounts(Object.fromEntries(cache));
+  };
   const faceSearchProgressKey = (progress: FaceIndexProgress | null) => JSON.stringify([
     progress?.model ?? '', progress?.requestedAt ?? '', progress?.indexedImages ?? -1,
     progress?.lastIndexedAt ?? '', progress?.indexing ?? true,
@@ -1355,6 +1374,9 @@ export function PublicGallery({
       }
       setFaceMatchThreshold(threshold);
       setFaceResults(data.images);
+      if (options.selected && !data.truncated) {
+        rememberVerifiedFaceCount(verifiedFaceCountKey(options.selected), data.count);
+      }
       if (!options.refresh) {
         setSlideshowIndex(null);
         setActiveImage(null);
@@ -1482,6 +1504,74 @@ export function PublicGallery({
     return () => window.clearTimeout(timer);
   }, [selectedFace, faceProgress?.model, faceProgress?.requestedAt, faceProgress?.indexedImages, faceProgress?.lastIndexedAt,
     faceProgress?.indexing, faceProgress?.status, faceProgressStale, faceFilterActive, faceBusy, faceMatchThreshold, advancedFaceSearchEnabled]);
+
+  // Count only visible sidebar cards, one request at a time, once the
+  // gallery is indexed. An unverified membership count is never advertised
+  // as a matching-photo count. Clicking a card always runs the real search.
+  useEffect(() => {
+    const grid = faceGridRef.current;
+    const collectionId = collection?._id;
+    if (!grid || !collectionId || !faceSheetOpen || !faceReady || faceBusy || faceListLoading ||
+        !faceProgress || faceProgress.indexing || faceProgressStale || faceProgress.status === "preparing" ||
+        !advancedFaceSearchEnabled || typeof IntersectionObserver === "undefined") return;
+    let stopped = false;
+    let running = false;
+    let controller: AbortController | undefined;
+    const visible = new Map<string, PublicFace>();
+    const attempted = new Set<string>();
+    const byKey = new Map(faces.map(face => [face.id + ":" + face.reference, face]));
+    const pump = async () => {
+      if (stopped || running) return;
+      running = true;
+      try {
+        while (!stopped && !faceSearchInFlightRef.current) {
+          const next = [...visible.entries()].find(([key]) =>
+            !attempted.has(key) && !verifiedCountsRef.current.has(key));
+          if (!next) break;
+          const [key, face] = next;
+          attempted.add(key);
+          controller = new AbortController();
+          const timeout = window.setTimeout(() => controller?.abort(), 12000);
+          try {
+            const response = await fetch(apiBase + "/public/face-search/" + encodeURIComponent(collectionId) +
+              "/faces/" + encodeURIComponent(face.id) + "/count?reference=" + encodeURIComponent(face.reference),
+              { cache: "no-store", signal: controller.signal });
+            if (!response.ok) continue;
+            const data = (await response.json())?.data;
+            if (!stopped && data?.collectionId === String(collectionId) && data.reference === face.reference &&
+                data.matching?.verifiedVectors === true && data.matching?.policyVersion === 3 &&
+                !data.truncated && Number.isSafeInteger(data.count) && data.count >= 0) {
+              rememberVerifiedFaceCount(key, data.count);
+            }
+          } catch {
+            // A count is optional. The user can still select the face.
+          } finally {
+            window.clearTimeout(timeout);
+          }
+        }
+      } finally {
+        running = false;
+      }
+    };
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement;
+        const face = byKey.get(element.dataset.faceId + ":" + element.dataset.faceReference);
+        if (!face) continue;
+        const key = verifiedFaceCountKey(face);
+        if (entry.isIntersecting) visible.set(key, face);
+        else visible.delete(key);
+      }
+      void pump();
+    }, { root: grid.closest("aside"), threshold: 0.05 });
+    grid.querySelectorAll("[data-face-id]").forEach(element => observer.observe(element));
+    return () => {
+      stopped = true;
+      controller?.abort();
+      observer.disconnect();
+    };
+  }, [faceCountRevision, faces, faceSheetOpen, faceReady, faceBusy, faceListLoading, faceProgressStale,
+    advancedFaceSearchEnabled, collection?._id, apiBase]);
 
   // Refresh as soon as a completed scan changes the authoritative revision,
   // without waiting for the whole gallery or interrupting an active search.
@@ -2390,9 +2480,9 @@ export function PublicGallery({
               </p>
             )}
             {faces.length > 0 && <p className="mt-4 text-xs leading-5 text-[#777]">
-              Select a group to see its verified photo matches. Unselected cards show indexed group candidates; the selected card shows its latest verified count.
+              Select a face to see matching photos across all sets. Counts are verified before they appear.
             </p>}
-            <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
+            <div ref={faceGridRef} className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
               {(faceProgress?.status === "preparing" ? [] : faces).map((face) => (
                 <PublicFaceOption
                   key={face.id + ":" + face.reference + ":" + face.imageUrl}
@@ -2400,8 +2490,11 @@ export function PublicGallery({
                   label={face.label}
                   box={face.box}
                   photoCount={face.photoCount}
+                  faceId={face.id}
+                  reference={face.reference}
                   selected={selectedFace?.id === face.id && selectedFace?.reference === face.reference}
-                  lastSearchCount={selectedFace?.id === face.id && selectedFace?.reference === face.reference && faceMatchThreshold !== null && faceResults !== null && !faceBusy ? faceResults.length : undefined}
+                  lastSearchCount={selectedFace?.id === face.id && selectedFace?.reference === face.reference && faceMatchThreshold !== null && faceResults !== null && !faceBusy
+                    ? faceResults.length : verifiedCounts[verifiedFaceCountKey(face)]}
                   disabled={faceBusy || !faceReady}
                   onSelect={() => void filterBySavedFace(face)}
                 />

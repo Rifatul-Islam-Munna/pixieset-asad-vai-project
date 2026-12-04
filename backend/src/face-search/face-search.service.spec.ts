@@ -313,6 +313,61 @@ describe('Face-search accuracy safeguards', () => {
     expect(qdrant.search.mock.calls[1][1].filter.must).toContainEqual({ key: 'personId', match: { value: 'group-a' } });
   });
 
+  it('recovers independently corroborated group members without admitting conflicting or foreign points', async () => {
+    const { service, internals, qdrant } = setup({ FACE_MATCH_SIMILARITY: '0.62', FACE_MATCH_MIN_SIMILARITY: '0.62' });
+    const selected = { id: 'selected', vector: basis(), payload: { collectionId: galleryId, imageId: 'selected-photo', box, personId: 'group-a' } };
+    const point = (id: string, score: number, personId = 'group-a', collectionId = galleryId) => ({
+      ...hit(id, score, collectionId), payload: { ...hit(id, score, collectionId).payload, personId },
+    });
+    qdrant.retrieve.mockImplementation(async (namespace: string) => namespace.endsWith('__groups_v1')
+      ? [internals.groupVectorPoint('person', galleryId, 'group-a', unitWithScore(.8))]
+      : [selected]);
+    const anchors = [point('anchor-a', .8), point('anchor-b', .75)];
+    qdrant.search.mockImplementation(async (_namespace: string, request: any) =>
+      request.filter.must.some((item: any) => item.key === 'personId') ? [] : anchors);
+    qdrant.scroll.mockResolvedValue({ points: [
+      point('recovered', .53), point('conflicting', .4),
+      point('foreign-group', .53, 'group-b'), point('foreign-gallery', .53, 'group-a', 'other-gallery'),
+      { ...point('bad-vector', .53), vector: basis(-1) },
+      point('anchor-a', .8),
+    ] });
+    const result = await service.searchCollectionByFaceId(galleryId, selected.id);
+    expect(result.images.map(image => image._id).sort()).toEqual(['anchor-a', 'anchor-b', 'recovered', 'selected-photo']);
+    expect(result.images.every(image => image.faceScore >= .62)).toBe(true);
+    expect(qdrant.scroll.mock.calls[0][1].filter.must).toEqual([
+      { key: 'collectionId', match: { value: galleryId } }, { key: 'personId', match: { value: 'group-a' } },
+    ]);
+    const count = await service.countCollectionByFaceId(galleryId, selected.id, internals.faceReference(selected));
+    expect(count.count).toBe(result.images.length);
+    expect(count).not.toHaveProperty('images');
+    expect(count.matching).toEqual(result.matching);
+  });
+
+  it('does not count duplicate faces from one photo as independent corroboration', async () => {
+    const { service, qdrant } = setup({ FACE_MATCH_SIMILARITY: '0.62', FACE_MATCH_MIN_SIMILARITY: '0.62' });
+    const chosen = { id: 'selected', vector: basis(), payload: { collectionId: galleryId, imageId: 'selected-photo', box, personId: 'group-a' } };
+    qdrant.retrieve.mockResolvedValueOnce([chosen]).mockResolvedValueOnce([]);
+    const anchor = { ...hit('anchor', .8), payload: { ...hit('anchor', .8).payload, personId: 'group-a' } };
+    qdrant.search.mockResolvedValue([anchor, { ...anchor, id: 'duplicate' }]);
+    const result = await service.searchCollectionByFaceId(galleryId, chosen.id);
+    expect(result.count).toBe(2);
+    expect(qdrant.scroll).not.toHaveBeenCalled();
+  });
+
+  it('requires the centroid for extended-floor recovery and two direct anchors for every new photo', async () => {
+    const { internals, qdrant } = setup({ FACE_MATCH_SIMILARITY: '0.62', FACE_MATCH_MIN_SIMILARITY: '0.62' });
+    const point = (id: string, score: number) => ({ ...hit(id, score), payload: { ...hit(id, score).payload, personId: 'group-a' } });
+    qdrant.scroll.mockResolvedValue({ points: [point('near', .57), point('extended', .53)] });
+    const anchors = [{ imageId: 'a', vector: unitWithScore(.75), score: .75 }, { imageId: 'b', vector: unitWithScore(.8), score: .8 }];
+    const matches = new Map<string, number>();
+    await internals.recoverGroupMatches(galleryId, basis(), { personKey: 'group-a' }, anchors, matches, .62, 100);
+    expect([...matches.keys()]).toEqual(['near']);
+    const weakSecond = [{ ...anchors[0] }, { imageId: 'c', vector: basis(0, -1), score: .8 }];
+    const noMatches = new Map<string, number>();
+    await internals.recoverGroupMatches(galleryId, basis(), { personKey: 'group-a', vector: unitWithScore(.8) }, weakSecond, noMatches, .62, 100);
+    expect(noMatches.size).toBe(0);
+  });
+
   it('does not expand the search when the stored group reference conflicts with the chosen crop', async () => {
     const { service, internals, qdrant } = setup();
     qdrant.retrieve.mockResolvedValueOnce([{ id: 'chosen', vector: basis(), payload: { collectionId: galleryId, imageId: 'photo', box, personId: 'p' } }])
