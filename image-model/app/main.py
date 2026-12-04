@@ -26,11 +26,14 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 from insightface.app import FaceAnalysis
 
+from .model_precision import configure_model_precision
+
 
 @dataclass(frozen=True)
 class Settings:
     model_name: str = os.getenv("MODEL_NAME", "buffalo_s")
     model_root: str = os.getenv("MODEL_ROOT", "/models")
+    model_precision: str = os.getenv("MODEL_PRECISION", "fp16").strip().lower()
     detection_size: int = int(os.getenv("DETECTION_SIZE", "960"))
     detection_threshold: float = float(os.getenv("DETECTION_THRESHOLD", "0.20"))
     worker_count: int = int(os.getenv("WORKER_COUNT", "1"))
@@ -379,6 +382,8 @@ async def analyze_content(content: bytes) -> dict[str, Any]:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global face_apps, worker_queue, request_gate
+    if SETTINGS.model_precision not in {"fp16", "fp32"}:
+        raise ValueError("MODEL_PRECISION must be fp16 or fp32")
     Path(SETTINGS.model_root).mkdir(parents=True, exist_ok=True)
     try:
         if SETTINGS.process_nice > 0:
@@ -410,6 +415,9 @@ async def lifespan(_: FastAPI):
             providers=["CPUExecutionProvider"],
             sess_options=session_options,
         )
+        # FP16 graphs keep FP32 I/O for InsightFace and the vector API. ONNX
+        # Runtime promotes unsupported CPU operations to FP32 during execution.
+        configure_model_precision(app, SETTINGS.model_precision, session_options)
         app.prepare(
             ctx_id=-1,
             det_thresh=SETTINGS.detection_threshold,
@@ -436,6 +444,9 @@ def health() -> dict[str, Any]:
         "ok": bool(face_apps),
         "model": SETTINGS.model_name,
         "provider": "CPUExecutionProvider",
+        "modelPrecision": SETTINGS.model_precision,
+        "modelIoPrecision": "fp32",
+        "cpuFp32Fallback": SETTINGS.model_precision == "fp16",
         "workers": len(face_apps),
         "ortThreads": SETTINGS.ort_threads,
         "requestConcurrency": SETTINGS.request_concurrency,

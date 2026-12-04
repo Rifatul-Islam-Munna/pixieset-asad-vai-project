@@ -8,6 +8,9 @@ This container exposes one private HTTP endpoint that receives an image and retu
 - Default host URL: `http://127.0.0.1:8010`
 - Auth header: `x-api-key: <API_KEY>`
 - Default model: `buffalo_s` (keeps the existing embeddings compatible; changing model weights requires a separate index migration)
+- Default precision: `MODEL_PRECISION=fp16` for both detector and embedder. Converted ONNX files are cached under each downloaded model's `.fp16-v1/` directory; the original FP32 files are preserved. The cache is keyed by the original file's SHA-256, so updated weights are converted again.
+- CPU execution keeps FP32 inputs/outputs and lets ONNX Runtime promote unsupported FP16 operations to FP32. This is FP16 model storage with CPU fallback, not a promise of native FP16 inference, lower runtime RAM, or faster execution. `/health` reports `modelPrecision`, `modelIoPrecision`, and `cpuFp32Fallback`. Set `MODEL_PRECISION=fp32` to load the original graphs.
+- The recognition input remains the model's required `112x112` aligned face crop; it is independent of the detector resolution.
 - Default detector: `960x960`, tiled group scan, mirror scan for side-face recovery
 - Low-pressure defaults: one inference worker (no duplicate model RAM), OS nice priority, short CPU yields between scans
 - Large queues use the direct URL endpoint plus a shorter Nest background gap; opening Face Filter prioritizes that gallery without increasing inference concurrency
@@ -28,7 +31,7 @@ docker compose up -d --build
 docker compose logs -f insightface-vector-api
 ```
 
-The first start downloads the model into the named Docker volume. It must have outgoing internet access once. Subsequent starts use the persisted files.
+The first start downloads the model into the named Docker volume and converts the active detector and recognition graphs to FP16. It must have outgoing internet access once. Subsequent starts use the persisted files. Compare representative face matches before deploying a precision change; FP16 can slightly change embeddings and scores.
 
 ## Test locally on the VPS
 

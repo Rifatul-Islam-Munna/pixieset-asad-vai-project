@@ -8,6 +8,8 @@ services:
       # Changing model weights requires a separate, rebuilt face index.
       MODEL_NAME: buffalo_s
       MODEL_ROOT: /models
+      # FP16 weights/graphs; unsupported CPU operations run through FP32 casts.
+      MODEL_PRECISION: fp16
 
       # Bigger detector + mirror/tile scans catch more small and side faces in group photos.
       DETECTION_SIZE: "960"
