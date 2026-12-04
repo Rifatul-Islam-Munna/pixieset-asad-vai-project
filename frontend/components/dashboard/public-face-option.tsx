@@ -55,7 +55,7 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, onSele
         )}
       </span>
       <span className="text-xs font-bold" title="Indexed group size; the verified search count is shown after selection">
-        {photoCount.toLocaleString()} {photoCount === 1 ? "grouped photo" : "grouped photos"}
+        {photoCount.toLocaleString()} {photoCount === 1 ? "photo" : "grouped photos"}
       </span>
     </button>
   );

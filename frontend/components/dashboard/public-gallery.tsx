@@ -32,6 +32,8 @@ import {
 } from "@/components/ui/image-watermark-overlay";
 import { usePublicGalleryFavorites } from "./public-gallery-favorites";
 import { PublicFaceOption } from "./public-face-option";
+import { FaceIndexProgressBar } from "./face-index-progress";
+import { validFaceIndexProgress, type FaceIndexProgress } from "@/lib/face-index-progress";
 
 type PublicImage = {
   _id: string;
@@ -421,6 +423,15 @@ export function PublicGallery({
     setFaceResults(null);
     setFaceMatchThreshold(null);
     setFaces([]);
+    facePageCursorRef.current = undefined;
+    faceProgressRef.current = null;
+    setFacePageCursor(undefined);
+    setFaceNextCursor(null);
+    setFaceLegacyLimited(false);
+    setFaceMinPhotos(1);
+    setFaceProgress(null);
+    setFaceProgressStale(false);
+    setFaceReady(true);
     setFaceError("");
     setFaceBusy(false);
     setFaceListLoading(false);
@@ -455,13 +466,16 @@ export function PublicGallery({
   const faceListInFlightRef = useRef<AbortController | null>(null);
   const [faceListLoading, setFaceListLoading] = useState(false);
   const [faces, setFaces] = useState<PublicFace[]>([]);
-  const [facesIndexing, setFacesIndexing] = useState(false);
+  const facePageCursorRef = useRef<string | undefined>(undefined);
+  const [facePageCursor, setFacePageCursor] = useState<string | undefined>(undefined);
+  const [faceNextCursor, setFaceNextCursor] = useState<string | null>(null);
+  const [faceLegacyLimited, setFaceLegacyLimited] = useState(false);
+  const [faceMinPhotos, setFaceMinPhotos] = useState(1);
+  const faceProgressRef = useRef<FaceIndexProgress | null>(null);
   const [faceReady, setFaceReady] = useState(true);
-  const [faceMissingImages, setFaceMissingImages] = useState(0);
-  const [faceTotalImages, setFaceTotalImages] = useState(0);
-  const [faceIndexedImages, setFaceIndexedImages] = useState(0);
-  const [faceRetryingImages, setFaceRetryingImages] = useState(0);
-  const [faceFailedImages, setFaceFailedImages] = useState(0);
+  const [faceProgress, setFaceProgress] = useState<FaceIndexProgress | null>(null);
+  const [faceProgressStale, setFaceProgressStale] = useState(false);
+  const facesIndexing = faceProgress?.indexing ?? true;
   const [faceSheetOpen, setFaceSheetOpen] = useState(false);
   const [shareNotice, setShareNotice] = useState("");
   const [readyDownloadUrl, setReadyDownloadUrl] = useState("");
@@ -1205,9 +1219,10 @@ export function PublicGallery({
     if (index <= 0) return slideshowAutoLoop ? visibleImages.length - 1 : 0;
     return index - 1;
   });
-  const loadFaces = async (force = false, openSheet = true) => {
+  const loadFaces = async (force = false, openSheet = true, pageCursor: string | null = openSheet ? null : facePageCursorRef.current ?? null) => {
     if (openSheet) setFaceSheetOpen(true);
-    if (faceSearchInFlightRef.current || faceListInFlightRef.current) return;
+    const collectionId = collection?._id;
+    if (!collectionId || faceSearchInFlightRef.current || faceListInFlightRef.current) return;
     const controller = new AbortController();
     faceListInFlightRef.current = controller;
     setFaceListLoading(true);
@@ -1215,16 +1230,18 @@ export function PublicGallery({
     const timeout = window.setTimeout(() => controller.abort(), 20000);
     try {
       const response = await fetch(
-        `${apiBase}/public/face-search/${encodeURIComponent(galary)}/faces`,
+        apiBase + "/public/face-search/" + encodeURIComponent(collectionId) + "/faces" +
+          (pageCursor ? "?cursor=" + encodeURIComponent(pageCursor) : ""),
         { cache: "no-store", signal: controller.signal },
       );
       const payload = await response.json().catch(() => null);
       if (faceListInFlightRef.current !== controller) return;
       if (!response.ok) throw new Error(payload?.message ?? "Could not load the face list.");
+      if (String(payload?.data?.collectionId) !== String(collectionId)) throw new Error("The returned face progress belongs to a different gallery. Retrying...");
       const ready = payload?.data?.ready !== false;
-      const missingImages = Math.max(0, Number(payload?.data?.missingImages ?? 0));
-      const totalImages = Math.max(0, Number(payload?.data?.totalImages ?? 0));
-      const indexedImages = Math.max(0, Number(payload?.data?.indexedImages ?? Math.max(0, totalImages - missingImages)));
+      const currentProgress = faceProgressRef.current;
+      // A previous job's response must not restore cards after a restart.
+      if (currentProgress && String(currentProgress.requestedAt || "") !== String(payload?.data?.requestedAt || "")) return;
       const nextFaces: PublicFace[] = Array.isArray(payload?.data?.faces)
         ? payload.data.faces.filter((face: PublicFace) =>
             typeof face.id === "string" && typeof face.reference === "string" && Boolean(face.reference && face.imageUrl && face.box))
@@ -1232,20 +1249,22 @@ export function PublicGallery({
       if (ready && payload?.data?.faces?.length && !nextFaces.length) {
         throw new Error("The face list needs to be refreshed by the updated backend.");
       }
+      setFaceError("");
       setFaceReady(ready);
-      setFaceMissingImages(missingImages);
-      setFaceTotalImages(totalImages);
-      setFaceIndexedImages(indexedImages);
-      setFaceRetryingImages(Math.max(0, Number(payload?.data?.retryingImages ?? 0)));
-      setFaceFailedImages(Math.max(0, Number(payload?.data?.failedImages ?? 0)));
-      // Keep the selector uncluttered even during a rolling backend deployment.
-      setFaces(nextFaces.filter(face => Number(face.photoCount) >= 2));
-      setFacesIndexing(Boolean(payload?.data?.indexing) || !ready);
+      if (ready) {
+        const minimum = Math.max(1, Number(payload?.data?.minPhotos) || 1);
+        setFaceMinPhotos(minimum);
+        setFaces(nextFaces.filter(face => Number(face.photoCount) >= minimum));
+        facePageCursorRef.current = pageCursor ?? undefined;
+        setFacePageCursor(pageCursor ?? undefined);
+        setFaceNextCursor(typeof payload?.data?.nextCursor === "string" ? payload.data.nextCursor : null);
+        setFaceLegacyLimited(payload?.data?.legacyLimited === true);
+      }
+
     } catch (error) {
       if (faceListInFlightRef.current !== controller) return;
-      setFaces([]);
+      // Retain the last successful snapshot while the server is busy.
       setFaceReady(false);
-      setFacesIndexing(true);
       setFaceError(controller.signal.aborted ? "Face list took too long. Retrying..." : error instanceof Error ? error.message : "Could not load faces.");
     } finally {
       window.clearTimeout(timeout);
@@ -1325,7 +1344,7 @@ export function PublicGallery({
     // represents the face shown in the card, even during a gallery re-index.
     return runFaceSearch(
       (signal) => fetch(
-        `${apiBase}/public/face-search/${encodeURIComponent(galary)}/faces/${encodeURIComponent(face.id)}?reference=${encodeURIComponent(face.reference)}`,
+        `${apiBase}/public/face-search/${encodeURIComponent(collection?._id || galary)}/faces/${encodeURIComponent(face.id)}?reference=${encodeURIComponent(face.reference)}`,
         { cache: "no-store", signal },
       ), 30000, true,
     );
@@ -1336,27 +1355,75 @@ export function PublicGallery({
       const uploadFile = await compressFaceSearchImage(file).catch(() => file);
       const formData = new FormData();
       formData.append("file", uploadFile);
-      return fetch(`${apiBase}/public/face-search/${encodeURIComponent(galary)}`, {
+      return fetch(`${apiBase}/public/face-search/${encodeURIComponent(collection?._id || galary)}`, {
         method: "POST", body: formData, signal, cache: "no-store",
       });
     }, 150000, false);
   };
 
-  useEffect(() => {
-    if (!advancedFaceSearchEnabled || !collection?._id) return;
-    const timer = window.setTimeout(() => {
-      void loadFaces(true, false);
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [advancedFaceSearchEnabled, collection?._id]);
 
   useEffect(() => {
-    if (!faceSheetOpen || !facesIndexing) return;
+    const collectionId = collection?._id;
+    if (!faceSheetOpen || !advancedFaceSearchEnabled || !collectionId) return;
+    let stopped = false;
+    let timer: number | undefined;
+    let controller: AbortController | undefined;
+    const refresh = async () => {
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller?.abort(), 12000);
+      let delay = 2000;
+      try {
+        const response = await fetch(apiBase + "/public/face-search/" + encodeURIComponent(collectionId) + "/progress", {
+          cache: "no-store", signal: controller.signal,
+        });
+        const payload = await response.json();
+        if (!response.ok || !validFaceIndexProgress(payload?.data, collectionId)) throw new Error("Progress unavailable");
+        if (stopped) return;
+        const previous = faceProgressRef.current;
+        const newRun = previous && String(previous.requestedAt || "") !== String(payload.data.requestedAt || "");
+        if (newRun || (payload.data.status === "preparing" && previous?.status !== "preparing")) {
+          faceListInFlightRef.current?.abort();
+          faceListInFlightRef.current = null;
+          setFaceListLoading(false);
+          facePageCursorRef.current = undefined;
+          setFacePageCursor(undefined);
+          setFaceNextCursor(null);
+          setFaces([]);
+        }
+        faceProgressRef.current = payload.data;
+        setFaceProgress(payload.data);
+        setFaceProgressStale(false);
+        delay = payload.data.indexing ? 2000 : 3000;
+      } catch {
+        if (!stopped) setFaceProgressStale(true);
+      } finally {
+        window.clearTimeout(timeout);
+        if (!stopped) timer = window.setTimeout(refresh, delay);
+      }
+    };
+    void refresh();
+    return () => {
+      stopped = true;
+      controller?.abort();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [faceSheetOpen, advancedFaceSearchEnabled, collection?._id, apiBase]);
+
+  // Refresh as soon as a completed scan changes the authoritative revision,
+  // without waiting for the whole gallery or interrupting an active search.
+  useEffect(() => {
+    if (!faceSheetOpen || !advancedFaceSearchEnabled || !collection?._id || faceProgress?.status === "preparing") return;
+    void loadFaces(true, false);
+  }, [faceSheetOpen, advancedFaceSearchEnabled, collection?._id, faceProgress?.requestedAt, faceProgress?.indexedImages, faceProgress?.lastIndexedAt, faceProgress?.status]);
+
+  // A bounded fallback refresh also covers missed revisions and transient errors.
+  useEffect(() => {
+    if (!faceSheetOpen || !advancedFaceSearchEnabled || !collection?._id) return;
     const timer = window.setInterval(() => {
-      void loadFaces(true, false);
-    }, 5000);
+      if (faceProgressRef.current?.status !== "preparing") void loadFaces(true, false);
+    }, facesIndexing ? 2500 : 10000);
     return () => window.clearInterval(timer);
-  }, [faceSheetOpen, facesIndexing]);
+  }, [faceSheetOpen, facesIndexing, advancedFaceSearchEnabled, collection?._id]);
 
   useEffect(() => {
     if (!shareNotice) return;
@@ -2182,7 +2249,7 @@ export function PublicGallery({
                 <X className="size-4" />
               </button>
             </div>
-            {(faceBusy || faceListLoading) && (
+            {(faceBusy || (faceListLoading && !faces.length)) && (
               <div className="mt-7 flex items-center gap-2 text-sm font-medium text-[#666]">
                 <Loader2 className="size-4 animate-spin" />
                 {faceBusy ? "Finding matching photos..." : "Loading faces..."}
@@ -2204,64 +2271,38 @@ export function PublicGallery({
                 </p>
               </div>
             )}
-            {faceReady && facesIndexing && !faceBusy && (
-              <div className="mt-6 rounded-xl border border-black/5 bg-[#f6f6f4] px-4 py-4">
-                <div className="flex items-center justify-between gap-3 text-sm font-semibold text-[#555]">
-                  <span>
-                    {faceTotalImages > 0
-                      ? `${faceIndexedImages.toLocaleString()} / ${faceTotalImages.toLocaleString()} photos scanned`
-                      : "Scanning photos in the background"}
-                  </span>
-                  <span className="shrink-0 text-xs text-[#777]">
-                    {faceMissingImages.toLocaleString()} remaining
-                  </span>
-                </div>
-                {faceTotalImages > 0 && (
-                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-black/10">
-                    <div
-                      className="h-full rounded-full bg-[#6337d8] transition-[width] duration-500"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.max(2, (faceIndexedImages / faceTotalImages) * 100),
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                )}
-                <p className="mt-3 text-xs leading-5 text-[#777]">
-                  {faces.length > 0
-                    ? `${faces.length} ${faces.length === 1 ? "person" : "people"} found so far. You can use ${faces.length === 1 ? "this face" : "these faces"} now while the rest continue indexing.`
-                    : "People will appear here once they are grouped in at least two photos."}
-                </p>
-                {faceRetryingImages > 0 && (
-                  <p className="mt-1 text-xs leading-5 text-amber-700">
-                    {faceRetryingImages.toLocaleString()} photo{faceRetryingImages === 1 ? "" : "s"} waiting for an automatic retry
-                    {faceFailedImages > faceRetryingImages
-                      ? ` · ${faceFailedImages.toLocaleString()} have had at least one temporary failure`
-                      : ""}.
-                  </p>
-                )}
-              </div>
-            )}
+            <div className="mt-6 rounded-xl border border-black/5 bg-[#f6f6f4] px-4 py-4">
+              {faceProgress ? <FaceIndexProgressBar progress={faceProgress} stale={faceProgressStale} scanned /> :
+                <p className="text-xs text-[#777]">{faceProgressStale ? "Progress unavailable. Retrying..." : "Loading indexing progress..."}</p>}
+              {facesIndexing && <p className="mt-3 text-xs leading-5 text-[#777]">
+                {faceProgress?.status === "preparing" ? "Preparing the new index." : faces.length > 0
+                  ? "Available groups will refresh while the remaining photos are indexed."
+                  : faceMinPhotos === 1 ? "Usable faces appear as each photo finishes indexing." : "Face groups appear after at least " + faceMinPhotos + " photos."}
+              </p>}
+            </div>
             {faceReady && !faceBusy && !faceListLoading && !faces.length && !facesIndexing && !faceError && (
               <p className="mt-8 text-sm leading-6 text-[#666]">
-                No people grouped in at least two photos yet.
+                {faceNextCursor ? "No usable face previews on this page. Open older faces." : "No usable face previews found yet."}
               </p>
             )}
             <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
-              {faces.map((face) => (
+              {(faceProgress?.status === "preparing" ? [] : faces).map((face) => (
                 <PublicFaceOption
                   key={face.id + ":" + face.reference + ":" + face.imageUrl}
                   src={imageSrc(face.imageUrl)}
                   label={face.label}
                   box={face.box}
                   photoCount={face.photoCount}
-                  disabled={faceBusy || faceListLoading || !faceReady}
+                  disabled={faceBusy || !faceReady}
                   onSelect={() => void filterBySavedFace(face)}
                 />
               ))}
             </div>
+            {(facePageCursor || faceNextCursor) && <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+              <Button size="sm" variant="outline" disabled={!facePageCursor || faceListLoading || faceBusy} onClick={() => void loadFaces(false, false, null)}>Latest faces</Button>
+              <Button size="sm" variant="outline" disabled={!faceNextCursor || faceListLoading || faceBusy} onClick={() => void loadFaces(false, false, faceNextCursor)}>Older faces <ChevronRight className="size-4" /></Button>
+            </div>}
+            {faceLegacyLimited && <p className="mt-4 text-xs leading-5 text-[#777]">This older index has a limited face preview. The photographer can re-index the collection to restore all pages.</p>}
           </aside>
         </div>
       )}

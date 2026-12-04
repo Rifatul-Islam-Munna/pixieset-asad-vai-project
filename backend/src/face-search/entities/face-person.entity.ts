@@ -54,3 +54,6 @@ FacePersonSchema.index({ userId: 1, identityKey: 1 });
 FacePersonSchema.index({ collectionId: 1, identityKey: 1 });
 FacePersonSchema.index({ collectionId: 1, imageCount: -1, faceCount: -1 });
 FacePersonSchema.index({ collectionId: 1, representativeFaceId: 1 });
+
+// Stable newest-first sidebar keyset pagination within one gallery.
+FacePersonSchema.index({ collectionId: 1, _id: -1 });

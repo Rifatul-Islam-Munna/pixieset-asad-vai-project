@@ -463,6 +463,11 @@ async def faces_from_url(payload: SourceUrlRequest) -> dict[str, Any]:
     # The inference queue below still controls actual model concurrency.
     if request_gate is None:
         raise HTTPException(status_code=503, detail="Face model is not ready")
+    request_started = time.perf_counter()
     async with request_gate:
+        fetch_started = time.perf_counter()
         content = await asyncio.to_thread(fetch_source_url, payload.url)
-        return await analyze_content(content)
+        fetched = time.perf_counter()
+        result = await analyze_content(content)
+        LOGGER.info("Face URL request: gate=%.2fs sourceFetch=%.2fs bytes=%d total=%.2fs", fetch_started - request_started, fetched - fetch_started, len(content), time.perf_counter() - request_started)
+        return result

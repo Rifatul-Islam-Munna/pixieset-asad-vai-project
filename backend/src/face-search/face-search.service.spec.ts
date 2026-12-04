@@ -139,8 +139,74 @@ describe('Face-search accuracy safeguards', () => {
     })]);
   });
 
-  it('shows only groups indexed in at least two distinct photos, without rescanning single-photo groups', async () => {
-    const { service, internals, qdrant, facePersonModel } = setup();
+  it('invalidates another worker cached face list as soon as indexing advances', async () => {
+    const { service, internals, facePersonModel } = setup();
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
+    const progress = jest.spyOn(internals, 'collectionFaceIndexProgress')
+      .mockResolvedValue({ totalImages: 274, indexedImages: 3, missingImages: 271, retryingImages: 0, failedImages: 0 });
+    internals.cacheFaceSidebar(galleryId, { collectionId: galleryId, totalImages: 274, indexedImages: 0, missingImages: 274, faces: [], count: 0, ready: true, indexing: true });
+    const query = { sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) };
+    facePersonModel.find.mockReturnValue(query);
+    const result = await service.listCollectionFaces(galleryId);
+    expect(result).toMatchObject({ totalImages: 274, indexedImages: 3, missingImages: 271 });
+    expect(progress).toHaveBeenCalledWith(galleryId);
+    expect(facePersonModel.find).toHaveBeenCalledTimes(1);
+    await service.listCollectionFaces(galleryId);
+    expect(facePersonModel.find).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a progress count failure rather than inventing zero scanned photos', async () => {
+    const { internals, imageModel } = setup();
+    (imageModel as any).aggregate = jest.fn(() => ({
+      option: jest.fn().mockReturnThis(), exec: jest.fn().mockRejectedValue(new Error('database timeout')),
+    }));
+    await expect(internals.collectionFaceIndexProgress(galleryId)).rejects.toThrow('Face indexing progress is temporarily unavailable');
+  });
+
+  it('reports a fresh zero snapshot immediately when a new run is preparing, not the old completed count', async () => {
+    const { internals } = setup();
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({
+      totalImages: 274, indexedImages: 274, missingImages: 0, retryingImages: 0, failedImages: 0,
+    });
+    const requestedAt = new Date();
+    const result = await internals.faceProgressSnapshot({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requestedAt });
+    expect(result).toMatchObject({ collectionId: galleryId, totalImages: 274, indexedImages: 0, missingImages: 274, status: 'preparing', requestedAt, indexing: true });
+  });
+
+  it('uses one collection-scoped aggregate for both public and owner progress, without querying faces', async () => {
+    const { service, internals, imageModel, facePersonModel } = setup();
+    const row = { totalImages: 274, indexedImages: 5, retryingImages: 1, failedImages: 1 };
+    (imageModel as any).aggregate = jest.fn(() => ({
+      option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([row]),
+    }));
+    const collection = { _id: galleryId, faceReindexStatus: 'processing', faceReindexRequestedAt: new Date() };
+    internals.assertCollectionFeature.mockResolvedValue(collection);
+    internals.collectionModel.findOne = jest.fn(() => ({
+      select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(collection),
+    }));
+    const publicProgress = await service.getPublicFaceIndexProgress(galleryId);
+    const ownerProgress = await service.getCollectionFaceReindexStatus('owner-a', galleryId);
+    expect(publicProgress).toMatchObject({ indexedImages: 5, missingImages: 269, indexing: true });
+    expect(ownerProgress).toMatchObject(publicProgress);
+    expect(facePersonModel.find).not.toHaveBeenCalled();
+    const pipeline = (imageModel as any).aggregate.mock.calls[0][0];
+    expect(pipeline[0]).toEqual({ $match: { collectionId: galleryId, mediaType: { $ne: 'video' } } });
+    expect(JSON.stringify(pipeline[1].$group.indexedImages)).not.toContain('faceCount');
+  });
+
+  it('resolves a collection ID directly instead of matching an ambiguous slug', async () => {
+    const { internals } = setup();
+    const id = '123456789012345678901234';
+    internals.collectionModel.findOne = jest.fn(() => ({
+      select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue({ _id: id }),
+    }));
+    await internals.findCollection(id);
+    expect(internals.collectionModel.findOne).toHaveBeenCalledWith({ _id: id });
+  });
+
+  it('supports an optional two-photo minimum without rescanning single-photo groups', async () => {
+    const { service, internals, qdrant, facePersonModel } = setup({ FACE_SIDEBAR_MIN_PHOTOS: '2' });
     internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
     jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 3, indexedImages: 3, missingImages: 0 });
     const group = (key: string, imageIds: string[], imageCount: number) => ({
@@ -152,7 +218,7 @@ describe('Face-search accuracy safeguards', () => {
       group('repeated-index', ['photo-2', 'photo-2'], 8),
       group('pair', ['photo-1', 'photo-3'], 2),
     ];
-    const query = { sort: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(people) };
+    const query = { sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(people) };
     facePersonModel.find.mockReturnValue(query);
     qdrant.retrieve.mockResolvedValue([{ id: 'pair-face', payload: { collectionId: galleryId, imageId: 'photo-1', personId: 'pair', box } }]);
     qdrant.scroll = jest.fn();
@@ -171,11 +237,11 @@ describe('Face-search accuracy safeguards', () => {
     expect(qdrant.scroll).not.toHaveBeenCalled();
   });
 
-  it('applies the same minimum of two distinct photos to legacy vector groups', async () => {
-    const { service, internals, qdrant, facePersonModel } = setup();
+  it('applies the configured minimum to legacy vector groups', async () => {
+    const { service, internals, qdrant, facePersonModel } = setup({ FACE_SIDEBAR_MIN_PHOTOS: '2' });
     internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
     jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 3, indexedImages: 3, missingImages: 0 });
-    facePersonModel.find.mockReturnValue({ sort: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) });
+    facePersonModel.find.mockReturnValue({ sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]) });
     const point = (id: string, personId: string, imageId: string) => ({ id, payload: { collectionId: galleryId, imageId, personId, box } });
     qdrant.scroll = jest.fn().mockResolvedValue({ points: [
       point('one-a', 'one', 'photo-1'), point('one-b', 'one', 'photo-1'),
@@ -184,6 +250,68 @@ describe('Face-search accuracy safeguards', () => {
     const result = await service.listCollectionFaces(galleryId);
     expect(result.faces).toEqual([expect.objectContaining({ id: 'pair-a', photoCount: 2 })]);
     expect(result.count).toBe(1);
+  });
+
+  it('shows a verified one-photo face immediately while the remaining gallery is indexing', async () => {
+    const { service, internals, qdrant, facePersonModel } = setup();
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 100, indexedImages: 1, missingImages: 99 });
+    facePersonModel.find.mockReturnValue({ sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([
+      { personKey: 'single', representativeFaceId: 'first-face', representativeImageId: 'photo-1', imageIds: ['photo-1'], imageCount: 1 },
+    ]) });
+    qdrant.retrieve.mockResolvedValue([{ id: 'first-face', payload: { collectionId: galleryId, imageId: 'photo-1', personId: 'single', box } }]);
+    const result = await service.listCollectionFaces(galleryId);
+    expect(result).toMatchObject({ indexing: true, minPhotos: 1, indexedImages: 1, count: 1 });
+    expect(result.faces).toEqual([expect.objectContaining({ id: 'first-face', photoCount: 1 })]);
+    expect(qdrant.scroll).not.toHaveBeenCalled();
+    expect(qdrant.retrieve).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ with_vector: false, ids: ['first-face'] }));
+  });
+
+  it('bounds sidebar pages and Qdrant reads, using a collection-scoped keyset cursor', async () => {
+    const { service, internals, qdrant, facePersonModel } = setup({ FACE_SIDEBAR_PAGE_SIZE: '16' });
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 100, indexedImages: 100, missingImages: 0 });
+    const rows = Array.from({length: 17}, (_, i) => ({
+      _id: (1000 - i).toString(16).padStart(24, '0'), personKey: 'p' + i, representativeFaceId: 'f' + i, representativeImageId: 'photo-' + i, imageCount: 1,
+    }));
+    const query = { sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(rows) };
+    facePersonModel.find.mockReturnValue(query);
+    qdrant.retrieve.mockResolvedValue(rows.map((row, i) => ({ id: row.representativeFaceId, payload: { collectionId: galleryId, imageId: row.representativeImageId, personId: row.personKey, box } })));
+    const result = await service.listCollectionFaces(galleryId);
+    expect(query.limit).toHaveBeenCalledWith(17);
+    expect(result.faces).toHaveLength(16);
+    expect(result.nextCursor).toBe(rows[15]._id);
+    expect(qdrant.retrieve.mock.calls[0][1].ids).toHaveLength(16);
+    await service.listCollectionFaces(galleryId, result.nextCursor);
+    expect(facePersonModel.find).toHaveBeenLastCalledWith({ collectionId: galleryId, _id: { $lt: rows[15]._id } });
+    await expect(service.listCollectionFaces(galleryId, 'invalid')).rejects.toThrow('Invalid face list cursor');
+  });
+
+  it('writes at most 128 deterministic points per request without duplicating photo URLs', async () => {
+    const { internals, qdrant } = setup();
+    const detections = Array.from({length: 260}, (_, i) => ({ vector: basis(), box, personId: 'p' + i, identityKey: 'i' + i }));
+    jest.spyOn(internals, 'extractFacesFromImageUrl').mockResolvedValue(detections);
+    jest.spyOn(internals, 'assignPersonIds').mockResolvedValue(detections);
+    jest.spyOn(internals, 'deleteImageFaces').mockResolvedValue(undefined);
+    (qdrant as any).upsert = jest.fn().mockResolvedValue({});
+    const image = { _id: 'photo', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/photo.jpg' };
+    expect(await internals.indexImageNow(image)).toBe(260);
+    const calls = (qdrant as any).upsert.mock.calls;
+    expect(calls.map((call: any) => call[1].points.length)).toEqual([128,128,4]);
+    const points = calls.flatMap((call: any) => call[1].points);
+    expect(new Set(points.map((point: any) => point.id)).size).toBe(260);
+    expect(points[0].payload.url).toBeUndefined();
+    expect(points.every((point: any) => point.payload.collectionId === galleryId)).toBe(true);
+  });
+
+  it('does not write new points after a failed stale-vector cleanup', async () => {
+    const { internals, qdrant } = setup();
+    jest.spyOn(internals, 'extractFacesFromImageUrl').mockResolvedValue([{ vector: basis(), box }]);
+    jest.spyOn(internals, 'deleteImageFaces').mockRejectedValue(new Error('Qdrant offline'));
+    const failed = jest.spyOn(internals, 'markFaceIndexFailure').mockResolvedValue(undefined);
+    const assign = jest.spyOn(internals, 'assignPersonIds');
+    expect(await internals.indexImageNow({ _id: 'photo', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/photo.jpg' })).toBe(0);
+    expect(failed).toHaveBeenCalledWith('photo', 'old vector cleanup failed: Qdrant offline');
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('rejects a previously displayed face reference after its point was replaced', async () => {

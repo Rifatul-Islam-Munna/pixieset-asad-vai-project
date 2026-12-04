@@ -110,7 +110,7 @@ For a one-minute manual cooldown, set FACE_REINDEX_COOLDOWN_MINUTES=1 in the Nes
 
 The faster default TILE_MIRROR_SCAN=false skips mirrored tile passes but keeps the normal tile scan and full-image mirror pass. Set true for extra profile-face recovery; measure the tradeoff on representative photos. /health reports the effective precision and batch settings; logs report decode, queue, inference and total scan timing. Actual throughput depends on CPU, image sizes, face count and database latency.
 
-The face selector only displays groups containing at least two distinct indexed photos. Single-photo groups remain indexed and can still be found by face search. Changing the display minimum or search similarity does not require reindexing.
+The face selector shows usable groups from the first successfully indexed photo by default (FACE_SIDEBAR_MIN_PHOTOS=1 in the backend). Set 2 to show only groups appearing in two distinct photos. Progress changes trigger face-page refreshes. Pages contain up to 96 groups by default (FACE_SIDEBAR_PAGE_SIZE), not all vectors. Changing the display minimum does not require reindexing.
 
 These are conservative starting thresholds, not measured accuracy guarantees. The search threshold is slightly lower than the grouping thresholds to retain more genuine matches without allowing loose identity-group merging. Higher values reduce false matches but can split groups or miss genuine matches. Validate with consented, representative gallery examples before deployment.
 

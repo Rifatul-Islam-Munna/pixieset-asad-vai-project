@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
+import { FaceIndexProgressBar } from "@/components/dashboard/face-index-progress";
 import { PageHelp } from "@/components/dashboard/dashboard-help";
 import { collectionMarketingHelp, dashboardHelpForPath } from "@/lib/dashboard-help";
 import { collectionEmailAudience, selectedAudienceEmails, type CollectionAudience, type CollectionCampaignScope } from "@/lib/collection-email-audience";
@@ -13909,7 +13910,6 @@ function CollectionDetailView({
     cooldownMinutes >= 60 && cooldownMinutes % 60 === 0 ? String(cooldownMinutes / 60) + " hour" + (cooldownMinutes === 60 ? "" : "s") :
     String(cooldownMinutes) + " minute" + (cooldownMinutes === 1 ? "" : "s");
   const faceReindexActive = ["preparing", "queued", "processing"].includes(faceReindexStatus);
-  const faceReindexPercent = faceReindexInfo?.totalImages ? Math.min(100, Math.round(faceReindexInfo.indexedImages / faceReindexInfo.totalImages * 100)) : 0;
   const savedPreferences = collectionPreferencesFromGlobal(
     preferenceSettings.data?.data?.[0]?.data as
       Partial<PreferenceSettings> | undefined,
@@ -18349,11 +18349,9 @@ function CollectionDetailView({
                                 : ""}
                               {faceReindexStatusQuery.isError && <button type="button" className="ml-2 underline" onClick={() => void faceReindexStatusQuery.refetch()}>Retry status</button>}
                             </p>
-                            {faceReindexInfo && <div className="mt-4 space-y-2">
-                              <div className="flex items-center justify-between gap-2 text-xs font-semibold"><span>{faceReindexStatus === "preparing" ? "Preparing rebuild..." : faceReindexInfo.indexedImages + " / " + faceReindexInfo.totalImages + " photos indexed"}</span><span>{faceReindexStatus === "preparing" ? "0%" : faceReindexPercent + "%"}</span></div>
-                              <div className="h-2 overflow-hidden rounded-full bg-[#eee]" role="progressbar" aria-label="Face reindex progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={faceReindexStatus === "preparing" ? 0 : faceReindexPercent}><div className="h-full rounded-full bg-[#6337d8] transition-all" style={{ width: (faceReindexStatus === "preparing" ? 0 : faceReindexPercent) + "%" }} /></div>
-                              {faceReindexInfo.retryingImages > 0 && <p className="text-xs text-amber-700">{faceReindexInfo.retryingImages} photos awaiting retry. Failed scans are not counted as indexed.</p>}
-                            </div>}
+                            {faceReindexInfo ? <div className="mt-4">
+                              <FaceIndexProgressBar progress={faceReindexInfo} stale={faceReindexStatusQuery.isError} />
+                            </div> : <p className="mt-3 text-xs text-[#777]">{faceReindexStatusQuery.isError ? "Progress unavailable. Retrying..." : "Loading indexing progress..."}</p>}
                           </div>
                           <Button
                             type="button"
@@ -18370,7 +18368,7 @@ function CollectionDetailView({
                               if (faceReindexActive && !(await confirmAction("Restart this gallery's face re-index? The current scan can finish, then the gallery index will rebuild from the beginning."))) return;
                               try {
                                 const response = await reindexFaces.mutateAsync();
-                                await faceReindexStatusQuery.refetch();
+                                void faceReindexStatusQuery.refetch();
                                 toast.success(
                                   response?.message ??
                                     "Face re-index queued in the background.",

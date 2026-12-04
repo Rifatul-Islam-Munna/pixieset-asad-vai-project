@@ -21,10 +21,16 @@ import { FaceSearchService } from './face-search.service';
 export class FaceSearchController {
   constructor(private readonly faceSearchService: FaceSearchService) {}
 
+  @Get(':collectionId/progress')
+  @Header('Cache-Control', 'private, no-store, max-age=0')
+  async progress(@Param('collectionId') collectionId: string) {
+    return { data: await this.faceSearchService.getPublicFaceIndexProgress(collectionId) };
+  }
+
   @Get(':collectionId/faces')
   @Header('Cache-Control', 'private, no-store')
-  async faces(@Param('collectionId') collectionId: string) {
-    const data = await this.faceSearchService.listCollectionFaces(collectionId);
+  async faces(@Param('collectionId') collectionId: string, @Query('cursor') cursor?: string) {
+    const data = await this.faceSearchService.listCollectionFaces(collectionId, cursor);
     return { data };
   }
 

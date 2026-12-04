@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import type { FaceIndexProgress } from "@/lib/face-index-progress";
 import { customerFacingStorageMessage } from "@/lib/customer-facing-storage-message";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
@@ -342,23 +343,13 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
   const faceReindexStatusQuery = useQuery({
     enabled: Boolean(collectionId) && includeFaceReindexStatus,
     queryKey: ["collections", collectionId, "face-reindex-status"],
-    queryFn: () => GetRequestNormal<ListResponse<{
-      status: "preparing" | "queued" | "processing" | "completed" | "";
-      requestedAt?: string;
+    queryFn: () => GetRequestNormal<ListResponse<FaceIndexProgress & {
       completedAt?: string;
       nextAllowedAt: string | null;
       cooldownMinutes: number;
-      totalImages: number;
-      indexedImages: number;
-      missingImages: number;
-      retryingImages: number;
-      failedImages: number;
-      lastIndexedAt?: string;
     }>>("/collections/" + encodeURIComponent(collectionId || "") + "/face-reindex-status"),
-    refetchInterval: (query) => {
-      const value = query.state.data?.data;
-      return value?.status === "preparing" || value?.status === "queued" || value?.status === "processing" ? 3000 : 10000;
-    },
+    refetchInterval: (query) => query.state.data?.data?.indexing ? 2000 : 3000,
+    refetchOnWindowFocus: true,
     refetchIntervalInBackground: false,
   });
 
@@ -814,7 +805,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     mutationFn: async () => {
       if (!collectionId) throw new Error("Collection is required");
       const [data, error] = await PostRequestAxios<{
-        data: {
+        data: FaceIndexProgress & {
           collectionId: string;
           queued: boolean;
           images: number;
@@ -828,9 +819,14 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: ["collections", collectionId, "face-reindex-status"] });
+    },
+    onSuccess: (response) => {
+      if (response?.data) {
+        queryClient.setQueryData(["collections", collectionId, "face-reindex-status"], { data: response.data });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
     },
   });
 
