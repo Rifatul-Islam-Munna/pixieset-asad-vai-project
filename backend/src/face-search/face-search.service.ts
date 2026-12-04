@@ -64,9 +64,9 @@ const DEFAULT_INSIGHT_COLLECTION = 'album_faces_insightface';
 // v9 forces one slow background rebuild of older face rows so images that
 // were incorrectly marked complete during an image-model/Qdrant outage are retried.
 const FACE_INDEX_VERSION = 9;
-const DEFAULT_MIN_SIDEBAR_PHOTOS = 1;
+const DEFAULT_MIN_SIDEBAR_PHOTOS = 2;
 const MAX_SIDEBAR_PAGE_SIZE = 128;
-const FACE_SEARCH_POLICY_VERSION = 2;
+const FACE_SEARCH_POLICY_VERSION = 3;
 const DEFAULT_FACE_REINDEX_COOLDOWN_MINUTES = 1440;
 
 class FaceSourceFetchError extends Error {}
@@ -1201,7 +1201,7 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   private sidebarMinPhotos() {
-    return Math.floor(this.configNumber('FACE_SIDEBAR_MIN_PHOTOS', DEFAULT_MIN_SIDEBAR_PHOTOS, 1, 10));
+    return Math.floor(this.configNumber('FACE_SIDEBAR_MIN_PHOTOS', DEFAULT_MIN_SIDEBAR_PHOTOS, 2, 10));
   }
 
   private sidebarPageSize() {
@@ -1209,7 +1209,9 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   async listCollectionFaces(collectionIdOrSlug: string, cursor?: string) {
-    if (cursor && !/^[a-f0-9]{24}$/i.test(cursor)) throw new BadRequestException('Invalid face list cursor');
+    if (cursor && (!/^\d{1,9}:[a-f0-9]{24}$/i.test(cursor) || Number(cursor.split(':')[0]) < this.sidebarMinPhotos())) {
+      throw new BadRequestException('Invalid face list cursor');
+    }
     const collection = await this.assertCollectionFeature(collectionIdOrSlug, 'advancedFaceSearch', 'Advanced Face Search');
     const collectionId = String(collection._id);
     const progress = await this.faceProgressSnapshot(collection);
@@ -1247,22 +1249,35 @@ export class FaceSearchService implements OnModuleInit {
     ).catch(() => undefined);
 
     const pageSize = this.sidebarPageSize();
-    const people = await this.facePersonModel.find({
-      collectionId,
-      ...(cursor ? { _id: { $lt: cursor } } : {}),
-    }).sort({ _id: -1 }).limit(pageSize + 1)
-      .select('_id personKey representativeImageId representativeFaceId imageCount imageIds')
-      .maxTimeMS(3000).lean();
+    const boundary = cursor?.split(':');
+    const people = await this.facePersonModel.aggregate<{
+      _id: unknown; personKey: string; representativeFaceId: string;
+      representativeImageId: string; photoCount: number;
+    }>([
+      { $match: { collectionId } },
+      { $project: {
+        personKey: 1, representativeFaceId: 1, representativeImageId: 1,
+        photoCount: { $size: { $setDifference: [{ $ifNull: ['$imageIds', []] }, [null, '']] } },
+        cursorId: { $toString: '$_id' },
+      } },
+      { $match: { photoCount: { $gte: minPhotos }, ...(boundary ? {
+        $or: [
+          { photoCount: { $lt: Number(boundary[0]) } },
+          { photoCount: Number(boundary[0]), cursorId: { $lt: boundary[1] } },
+        ],
+      } : {}) } },
+      { $sort: { photoCount: -1, _id: -1 } },
+      { $limit: pageSize + 1 },
+    ]).option({ maxTimeMS: 5000 }).exec();
     const page = people.slice(0, pageSize);
-    let nextCursor = people.length > pageSize ? String(page[page.length - 1]._id) : null;
+    const last = page[page.length - 1];
+    const nextCursor = people.length > pageSize && last ? String(last.photoCount) + ':' + String(last._id) : null;
     let representatives = page.map(person => ({
       id: String(person.representativeFaceId ?? ''),
       personId: String(person.personKey ?? ''),
       imageId: String(person.representativeImageId ?? ''),
-      photoCount: person.imageIds?.length
-        ? new Set(person.imageIds.filter(Boolean).map(String)).size
-        : Math.max(0, Number(person.imageCount || 0)),
-    })).filter(person => person.photoCount >= minPhotos)
+      photoCount: person.photoCount,
+    })).filter(person => Number.isSafeInteger(person.photoCount) && person.photoCount >= minPhotos)
       .sort((a, b) => b.photoCount - a.photoCount);
     let points: FacePoint[] = [];
     let legacyLimited = false;
@@ -1273,7 +1288,7 @@ export class FaceSearchService implements OnModuleInit {
           ids: ids.slice(offset, offset + 128), with_payload: true, with_vector: false,
         }) as FacePoint[]));
       }
-    } else if (!cursor && !progress.indexing && progress.indexedImages > 0) {
+    } else if (!cursor && !progress.indexing && progress.indexedImages > 0 && !(await this.facePersonModel.exists({ collectionId }))) {
       // Old galleries without Mongo group rows retain a bounded compatibility
       // preview. Never scroll millions of points for a face-panel refresh.
       const grouped = new Map<string, { point: FacePoint; imageIds: Set<string> }>();
@@ -1290,8 +1305,11 @@ export class FaceSearchService implements OnModuleInit {
           const imageId = String(point.payload?.imageId ?? '');
           if (point.payload?.collectionId !== collectionId || !personId || !imageId || !this.faceReference(point)) continue;
           const group = grouped.get(personId);
-          if (group) group.imageIds.add(imageId);
-          else grouped.set(personId, { point, imageIds: new Set([imageId]) });
+          if (group) {
+            group.imageIds.add(imageId);
+            if ((this.representativeQuality(point.payload?.quality) ?? -1) >
+                (this.representativeQuality(group.point.payload?.quality) ?? -1)) group.point = point;
+          } else grouped.set(personId, { point, imageIds: new Set([imageId]) });
         }
         scanned += result.points.length;
         const next = result.next_page_offset ?? undefined;
@@ -1329,19 +1347,31 @@ export class FaceSearchService implements OnModuleInit {
     ])).digest('hex').slice(0, 32);
   }
 
+  private sidebarMinPixels() {
+    return this.configNumber('FACE_SIDEBAR_MIN_FACE_PIXELS', 64, 48, 256);
+  }
+
+  private hasClearPreviewQuality(quality?: FaceQuality) {
+    if (!quality) return false;
+    return Number.isFinite(quality.minPixels) && quality.minPixels >= this.sidebarMinPixels() &&
+      Number.isFinite(quality.confidence) && quality.confidence >= this.configNumber('FACE_SIDEBAR_MIN_CONFIDENCE', 0.75, 0.55, 0.99) &&
+      Number.isFinite(quality.sharpness) && quality.sharpness >= this.configNumber('FACE_SIDEBAR_MIN_SHARPNESS', 70, 35, 1000) &&
+      Number.isFinite(quality.visibleFraction) && quality.visibleFraction >= this.configNumber('FACE_SIDEBAR_MIN_VISIBLE', 0.98, 0.90, 1);
+  }
+
   private hasSidebarFaceDetail(box: NonNullable<NonNullable<FacePoint['payload']>['box']>, image: { width?: number; height?: number; originalObjectKey?: string; metadata?: Record<string, unknown> }, quality?: FaceQuality) {
-    const minPixels = this.configNumber('FACE_SIDEBAR_MIN_FACE_PIXELS', 32, 0, 256);
-    if (quality) return Number.isFinite(quality.minPixels) && quality.minPixels >= minPixels;
+    // Unknown legacy quality is not a guarantee of a clear portrait. Only
+    // measured, eligible representatives are displayed after the upgrade.
+    if (!this.hasClearPreviewQuality(quality)) return false;
     const width = Number(image.width);
     const height = Number(image.height);
-    // Legacy data may not know dimensions; the browser checks actual decoded
-    // preview dimensions as a second safeguard.
+    // When dimensions are missing the browser validates the delivered crop.
     if (!(width > 0 && height > 0)) return true;
     const usesImagor = this.imagorService.isEnabled() && Boolean(image.originalObjectKey || image.metadata?.directUploadObjectKey);
     const viewWidth = this.configNumber('IMAGOR_VIEW_WIDTH', 1800, 1200, 3200);
     const viewHeight = this.configNumber('IMAGOR_VIEW_HEIGHT', 1800, 1200, 3200);
     const scale = usesImagor ? Math.min(1, viewWidth / width, viewHeight / height) : 1;
-    return Math.min(box.width / 100 * width * scale, box.height / 100 * height * scale) >= minPixels;
+    return Math.min(box.width / 100 * width * scale, box.height / 100 * height * scale) >= this.sidebarMinPixels();
   }
 
   private async verifiedSidebarFaces(
@@ -1373,8 +1403,7 @@ export class FaceSearchService implements OnModuleInit {
       const delivery = this.publicFaceResultImage(image, collection);
       // Fit-in gallery derivatives retain the whole image coordinate space.
       // Small faces get a sharper existing derivative; no original is exposed.
-      const imageUrl = Math.min(person.box.width, person.box.height) >= 12
-        ? delivery.responsive?.small || delivery.url : delivery.url;
+      const imageUrl = delivery.url;
       if (!imageUrl) return [];
       // Quality metrics are internal; clients receive only safe preview data.
       const { quality: _quality, ...publicPerson } = person;
@@ -1546,7 +1575,12 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   private matchSimilarity() {
-    return this.faceThreshold('FACE_MATCH_SIMILARITY', 'FACE_MATCH_DISTANCE', 0.60);
+    // Independent precision floor applies even to old deployments that
+    // explicitly set the former 0.60 acceptance threshold.
+    return Math.max(
+      this.faceThreshold('FACE_MATCH_SIMILARITY', 'FACE_MATCH_DISTANCE', 0.68),
+      this.configNumber('FACE_MATCH_MIN_SIMILARITY', 0.68, 0.1, 0.99),
+    );
   }
 
   private searchByVectors(
@@ -1872,7 +1906,8 @@ export class FaceSearchService implements OnModuleInit {
   private representativeQuality(quality?: FaceQuality) {
     if (!quality) return undefined;
     // Dimensionless ranking for preview quality, not an identity-match score.
-    return Math.min(1, quality.sharpness / 160) * 0.5 +
+    return (this.hasClearPreviewQuality(quality) ? 2 : 0) +
+      Math.min(1, quality.sharpness / 160) * 0.5 +
       Math.min(1, quality.minPixels / 100) * 0.3 + quality.confidence * 0.2;
   }
 

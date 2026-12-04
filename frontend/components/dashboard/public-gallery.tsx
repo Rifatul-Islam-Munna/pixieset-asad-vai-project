@@ -428,7 +428,7 @@ export function PublicGallery({
     setFacePageCursor(undefined);
     setFaceNextCursor(null);
     setFaceLegacyLimited(false);
-    setFaceMinPhotos(1);
+    setFaceMinPhotos(2);
     setFaceProgress(null);
     setFaceProgressStale(false);
     setFaceReady(true);
@@ -470,7 +470,7 @@ export function PublicGallery({
   const [facePageCursor, setFacePageCursor] = useState<string | undefined>(undefined);
   const [faceNextCursor, setFaceNextCursor] = useState<string | null>(null);
   const [faceLegacyLimited, setFaceLegacyLimited] = useState(false);
-  const [faceMinPhotos, setFaceMinPhotos] = useState(1);
+  const [faceMinPhotos, setFaceMinPhotos] = useState(2);
   const faceProgressRef = useRef<FaceIndexProgress | null>(null);
   const [faceReady, setFaceReady] = useState(true);
   const [faceProgress, setFaceProgress] = useState<FaceIndexProgress | null>(null);
@@ -1252,9 +1252,9 @@ export function PublicGallery({
       setFaceError("");
       setFaceReady(ready);
       if (ready) {
-        const minimum = Math.max(1, Number(payload?.data?.minPhotos) || 1);
+        const minimum = Math.max(2, Number(payload?.data?.minPhotos) || 2);
         setFaceMinPhotos(minimum);
-        setFaces(nextFaces.filter(face => Number(face.photoCount) >= minimum));
+        setFaces(nextFaces.filter(face => Number(face.photoCount) >= minimum).sort((a, b) => b.photoCount - a.photoCount));
         facePageCursorRef.current = pageCursor ?? undefined;
         setFacePageCursor(pageCursor ?? undefined);
         setFaceNextCursor(typeof payload?.data?.nextCursor === "string" ? payload.data.nextCursor : null);
@@ -1305,7 +1305,7 @@ export function PublicGallery({
       const data = payload?.data;
       const matching = data?.matching;
       const threshold = matching?.similarityThreshold;
-      if (matching?.policyVersion !== 2 || matching.metric !== "cosine" || matching.verifiedVectors !== true ||
+      if (matching?.policyVersion !== 3 || matching.metric !== "cosine" || matching.verifiedVectors !== true ||
           typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0.1 || threshold > 0.99) {
         throw new Error("Face search is not using the updated verification policy. Please refresh after the backend is updated.");
       }
@@ -2277,12 +2277,12 @@ export function PublicGallery({
               {facesIndexing && <p className="mt-3 text-xs leading-5 text-[#777]">
                 {faceProgress?.status === "preparing" ? "Preparing the new index." : faces.length > 0
                   ? "Available groups will refresh while the remaining photos are indexed."
-                  : faceMinPhotos === 1 ? "Usable faces appear as each photo finishes indexing." : "Face groups appear after at least " + faceMinPhotos + " photos."}
+                  : "Face groups appear after at least " + faceMinPhotos + " distinct photos."}
               </p>}
             </div>
             {faceReady && !faceBusy && !faceListLoading && !faces.length && !facesIndexing && !faceError && (
               <p className="mt-8 text-sm leading-6 text-[#666]">
-                {faceNextCursor ? "No usable face previews on this page. Open older faces." : "No usable face previews found yet."}
+                {faceNextCursor ? "No usable face previews on this page. Open the next page." : "No usable face previews found yet."}
               </p>
             )}
             <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
@@ -2299,8 +2299,8 @@ export function PublicGallery({
               ))}
             </div>
             {(facePageCursor || faceNextCursor) && <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
-              <Button size="sm" variant="outline" disabled={!facePageCursor || faceListLoading || faceBusy} onClick={() => void loadFaces(false, false, null)}>Latest faces</Button>
-              <Button size="sm" variant="outline" disabled={!faceNextCursor || faceListLoading || faceBusy} onClick={() => void loadFaces(false, false, faceNextCursor)}>Older faces <ChevronRight className="size-4" /></Button>
+              <Button size="sm" variant="outline" disabled={!facePageCursor || faceListLoading || faceBusy} onClick={() => void loadFaces(false, false, null)}>Most photos</Button>
+              <Button size="sm" variant="outline" disabled={!faceNextCursor || faceListLoading || faceBusy} onClick={() => void loadFaces(false, false, faceNextCursor)}>Next faces <ChevronRight className="size-4" /></Button>
             </div>}
             {faceLegacyLimited && <p className="mt-4 text-xs leading-5 text-[#777]">This older index has a limited face preview. The photographer can re-index the collection to restore all pages.</p>}
           </aside>

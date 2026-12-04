@@ -22,7 +22,7 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, onSele
     : null;
   // Old indexes have no blur/quality metadata. Do not magnify a few source
   // pixels into a misleading selectable portrait. A reindex handles blur.
-  if (!src || failed || (dimensions && !hasFacePreviewDetail(box, dimensions.width, dimensions.height))) return null;
+  if (photoCount < 2 || !src || failed || (dimensions && !hasFacePreviewDetail(box, dimensions.width, dimensions.height, 48))) return null;
 
   return (
     <button

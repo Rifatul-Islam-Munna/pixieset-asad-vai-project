@@ -21,7 +21,8 @@ FACE_CLUSTER_SIMILARITY=0.60
 FACE_CLUSTER_PAIR_SIMILARITY=0.55
 FACE_CLUSTER_CONFLICT_SIMILARITY=0.80
 FACE_PERSON_SIMILARITY=0.58
-FACE_MATCH_SIMILARITY=0.60
+FACE_MATCH_SIMILARITY=0.68
+FACE_MATCH_MIN_SIMILARITY=0.68
 FACE_SEARCH_SCAN_LIMIT=100000
 FACE_BACKGROUND_GAP_MS=100
 FACE_ACTIVE_BACKGROUND_GAP_MS=0
@@ -43,7 +44,7 @@ Set FACE_REINDEX_COOLDOWN_MINUTES in the backend environment (1, 30, 60, or 1440
 
 ## Incremental faces and Qdrant capacity
 
-The public face panel displays quality-filtered groups after their first indexed photo (FACE_SIDEBAR_MIN_PHOTOS=1); use 2 to show only repeated-photo groups. It refreshes when scanned-photo progress changes and uses newest-first, collection-scoped cursor pages of at most 128 groups (default 96). Older Qdrant-only galleries get a bounded compatibility preview; if limited, manually reindex that gallery to rebuild pageable group rows. No existing vector or photo needs to be deleted just to change the display setting.
+The public face panel requires at least two distinct indexed photos (FACE_SIDEBAR_MIN_PHOTOS=2, minimum 2). It refreshes as progress changes and sorts the whole collection by distinct photo count descending before cursor pagination (default 96 groups per page). Older Qdrant-only galleries get a bounded compatibility preview; if limited, manually reindex that gallery to rebuild pageable group rows. No existing vector or photo needs to be deleted just to change the display setting.
 
 Qdrant writes are limited to 128 points per request. Stable IDs are scoped to the collection/photo/face slot and reindex cleanup must succeed before new points are written. New collections use full-precision 512-dimensional cosine vectors with on_disk=true, on_disk_payload=true, and one optimizer task per shard. Existing collections are not automatically migrated. Payload indexes for collectionId, imageId, personId and identityKey keep scoped lookups efficient. Exact search remains the default, with bounded 512-point pages; optional approximate searches have a configurable request ceiling.
 
@@ -71,3 +72,5 @@ Sizing example: 1,000 galleries x 100 photos x 30-50 accepted faces = 3-5 millio
 An accepted reindex request creates a new durable run ID and sets that gallery to preparing. The designated worker checks the active run every 500 ms while scanning and before persistence. A replacement request cancels that gallery's in-flight inference HTTP call and sends a request-specific cancellation signal to the image-model service. The model checks cancellation between source reads, detector passes and recognition batches. A native ONNX call or an already-issued database write must reach its safe boundary; the worker then performs the strict collection-scoped vector and group cleanup before launching the new run. A cancelled scan does not count as a failed photo. Other galleries are not cancelled. Keep exactly one designated background worker across the deployment; this implementation relies on that serialized cleanup/commit lane.
 
 FACE_REINDEX_COOLDOWN_MINUTES remains the request policy; set 0 to allow immediate repeated manual restarts. Deploy image-model and backend together for cooperative model-side cancellation.
+
+The sidebar quality settings are deliberately separate from detection. Old points without quality metadata are hidden until reindexing. New groups prefer a representative that passes the sidebar quality checks. The public search acceptance floor is 0.68 cosine, including deployments that previously configured 0.60. This is a conservative starting value, not a calibrated accuracy guarantee; stricter acceptance can omit genuine results. No model weights or index format are changed, and only affected galleries need manual reindexing to refresh their representatives.

@@ -91,7 +91,8 @@ FACE_PERSON_SIMILARITY=0.58
 FACE_GLOBAL_PERSON_SIMILARITY=0.62
 FACE_SIDEBAR_DUPLICATE_SIMILARITY=0.72
 FACE_SIDEBAR_CONFLICT_DUPLICATE_SIMILARITY=0.95
-FACE_MATCH_SIMILARITY=0.60
+FACE_MATCH_SIMILARITY=0.68
+FACE_MATCH_MIN_SIMILARITY=0.68
 FACE_MATCH_MARGIN=0.06
 FACE_SEARCH_EXACT=true
 FACE_SEARCH_SCAN_LIMIT=100000
@@ -110,7 +111,7 @@ For a one-minute manual cooldown, set FACE_REINDEX_COOLDOWN_MINUTES=1 in the Nes
 
 The faster default TILE_MIRROR_SCAN=false skips mirrored tile passes but keeps the normal tile scan and full-image mirror pass. Set true for extra profile-face recovery; measure the tradeoff on representative photos. /health reports the effective precision and batch settings; logs report decode, queue, inference and total scan timing. Actual throughput depends on CPU, image sizes, face count and database latency.
 
-The face selector shows usable groups from the first successfully indexed photo by default (FACE_SIDEBAR_MIN_PHOTOS=1 in the backend). Set 2 to show only groups appearing in two distinct photos. Progress changes trigger face-page refreshes. Pages contain up to 96 groups by default (FACE_SIDEBAR_PAGE_SIZE), not all vectors. Changing the display minimum does not require reindexing.
+The face selector shows usable groups only after at least two distinct photos are indexed (FACE_SIDEBAR_MIN_PHOTOS=2 in the backend; values below 2 are clamped). Groups are sorted by descending distinct photo count before pagination. Progress changes trigger face-page refreshes. Pages contain up to 96 groups by default (FACE_SIDEBAR_PAGE_SIZE), not all vectors. Changing the display minimum does not require reindexing.
 
 These are conservative starting thresholds, not measured accuracy guarantees. The search threshold is slightly lower than the grouping thresholds to retain more genuine matches without allowing loose identity-group merging. Higher values reduce false matches but can split groups or miss genuine matches. Validate with consented, representative gallery examples before deployment.
 
@@ -146,4 +147,6 @@ TILE_MIRROR_SCAN=false
 
 The effective confidence and size are the larger of the legacy and new quality settings. Size is measured in the decoded working image before any face upscaling. At least 90% of the bounding rectangle must be visible, landmarks must be plausible and within the frame, and the grayscale inner crop must meet a Laplacian-variance threshold on a standardized 32-pixel grid. This is a heuristic, not a guaranteed occlusion detector or a calibrated accuracy score. Tune the thresholds on a representative crowd-photo set; increasing them may exclude genuine but distant faces.
 
-New face vectors carry internal quality metadata. The backend prefers clear representative previews and filters legacy tiny cards with FACE_SIDEBAR_MIN_FACE_PIXELS=32. The frontend also checks the actual decoded preview resolution. Old blurry vectors lack blur measurements; manually reindex the affected collection after redeploying both services. The index version is intentionally unchanged to avoid mass reindexing existing collections.
+New face vectors carry internal quality metadata. The backend prefers clear representative previews and requires measured clear representatives with FACE_SIDEBAR_MIN_FACE_PIXELS=64, FACE_SIDEBAR_MIN_CONFIDENCE=0.75, FACE_SIDEBAR_MIN_SHARPNESS=70, and FACE_SIDEBAR_MIN_VISIBLE=0.98. The frontend also checks the actual decoded preview resolution. Old blurry vectors lack blur measurements; manually reindex the affected collection after redeploying both services. The index version is intentionally unchanged to avoid mass reindexing existing collections.
+
+The sidebar quality settings are deliberately separate from detection. Old points without quality metadata are hidden until reindexing. New groups prefer a representative that passes the sidebar quality checks. The public search acceptance floor is 0.68 cosine, including deployments that previously configured 0.60. This is a conservative starting value, not a calibrated accuracy guarantee; stricter acceptance can omit genuine results. No model weights or index format are changed, and only affected galleries need manual reindexing to refresh their representatives.
