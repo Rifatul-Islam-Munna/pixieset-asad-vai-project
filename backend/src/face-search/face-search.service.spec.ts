@@ -435,6 +435,8 @@ describe('Face-search accuracy safeguards', () => {
     expect(qdrant.retrieve).not.toHaveBeenCalled();
     expect(qdrant.searchBatch).not.toHaveBeenCalled();
     await internals.materializeSidebarBatch(collection);
+    const workerPipeline = facePersonModel.aggregate.mock.calls.find(call => call[0].some((stage: any) => stage.$limit === 16 && !stage.$lookup) && !call[0].some((stage: any) => stage.$lookup))![0];
+    expect(workerPipeline).toContainEqual({ $match: { photoCount: { $gte: 2 } } });
     expect(rows.map(row => row.verifiedPhotoCount)).toEqual([4, 4]);
     expect(rows.map(row => row.verifiedMatches.length)).toEqual([4, 4]);
     expect(rows[0].verifiedMatches.every((item: any) => !item.vector)).toBe(true);
@@ -772,6 +774,72 @@ describe('Face-search accuracy safeguards', () => {
       reference: internals.faceReference(valid),
       imageUrl: 'https://example.test/full/chosen-photo.jpg',
     })]);
+  });
+
+  it('shows completed legacy person previews immediately using one payload-only read and persists them', async () => {
+    const { service, internals, qdrant, imageModel, facePersonModel } = setup();
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({
+      totalImages: 274, indexedImages: 274, missingImages: 0, retryingImages: 0, failedImages: 0,
+    });
+    const rows: any[] = ['a', 'b'].map((key, index) => ({
+      _id: String(index + 1).padStart(24, '0'), personKey: key,
+      representativeFaceId: 'face-' + key, representativeImageId: 'photo-' + key, photoCount: 57 - index,
+      previewImage: { _id: 'photo-' + key, url: 'https://example.test/photo-' + key, width: 2400, height: 1600 },
+    }));
+    const points = rows.map(row => ({
+      id: row.representativeFaceId, payload: { collectionId: galleryId, personId: row.personKey,
+        imageId: row.representativeImageId, box, quality: clearQuality, referenceVersion: 'existing-index' },
+    }));
+    // Return new objects on each query, as a real aggregate would.
+    facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(),
+      exec: jest.fn(async () => rows.map(row => ({ ...row }))) });
+    qdrant.retrieve.mockResolvedValue(points);
+    facePersonModel.bulkWrite.mockImplementation(async (writes: any[]) => {
+      for (const write of writes) Object.assign(rows.find(row => row._id === write.updateOne.filter._id), write.updateOne.update.$set);
+      return { matchedCount: writes.length };
+    });
+    const result = await service.listCollectionFaces(galleryId);
+    expect(result).toMatchObject({ indexedImages: 274, indexing: false, sidebarCountsPending: true, count: 2 });
+    expect(result.faces.map(face => face.reference)).toEqual(points.map(point => internals.faceReference(point)));
+    expect(result.faces.every(face => face.verifiedPhotoCount === undefined)).toBe(true);
+    expect(qdrant.retrieve).toHaveBeenCalledTimes(1);
+    expect(qdrant.retrieve.mock.calls[0][1]).toMatchObject({ ids: ['face-a', 'face-b'], with_vector: false });
+    expect(qdrant.search).not.toHaveBeenCalled();
+    expect(qdrant.searchBatch).not.toHaveBeenCalled();
+    expect(qdrant.scroll).not.toHaveBeenCalled();
+    expect(imageModel.find).not.toHaveBeenCalled();
+    expect(facePersonModel.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(rows.every(row => row.representativeReferenceVersion === 'existing-index')).toBe(true);
+    internals.faceSidebarCache.clear();
+    await service.listCollectionFaces(galleryId);
+    expect(qdrant.retrieve).toHaveBeenCalledTimes(1);
+    expect(facePersonModel.bulkWrite).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains saved cards when the legacy preview store is temporarily unavailable', async () => {
+    const { service, internals, qdrant, facePersonModel } = setup();
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 274, indexedImages: 274, missingImages: 0 });
+    const saved = savedPreview({ personKey: 'a', representativeFaceId: 'face-a', representativeImageId: 'photo-a', photoCount: 57 });
+    const missing = { personKey: 'b', representativeFaceId: 'face-b', representativeImageId: 'photo-b', photoCount: 30,
+      previewImage: { _id: 'photo-b', url: 'https://example.test/photo-b', width: 2400, height: 1600 } };
+    facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([saved, missing]) });
+    qdrant.retrieve.mockRejectedValue(new Error('temporary timeout'));
+    const result = await service.listCollectionFaces(galleryId);
+    expect(result).toMatchObject({ ready: true, count: 1, sidebarPreviewUnavailable: true, sidebarCountsPending: true });
+    expect(result.faces[0].id).toBe('face-a');
+    expect(facePersonModel.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('does not hydrate a representative pointing to a different group or gallery', async () => {
+    const { service, internals, qdrant, facePersonModel } = setup();
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 274, indexedImages: 274, missingImages: 0 });
+    const row = { personKey: 'a', representativeFaceId: 'face-a', representativeImageId: 'photo-a', photoCount: 57,
+      previewImage: { _id: 'photo-a', url: 'https://example.test/photo-a', width: 2400, height: 1600 } };
+    facePersonModel.aggregate.mockReturnValue({ option: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([row]) });
+    qdrant.retrieve.mockResolvedValue([{ id: 'face-a', payload: { collectionId: galleryId, imageId: 'photo-a', personId: 'wrong-group', box, quality: clearQuality } }]);
+    const result = await service.listCollectionFaces(galleryId);
+    expect(result.faces).toEqual([]);
+    expect(facePersonModel.bulkWrite).not.toHaveBeenCalled();
   });
 
   it('invalidates another worker cached face list as soon as indexing advances', async () => {

@@ -1285,7 +1285,11 @@ export function PublicGallery({
       }
       setFaceError("");
       setFaceReady(ready);
-      faceListSnapshotRef.current = ready && validFaceIndexProgress(payload?.data, String(collectionId))
+      // A transiently unavailable preview page is not a completed snapshot.
+      // Retry at the existing page-level cadence, never with per-card calls.
+      faceListSnapshotRef.current = ready && payload?.data?.sidebarPreviewUnavailable !== true &&
+        !(payload?.data?.sidebarCountsPending === true && !nextFaces.length) &&
+        validFaceIndexProgress(payload?.data, String(collectionId))
         ? { revision: faceListRevisionKey(payload.data), cursor: pageCursor } : null;
       if (ready) {
         const minimum = Math.max(2, Number(payload?.data?.minPhotos) || 2);
@@ -2416,7 +2420,9 @@ export function PublicGallery({
                   : "Face groups appear after at least " + faceMinPhotos + " distinct photos."}
               </p>}
             </div>
-            {sidebarCountsPending && !facesIndexing && !faceLegacyLimited && <p className="mt-4 text-xs leading-5 text-[#777]">Preparing saved face counts...</p>}
+            {sidebarCountsPending && !facesIndexing && !faceLegacyLimited && <p className="mt-4 text-xs leading-5 text-[#777]">
+              {faces.length ? "Saving verified counts in the background. You can select faces now." : "Restoring existing face previews and saved counts. No photo reindex is needed."}
+            </p>}
             {faceReady && !faceBusy && !faceListLoading && !faces.length && !facesIndexing && !sidebarCountsPending && !faceError && (
               <p className="mt-8 text-sm leading-6 text-[#666]">
                 {faceNextCursor ? "No usable face previews on this page. Open the next page." : "No usable face previews found yet."}

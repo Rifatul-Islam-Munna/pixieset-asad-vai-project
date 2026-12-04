@@ -188,10 +188,15 @@ and scalar scores) on each model-specific Mongo person record. Only metadata
 is persisted; embeddings and centroids remain in Qdrant. A durable collection-level queue materializes counts in bounded
 batches after indexing completes. A saved job cursor resumes after restart;
 existing galleries queue a metadata-only backfill on the first visit, without
-re-running image inference. A model, indexing revision, photo-count or matching
-policy change invalidates the saved counts. The sidebar reads all cards and
-their saved counts in one Mongo aggregate with an indexed image lookup. It
-does not query Qdrant or run recognition. Ordinary gallery feature authorization
+re-running image inference. Single-photo groups are skipped by this worker.
+Older cards with missing preview metadata are restored immediately by one
+bounded Qdrant payload-only retrieve per page, and the metadata is persisted
+in one Mongo bulk write. This does not retrieve vectors or run similarity
+searches. Cards remain selectable while the count job runs. A model, indexing
+revision, photo-count or matching policy change invalidates the saved counts.
+Once preview metadata is present, the sidebar reads all cards and saved
+counts in one Mongo aggregate with an indexed image lookup, with no Qdrant
+queries or recognition. Ordinary gallery feature authorization
 and indexing progress are still checked separately. Counts that cannot be
 fully verified are omitted rather than fabricated. Qdrant-only legacy galleries
 without Mongo person records must use the existing reindex flow to rebuild

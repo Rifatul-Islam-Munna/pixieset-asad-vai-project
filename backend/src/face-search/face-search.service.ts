@@ -1810,7 +1810,7 @@ export class FaceSearchService implements OnModuleInit {
     collectionId: string,
     payload: Record<string, any>,
   ) {
-    const complete = !payload.indexing && payload.faces?.every((face: SidebarFaceCard) =>
+    const complete = !payload.indexing && !payload.sidebarCountsPending && !payload.sidebarPreviewUnavailable && payload.faces?.every((face: SidebarFaceCard) =>
       Number.isSafeInteger(face.verifiedPhotoCount));
     this.faceSidebarCache.set(collectionId, payload, complete ? 30_000 : 5_000, payload.faces?.length ?? 1);
     return payload;
@@ -1938,10 +1938,14 @@ export class FaceSearchService implements OnModuleInit {
     }>([
       { $match: { collectionId, ...(after && Types.ObjectId.isValid(after) ? { _id: { $gt: new Types.ObjectId(after) } } : {}) } },
       { $sort: { _id: 1 } },
-      { $limit: SIDEBAR_MATERIALIZE_BATCH },
       { $project: { personKey: 1, representativeFaceId: 1, representativeImageId: 1,
         photoCount: { $size: { $setDifference: [{ $ifNull: ['$imageIds', []] }, [null, '']] } },
       } },
+      // Single-photo groups cannot appear in the sidebar. Do not spend
+      // worker batches retrieving their vectors; a later index revision
+      // will pick them up when they become eligible.
+      { $match: { photoCount: { $gte: this.sidebarMinPhotos() } } },
+      { $limit: SIDEBAR_MATERIALIZE_BATCH },
     ]).option({ maxTimeMS: 5000 }).exec();
     const ids = [...new Set(rows.map(row => String(row.representativeFaceId || '')).filter(Boolean))];
     const points = ids.length ? await this.qdrant.retrieve(this.vectorCollection(), {
@@ -2012,6 +2016,10 @@ export class FaceSearchService implements OnModuleInit {
       const result = await this.facePersonModel.bulkWrite(writes, { ordered: true, timestamps: false });
       if (result.matchedCount !== writes.length) throw new Error('Sidebar representative changed during materialization');
     }
+    this.logger.log('Sidebar saved-count batch collection=' + collectionId +
+      ' groups=' + rows.length + ' previews=' + previewRows.size +
+      ' verified=' + cards.filter(card => card.verifiedMatches?.length === card.verifiedPhotoCount &&
+        Number.isSafeInteger(card.verifiedPhotoCount)).length);
     const finished = rows.length < SIDEBAR_MATERIALIZE_BATCH;
     if (finished) {
       await this.collectionModel.updateOne(jobFilter, {
@@ -2034,10 +2042,11 @@ export class FaceSearchService implements OnModuleInit {
     if (progress.indexing) void this.collectionModel.updateOne(
       { _id: collection._id }, { $set: { faceIndexPriorityAt: new Date() } },
     ).catch(() => undefined);
-    // Existing completed galleries queue one metadata-only backfill on their
-    // first visit. No vector verification happens in the HTTP request.
+    // Existing galleries queue a metadata-only backfill. A queue failure
+    // must not prevent the gallery's already-indexed faces from appearing.
     if (!countsReady && !collection.faceSidebarPendingAt && !progress.indexing) {
-      await this.enqueueSidebarMaterialization(collectionId);
+      await this.enqueueSidebarMaterialization(collectionId).catch(error =>
+        this.logger.warn('Sidebar metadata enqueue failed: ' + (error instanceof Error ? error.message : String(error))));
     }
     const pageSize = this.sidebarPageSize();
     const boundary = cursor?.split(':');
@@ -2077,10 +2086,64 @@ export class FaceSearchService implements OnModuleInit {
     const page = people.slice(0, pageSize);
     const last = page[page.length - 1];
     const nextCursor = people.length > pageSize && last ? String(last.photoCount) + ':' + String(last._id) : null;
+    // Upgraded galleries already have valid Qdrant points but may not yet
+    // have the new preview fields in MongoDB. Hydrate only the missing
+    // representatives in ONE payload-only retrieve, then persist metadata.
+    // Never wait for the count worker or fetch embeddings on a sidebar read.
+    const missing = page.filter(person => person.previewImage &&
+      (typeof person.representativeReferenceVersion !== 'string' || !person.representativeBox) &&
+      person.representativeFaceId && person.representativeImageId && person.personKey);
+    let sidebarPreviewUnavailable = false;
+    if (missing.length) {
+      try {
+        if (!this.qdrant) throw new Error('Qdrant preview store is not ready');
+        const points = await this.qdrant.retrieve(this.vectorCollection(), {
+          ids: [...new Set(missing.map(person => person.representativeFaceId))],
+          with_payload: ['collectionId', 'imageId', 'personId', 'box', 'quality', 'referenceVersion'],
+          with_vector: false, timeout: 5,
+        }) as FacePoint[];
+        const byId = new Map(points.map(point => [String(point.id), point]));
+        const writes: any[] = [];
+        for (const person of missing) {
+          const point = byId.get(String(person.representativeFaceId));
+          const payload = point?.payload;
+          if (!point || !payload || payload.collectionId !== collectionId ||
+              payload.personId !== person.personKey || payload.imageId !== person.representativeImageId ||
+              !payload.box || !this.faceReference(point)) continue;
+          const fields = {
+            representativeReferenceVersion: payload.referenceVersion ?? '',
+            representativeBox: payload.box,
+            ...(payload.quality ? { representativeFaceQuality: payload.quality } : {}),
+          };
+          // Match the previous reference as well as the representative IDs:
+          // never overwrite a newer representative saved by an indexing worker.
+          writes.push({ updateOne: {
+            filter: { _id: String(person._id), collectionId, personKey: person.personKey,
+              representativeFaceId: person.representativeFaceId,
+              representativeImageId: person.representativeImageId,
+              representativeReferenceVersion: person.representativeReferenceVersion === undefined
+                ? { $exists: false } : person.representativeReferenceVersion },
+            update: { $set: fields, ...(!payload.quality ? { $unset: { representativeFaceQuality: 1 } } : {}) },
+          } });
+          Object.assign(person, fields);
+          if (!payload.quality) delete person.representativeFaceQuality;
+        }
+        if (writes.length) {
+          // Validated point payloads can be served now even if persistence
+          // is temporarily unavailable. The durable worker can retry later.
+          await this.facePersonModel.bulkWrite(writes, { ordered: true, timestamps: false });
+          this.logger.log('Sidebar preview metadata hydrated collection=' + collectionId + ' groups=' + writes.length);
+        }
+      } catch (error) {
+        sidebarPreviewUnavailable = true;
+        this.logger.warn('Sidebar preview metadata temporarily unavailable: ' +
+          (error instanceof Error ? error.message : String(error)));
+      }
+    }
     const faces = page.flatMap((person, index) => {
       const image = person.previewImage;
-      // Missing metadata from an old index is filled by the worker. Do not
-      // fabricate a point reference from an unverified legacy crop.
+      // Use only scoped, authoritative preview metadata. Counts may still
+      // be pending but these existing cards are already safe to select.
       if (!image || typeof person.representativeReferenceVersion !== 'string' ||
           !person.representativeBox || !Number.isSafeInteger(person.photoCount) || person.photoCount < minPhotos ||
           !this.hasSidebarFaceDetail(person.representativeBox, image, person.representativeFaceQuality)) return [];
@@ -2104,7 +2167,8 @@ export class FaceSearchService implements OnModuleInit {
     const legacyLimited = !cursor && !people.length && !progress.indexing && progress.indexedImages > 0 &&
       !(await this.facePersonModel.exists({ collectionId }));
     return this.cacheFaceSidebar(key, { ...progress, count: faces.length, ready: true, faces,
-      nextCursor, minPhotos, legacyLimited, sidebarCountsPending: !countsReady && !progress.indexing });
+      nextCursor, minPhotos, legacyLimited, sidebarCountsPending: !countsReady && !progress.indexing,
+      sidebarPreviewUnavailable });
   }
 
   private faceReference(point: FacePoint) {
