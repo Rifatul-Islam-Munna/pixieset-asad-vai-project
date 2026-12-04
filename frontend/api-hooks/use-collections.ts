@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { customerFacingStorageMessage } from "@/lib/customer-facing-storage-message";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
@@ -42,7 +42,7 @@ export type CollectionRecord = {
   faceReindexRequestedAt?: string;
   faceReindexCompletedAt?: string;
   faceReindexStatus?: "queued" | "processing" | "completed" | "";
-  imageCacheStatus?: "" | "warming" | "ready";
+  imageCacheStatus?: "" | "on-demand" | "warming" | "ready";
   imageCacheVersion?: number;
   imageCacheReadyAt?: string;
   createdAt?: string;
@@ -355,22 +355,45 @@ export function useCollectionDetail(collectionId?: string) {
     refetchIntervalInBackground: false,
   });
 
+  // Remember the last pending count so the completion side effects run
+  // only on a real transition from pending uploads to fully processed.
+  // A broad ["collections"] invalidation also matches the nested activity
+  // and upload-status queries, which used to invalidate themselves forever.
+  const previousProcessingStatusRef = useRef<{
+    collectionId?: string;
+    pending: number | null;
+  }>({ collectionId, pending: null });
+
+  const pendingUploadCount = processingStatusQuery.data?.data?.pending;
+
   useEffect(() => {
-    const status = processingStatusQuery.data?.data;
-    if (!status) return;
-    if (status.pending === 0) {
+    if (typeof pendingUploadCount !== "number") return;
+
+    if (previousProcessingStatusRef.current.collectionId !== collectionId) {
+      previousProcessingStatusRef.current = {
+        collectionId,
+        pending: pendingUploadCount,
+      };
+      return;
+    }
+
+    const previousPending = previousProcessingStatusRef.current.pending;
+    previousProcessingStatusRef.current.pending = pendingUploadCount;
+
+    if (previousPending !== null && previousPending > 0 && pendingUploadCount === 0) {
+      // Refresh only the exact list and detail records. Do not invalidate
+      // ["collections", id, "activity"] or ["collections", id, "upload-processing"].
       void queryClient.invalidateQueries({
         queryKey: ["collections", collectionId],
+        exact: true,
       });
-      void queryClient.invalidateQueries({ queryKey: ["collections"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["collections"],
+        exact: true,
+      });
       notifyStorageChanged();
     }
-  }, [
-    collectionId,
-    processingStatusQuery.dataUpdatedAt,
-    processingStatusQuery.data?.data,
-    queryClient,
-  ]);
+  }, [collectionId, pendingUploadCount, queryClient]);
 
   const updateCollection = useMutation({
     mutationFn: async (payload: Partial<CollectionRecord>) => {

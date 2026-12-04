@@ -18791,10 +18791,12 @@ function CollectionDetailView({
                             <p className="text-sm font-semibold text-[#222]">
                               {collection?.imageCacheStatus === "ready"
                                 ? "Optimized image delivery ready"
-                                : "Preparing optimized image delivery"}
+                                : collection?.imageCacheStatus === "warming"
+                                  ? "Preparing optimized image delivery"
+                                  : "Optimized images on demand"}
                             </p>
                             <p className="mt-1 max-w-xl text-xs leading-5 text-[#777]">
-                              Gallerista prepares optimized versions of your images in the background. Your gallery stays available while this finishes and automatically switches to the faster versions once they are ready.
+                              Your original is stored once. Thumbnails and watermarked previews are generated when viewed, then cached for future visits.
                             </p>
                           </div>
                           <span className={cn(
@@ -18803,7 +18805,7 @@ function CollectionDetailView({
                               ? "bg-[#e8f8f3] text-[#087f6c]"
                               : "bg-[#f1ebff] text-[#6337d8]",
                           )}>
-                            {collection?.imageCacheStatus === "ready" ? "Ready" : "Warming"}
+                            {collection?.imageCacheStatus === "ready" ? "Ready" : collection?.imageCacheStatus === "warming" ? "Warming" : "On demand"}
                           </span>
                         </div>
                         {collection?.imageCacheReadyAt && collection.imageCacheStatus === "ready" && (

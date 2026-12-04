@@ -36,6 +36,7 @@ func nextBackend(cfg config, cursor *atomic.Uint64) config {
 }
 
 type config struct {
+	provider            string
 	backendURL          string
 	secondaryBackendURL string
 	imagorLocalURL      string
@@ -92,10 +93,29 @@ func writeRouterConfig(filename string) error {
 	if primary["name"] == "" || primary["endpoint"] == "" || primary["access_key_id"] == "" || primary["secret_access_key"] == "" {
 		return errors.New("existing S3 loader requires bucket, endpoint and credentials")
 	}
-	// Both projects already share the same R2 account and loader credentials.
-	// Keep the original loader configuration; change only the source bucket.
+	// R2 and account-level S3 credentials can be shared across buckets.
+	// Bunny credentials are zone-specific, so its secondary source zone needs
+	// its own read-only credentials rather than reusing the primary zone key.
 	airpix := maps.Clone(primary)
-	airpix["name"] = "airpix"
+	if strings.EqualFold(env("STORAGE_PROVIDER", "r2"), "bunny") {
+		airpix = map[string]string{
+			"name":              get("PIUPHOTO_S3_LOADER_BUCKET"),
+			"region":            get("PIUPHOTO_AWS_LOADER_REGION"),
+			"endpoint":          get("PIUPHOTO_S3_LOADER_ENDPOINT"),
+			"access_key_id":     get("PIUPHOTO_AWS_LOADER_ACCESS_KEY_ID"),
+			"secret_access_key": get("PIUPHOTO_AWS_LOADER_SECRET_ACCESS_KEY"),
+		}
+		if airpix["name"] == "" || airpix["endpoint"] == "" ||
+			airpix["region"] == "" || airpix["access_key_id"] == "" ||
+			airpix["secret_access_key"] == "" {
+			return errors.New("Bunny PiuPhoto routing requires PIUPHOTO_S3_LOADER_BUCKET, PIUPHOTO_S3_LOADER_ENDPOINT, PIUPHOTO_AWS_LOADER_REGION, PIUPHOTO_AWS_LOADER_ACCESS_KEY_ID and PIUPHOTO_AWS_LOADER_SECRET_ACCESS_KEY")
+		}
+		if airpix["access_key_id"] != airpix["name"] {
+			return errors.New("for Bunny PiuPhoto routing, PIUPHOTO_AWS_LOADER_ACCESS_KEY_ID must equal PIUPHOTO_S3_LOADER_BUCKET")
+		}
+	} else {
+		airpix["name"] = "airpix"
+	}
 	data, err := json.Marshal(map[string]any{
 		"routing_pattern": "^(?P<bucket>piuphoto)/(?P<path>.+)$",
 		"default_bucket":  primary,
@@ -108,6 +128,13 @@ func writeRouterConfig(filename string) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--validate-config" {
+		if _, err := loadConfig(); err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("Imagor storage provider configuration is valid")
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--write-router" {
 		if err := writeRouterConfig(os.Args[2]); err != nil {
 			log.Fatal(err)
@@ -195,6 +222,12 @@ func waitForImagor(cfg config) {
 }
 
 func loadConfig() (config, error) {
+	publicResultURL := env("S3_RESULT_STORAGE_PUBLIC_URL", "")
+	// For Bunny, STORAGE_PUBLIC_URL belongs to the backend's original-object
+	// Pull Zone. Never use it for processed results in the separate cache zone.
+	if !strings.EqualFold(env("STORAGE_PROVIDER", "r2"), "bunny") && publicResultURL == "" {
+		publicResultURL = env("STORAGE_PUBLIC_URL", "")
+	}
 	cfg := config{
 		backendURL:          strings.TrimRight(env("BACKEND_INTERNAL_URL", ""), "/"),
 		secondaryBackendURL: strings.TrimRight(env("PIUPHOTO_BACKEND_INTERNAL_URL", ""), "/"),
@@ -204,8 +237,8 @@ func loadConfig() (config, error) {
 		resultEndpoint:      strings.TrimRight(env("S3_RESULT_STORAGE_ENDPOINT", ""), "/"),
 		resultBucket:        strings.TrimSpace(env("S3_RESULT_STORAGE_BUCKET", "")),
 		resultBaseDir:       strings.Trim(env("S3_RESULT_STORAGE_BASE_DIR", ""), "/"),
-		resultPublicURL:     strings.TrimRight(env("S3_RESULT_STORAGE_PUBLIC_URL", ""), "/"),
-		resultRegion:        env("AWS_RESULT_STORAGE_REGION", "auto"),
+		resultPublicURL:     strings.TrimRight(publicResultURL, "/"),
+		resultRegion:        strings.TrimSpace(env("AWS_RESULT_STORAGE_REGION", "")),
 		accessKey:           strings.TrimSpace(env("AWS_RESULT_STORAGE_ACCESS_KEY_ID", "")),
 		secretKey:           strings.TrimSpace(env("AWS_RESULT_STORAGE_SECRET_ACCESS_KEY", "")),
 		interval:            envDuration("IMAGOR_CACHE_WORKER_INTERVAL", 250*time.Millisecond),
@@ -218,10 +251,23 @@ func loadConfig() (config, error) {
 	if style := strings.ToLower(env("IMAGOR_RESULT_STORAGE_PATH_STYLE", "digest")); style != "digest" {
 		return cfg, fmt.Errorf("IMAGOR_RESULT_STORAGE_PATH_STYLE must be digest, got %q", style)
 	}
+	if cfg.resultPublicURL != "" {
+		publicURL, err := url.Parse(cfg.resultPublicURL)
+		if err != nil || publicURL.Scheme != "https" || publicURL.Host == "" ||
+			publicURL.RawQuery != "" || publicURL.Fragment != "" {
+			return cfg, errors.New("S3_RESULT_STORAGE_PUBLIC_URL must be an HTTPS cache Pull Zone/custom-domain root without query or fragment")
+		}
+		if strings.EqualFold(env("STORAGE_PROVIDER", "r2"), "bunny") {
+			storageAPI, parseErr := url.Parse(cfg.resultEndpoint)
+			if parseErr == nil && strings.EqualFold(publicURL.Host, storageAPI.Host) {
+				return cfg, errors.New("for Bunny, S3_RESULT_STORAGE_PUBLIC_URL must be the processed-cache Pull Zone URL, not the Bunny S3 API endpoint")
+			}
+		}
+	}
 	if cfg.backendURL == "" || cfg.secret == "" {
 		return cfg, errors.New("BACKEND_INTERNAL_URL and IMAGOR_SECRET are required")
 	}
-	if cfg.resultEndpoint == "" || cfg.resultBucket == "" || cfg.resultPublicURL == "" {
+	if cfg.resultEndpoint == "" || cfg.resultBucket == "" {
 		missing := []string{}
 		if cfg.resultEndpoint == "" {
 			missing = append(missing, "S3_RESULT_STORAGE_ENDPOINT")
@@ -229,14 +275,27 @@ func loadConfig() (config, error) {
 		if cfg.resultBucket == "" {
 			missing = append(missing, "S3_RESULT_STORAGE_BUCKET")
 		}
-		if cfg.resultPublicURL == "" {
-			missing = append(missing, "S3_RESULT_STORAGE_PUBLIC_URL")
-		}
-		return cfg, fmt.Errorf("missing required Imagor cache worker env: %s", strings.Join(missing, ", "))
+		return cfg, fmt.Errorf("missing required Imagor result-storage env: %s", strings.Join(missing, ", "))
 	}
 	if cfg.accessKey == "" || cfg.secretKey == "" {
 		return cfg, errors.New("AWS result-storage credentials are required")
 	}
+	providerSettings, err := resolveStorageProviderSettings(
+		env("STORAGE_PROVIDER", "r2"),
+		env("S3_LOADER_ENDPOINT", ""),
+		cfg.resultEndpoint,
+		env("AWS_LOADER_REGION", ""),
+		cfg.resultRegion,
+		env("S3_LOADER_BUCKET", ""),
+		cfg.resultBucket,
+		env("AWS_LOADER_ACCESS_KEY_ID", ""),
+		cfg.accessKey,
+	)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.provider = providerSettings.provider
+	cfg.resultRegion = providerSettings.resultRegion
 	if cfg.interval < 100*time.Millisecond {
 		cfg.interval = 100 * time.Millisecond
 	}
@@ -304,7 +363,9 @@ func processWarm(cfg config) bool {
 			return true
 		}
 		keys[variant] = key
-		publicURLs[variant] = publicURL
+		if publicURL != "" {
+			publicURLs[variant] = publicURL
+		}
 		tracef(
 			cfg,
 			"variant cached: image=%s variant=%s key=%s",
@@ -440,7 +501,7 @@ func warmAndVerify(cfg config, rawURL string) (string, string, error) {
 	// auto-format feature rewrite the processing path, producing a different
 	// digest key from the signed URL key that this worker verifies and publishes.
 	req.Header.Set("Accept", "image/*,*/*;q=0.8")
-	req.Header.Set("User-Agent", "gallerista-imagor-r2-worker/1.0")
+	req.Header.Set("User-Agent", "gallerista-imagor-cache-worker/1.0")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -471,17 +532,17 @@ func warmAndVerify(cfg config, rawURL string) (string, string, error) {
 
 	var headErr error
 	for attempt := 0; attempt < 6; attempt++ {
-		tracef(cfg, "R2 verify started: attempt=%d key=%s", attempt+1, key)
+		tracef(cfg, "object-store verify started: provider=%s attempt=%d key=%s", cfg.provider, attempt+1, key)
 		headErr = s3Request(cfg, http.MethodHead, key)
 		if headErr == nil {
-			tracef(cfg, "R2 verify succeeded: attempt=%d key=%s", attempt+1, key)
+			tracef(cfg, "object-store verify succeeded: provider=%s attempt=%d key=%s", cfg.provider, attempt+1, key)
 			break
 		}
-		tracef(cfg, "R2 verify failed: attempt=%d key=%s error=%v", attempt+1, key, headErr)
+		tracef(cfg, "object-store verify failed: provider=%s attempt=%d key=%s error=%v", cfg.provider, attempt+1, key, headErr)
 		time.Sleep(time.Duration(attempt+1) * 350 * time.Millisecond)
 	}
 	if headErr != nil {
-		return "", "", fmt.Errorf("R2 Result Storage did not confirm %s: %w", key, headErr)
+		return "", "", fmt.Errorf("%s Result Storage did not confirm %s: %w", cfg.provider, key, headErr)
 	}
 	return key, publicResultURL(cfg, key), nil
 }
@@ -525,6 +586,9 @@ func rewriteImagorURL(localBase, rawURL string) (string, error) {
 }
 
 func publicResultURL(cfg config, key string) string {
+	if cfg.resultPublicURL == "" {
+		return ""
+	}
 	return cfg.resultPublicURL + "/" + escapeKey(key)
 }
 
@@ -597,7 +661,7 @@ func s3Request(cfg config, method, key string) error {
 		return nil
 	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return fmt.Errorf("R2 %s bucket=%s key=%s returned HTTP %d: %s", method, cfg.resultBucket, key, resp.StatusCode, strings.TrimSpace(string(data)))
+	return fmt.Errorf("%s %s bucket=%s key=%s returned HTTP %d: %s", cfg.provider, method, cfg.resultBucket, key, resp.StatusCode, strings.TrimSpace(string(data)))
 }
 
 func purgeCloudflare(cfg config, publicURLs []string) error {

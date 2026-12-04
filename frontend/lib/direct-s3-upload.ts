@@ -397,7 +397,7 @@ async function putMultipartFile(
             partLoaded[index] = bytes;
             report();
           },
-          true,
+          false,
           (attempt, maxAttempts) => {
             onEvent?.({
               type: "retrying",

@@ -50,7 +50,7 @@ export class StudioPaymentLinksController {
   async coverImage(@UploadedFile() file:Express.Multer.File){
     if(!file?.path)throw new BadRequestException('Select an image');
     try{
-      const url=await this.storage.uploadFile(file);
+      const url=await this.storage.uploadPublicAsset(file);
       return {data:{url}};
     }finally{
       await unlink(file.path).catch(()=>undefined);

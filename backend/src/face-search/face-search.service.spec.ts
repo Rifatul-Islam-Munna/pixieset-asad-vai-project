@@ -37,7 +37,8 @@ function setup(settings: Record<string, string> = {}) {
   const facePersonModel = { find: jest.fn(), updateOne: jest.fn().mockResolvedValue({}) };
   const faceIdentityModel = { updateOne: jest.fn().mockResolvedValue({}) };
   const imagor = { isEnabled: jest.fn().mockReturnValue(false), hasWatermark: jest.fn().mockReturnValue(false), imageUrls: jest.fn() };
-  const service = new FaceSearchService(config as any, {} as any, imageModel as any, faceIdentityModel as any, facePersonModel as any, {} as any, imagor as any);
+  const storage = { isBunnyStorage: () => false, signBrowserAssetUrls: async (value: unknown) => value };
+  const service = new FaceSearchService(config as any, {} as any, imageModel as any, faceIdentityModel as any, facePersonModel as any, {} as any, imagor as any, storage as any);
   const internals = service as any;
   const qdrant = { retrieve: jest.fn(), search: jest.fn(), scroll: jest.fn() };
   internals.ready = true;
@@ -48,6 +49,17 @@ function setup(settings: Record<string, string> = {}) {
 }
 
 describe('Face-search accuracy safeguards', () => {
+  it('uses ready per-image cache URLs while the gallery remains on demand', async () => {
+    const { internals } = setup();
+    const result = await internals.publicFaceResultImage({
+      url: 'https://originals.test/photo.jpg', metadata: { imageCache: {
+        version: 3, status: 'ready', urls: { view: 'https://cache.test/view.avif', small: 'https://cache.test/small.avif' },
+      } },
+    }, { imageCacheVersion: 3, imageCacheStatus: 'on-demand' });
+    expect(result.url).toBe('https://cache.test/view.avif');
+    expect(result.thumbnailUrl).toBe('https://cache.test/small.avif');
+  });
+
   it('uses the selected face, includes its source photo, filters low scores and other galleries, and deduplicates full-frame results', async () => {
     const { service, qdrant, imageModel, facePersonModel } = setup();
     qdrant.retrieve.mockResolvedValue([{ id: 'chosen-face', vector: basis(), payload: { collectionId: galleryId, imageId: 'chosen-photo', box } }]);

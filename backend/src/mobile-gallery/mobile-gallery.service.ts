@@ -101,21 +101,21 @@ export class MobileGalleryService {
       this.appModel.find(filter).sort({ createdAt: -1 }).skip(offset).limit(limit).lean(),
       this.appModel.countDocuments(filter),
     ]);
-    return {
+    return this.minioService.signBrowserAssetUrls({
       items,
       total,
       page,
       limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
       hasMore: offset + items.length < total,
-    };
+    });
   }
 
   async findOne(userId: string, id: string, limit?: string, offset?: string) {
     const app = await this.appModel.findOne({ _id: id, userId }).lean();
     if (!app) throw new NotFoundException('Mobile gallery app not found');
     const imagesPage = await this.findImages(userId, id, limit, offset);
-    return { ...app, images: imagesPage.items, imagesPage };
+    return this.minioService.signBrowserAssetUrls({ ...app, images: imagesPage.items, imagesPage });
   }
 
   async findPublic(identifier: string, limit?: string, offset?: string) {
@@ -128,7 +128,7 @@ export class MobileGalleryService {
       this.findPublicImages(app._id.toString(), limit, offset),
       this.settingModel.findOne({ userId: app.userId }).lean(),
     ]);
-    return { ...app, images: imagesPage.items, imagesPage, profile: profile ?? {} };
+    return this.minioService.signBrowserAssetUrls({ ...app, images: imagesPage.items, imagesPage, profile: profile ?? {} });
   }
 
   async findImages(userId: string, appId: string, limit?: string, offset?: string) {
@@ -462,7 +462,7 @@ export class MobileGalleryService {
 
   async getSettings(userId: string) {
     const setting = await this.settingModel.findOne({ userId }).lean();
-    return setting ?? {
+    return this.minioService.signBrowserAssetUrls(setting ?? {
       userId,
       logoUrl: '',
       biography: '',
@@ -471,14 +471,14 @@ export class MobileGalleryService {
       phoneNumber: '',
       businessAddress: '',
       website: '',
-    };
+    });
   }
 
   async updateSettings(userId: string, body: Record<string, any>) {
     const socialLinks = Object.fromEntries(
       Object.entries(body.socialLinks ?? {}).map(([key, value]) => [String(key).slice(0, 40), String(value ?? '').trim().slice(0, 500)]),
     );
-    return this.settingModel.findOneAndUpdate(
+    const setting = await this.settingModel.findOneAndUpdate(
       { userId },
       {
         $set: {
@@ -493,6 +493,7 @@ export class MobileGalleryService {
       },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     ).lean();
+    return this.minioService.signBrowserAssetUrls(setting);
   }
 
   private assertImageFiles(files: Express.Multer.File[]) {
@@ -611,7 +612,7 @@ export class MobileGalleryService {
       this.imageModel.find(query).sort({ order: 1, createdAt: -1 }).skip(offset).limit(limit).lean(),
       this.imageModel.countDocuments(query),
     ]);
-    return { items, total, limit, offset, hasMore: offset + items.length < total };
+    return this.minioService.signBrowserAssetUrls({ items, total, limit, offset, hasMore: offset + items.length < total });
   }
 
   private pageLimit(value?: string) {

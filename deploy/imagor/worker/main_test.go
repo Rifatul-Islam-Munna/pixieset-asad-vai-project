@@ -33,6 +33,36 @@ func TestResultStorageKeyAddsBaseDir(t *testing.T) {
 	}
 }
 
+func TestBunnyOriginalStoragePublicURLIsNotUsedForProcessedCache(t *testing.T) {
+	t.Setenv("STORAGE_PROVIDER", "bunny")
+	t.Setenv("BACKEND_INTERNAL_URL", "http://backend:4000")
+	t.Setenv("IMAGOR_SECRET", "x1")
+	t.Setenv("S3_LOADER_BUCKET", "gallerista-originals")
+	t.Setenv("S3_LOADER_ENDPOINT", "https://de-s3.storage.bunnycdn.com")
+	t.Setenv("AWS_LOADER_REGION", "de")
+	t.Setenv("AWS_LOADER_ACCESS_KEY_ID", "gallerista-originals")
+	t.Setenv("AWS_LOADER_SECRET_ACCESS_KEY", "x2")
+	t.Setenv("S3_RESULT_STORAGE_BUCKET", "gallerista-cache")
+	t.Setenv("S3_RESULT_STORAGE_ENDPOINT", "https://de-s3.storage.bunnycdn.com")
+	t.Setenv("S3_RESULT_STORAGE_BASE_DIR", "processed-v1")
+	t.Setenv("AWS_RESULT_STORAGE_REGION", "de")
+	t.Setenv("AWS_RESULT_STORAGE_ACCESS_KEY_ID", "gallerista-cache")
+	t.Setenv("AWS_RESULT_STORAGE_SECRET_ACCESS_KEY", "x3")
+	t.Setenv("S3_RESULT_STORAGE_PUBLIC_URL", "")
+	t.Setenv("STORAGE_PUBLIC_URL", "https://gallerista-cache.b-cdn.net")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.resultPublicURL != "" {
+		t.Fatalf("Bunny original Pull Zone must not be used for processed cache: %q", cfg.resultPublicURL)
+	}
+	if got := publicResultURL(cfg, "processed-v1/ab/cd/photo.avif"); got != "" {
+		t.Fatalf("unexpected public processed-cache URL: %q", got)
+	}
+}
+
 func TestSharedBackendSchedulingPreservesLegacyAndSecret(t *testing.T) {
 	var cursor atomic.Uint64
 	primary := config{backendURL: "http://pixieset:4000", secondaryBackendURL: "http://piuphoto:4000", secret: "shared-secret"}
@@ -49,7 +79,47 @@ func TestSharedBackendSchedulingPreservesLegacyAndSecret(t *testing.T) {
 	}
 }
 
+func TestBunnyRouterUsesSeparatePiuPhotoZoneCredentials(t *testing.T) {
+	t.Setenv("STORAGE_PROVIDER", "bunny")
+	t.Setenv("S3_LOADER_BUCKET", "gallerista-originals")
+	t.Setenv("S3_LOADER_ENDPOINT", "https://de-s3.storage.bunnycdn.com")
+	t.Setenv("AWS_LOADER_REGION", "de")
+	t.Setenv("AWS_LOADER_ACCESS_KEY_ID", "gallerista-originals")
+	t.Setenv("AWS_LOADER_SECRET_ACCESS_KEY", "originals-read-only")
+	t.Setenv("PIUPHOTO_S3_LOADER_BUCKET", "airpix")
+	t.Setenv("PIUPHOTO_S3_LOADER_ENDPOINT", "https://de-s3.storage.bunnycdn.com")
+	t.Setenv("PIUPHOTO_AWS_LOADER_REGION", "de")
+	t.Setenv("PIUPHOTO_AWS_LOADER_ACCESS_KEY_ID", "airpix")
+	t.Setenv("PIUPHOTO_AWS_LOADER_SECRET_ACCESS_KEY", "airpix-read-only")
+
+	file := filepath.Join(t.TempDir(), "routing.yaml")
+	if err := writeRouterConfig(file); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Default map[string]string `json:"default_bucket"`
+		Rules []struct {
+			Bucket map[string]string `json:"bucket"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Default["name"] != "gallerista-originals" ||
+		len(cfg.Rules) != 1 ||
+		cfg.Rules[0].Bucket["name"] != "airpix" ||
+		cfg.Rules[0].Bucket["access_key_id"] != "airpix" ||
+		cfg.Rules[0].Bucket["secret_access_key"] != "airpix-read-only" {
+		t.Fatal("Bunny PiuPhoto route must use its own zone-specific credentials")
+	}
+}
+
 func TestRouterConfigKeepsLegacyBucketAndRoutesPiuphoto(t *testing.T) {
+	t.Setenv("STORAGE_PROVIDER", "r2")
 	t.Setenv("S3_LOADER_BUCKET", "pixieset-originals")
 	t.Setenv("S3_LOADER_ENDPOINT", "https://primary.example")
 	t.Setenv("AWS_LOADER_ACCESS_KEY_ID", "test-primary")

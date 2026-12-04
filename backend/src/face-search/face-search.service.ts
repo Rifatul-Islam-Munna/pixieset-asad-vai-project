@@ -12,6 +12,7 @@ import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWor
 import { BoundedTtlCache } from 'src/lib/bounded-ttl-cache';
 import { AsyncTaskPool } from 'src/lib/async-task-pool';
 import { ImagorService, type ImagorWatermark } from 'src/lib/imagor.service';
+import { MinioService } from 'src/lib/minio.service';
 import { FaceIdentity, FaceIdentityDocument } from './entities/face-identity.entity';
 import { FacePerson, FacePersonDocument } from './entities/face-person.entity';
 
@@ -99,6 +100,7 @@ export class FaceSearchService implements OnModuleInit {
     @InjectModel(FacePerson.name) private readonly facePersonModel: Model<FacePersonDocument>,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     private readonly imagorService: ImagorService,
+    private readonly minioService: MinioService,
   ) {}
 
   async onModuleInit() {
@@ -1223,17 +1225,17 @@ export class FaceSearchService implements OnModuleInit {
     }).select('+originalObjectKey _id url thumbnailUrl metadata width height mediaType watermarked')
       .lean() : [];
     const byImageId = new Map(images.map(image => [String(image._id), image]));
-    return valid.flatMap((person, index) => {
+    return (await Promise.all(valid.map(async (person, index) => {
       const image = byImageId.get(person.imageId);
       if (!image) return [];
-      const delivery = this.publicFaceResultImage(image, collection);
+      const delivery = await this.publicFaceResultImage(image, collection);
       // Fit-in gallery derivatives retain the whole image coordinate space.
       // Small faces get a sharper existing derivative; no original is exposed.
       const imageUrl = Math.min(person.box.width, person.box.height) >= 12
         ? delivery.responsive?.small || delivery.url : delivery.url;
       if (!imageUrl) return [];
       return [{ ...person, imageUrl, label: `Face ${index + 1}` }];
-    });
+    }))).flat();
   }
 
   async searchCollectionByFaceId(collectionIdOrSlug: string, faceId: string, reference?: string) {
@@ -1306,7 +1308,7 @@ export class FaceSearchService implements OnModuleInit {
     }, this.configNumber('FACE_BACKGROUND_START_DELAY_MS', 10000, 0, 60000));
   }
 
-  private publicFaceResultImage(image: any, collection: any) {
+  private async publicFaceResultImage(image: any, collection: any) {
     const metadata = (image?.metadata ?? {}) as Record<string, any>;
     const sourceObjectKey =
       String(image?.originalObjectKey ?? '').trim() ||
@@ -1329,21 +1331,24 @@ export class FaceSearchService implements OnModuleInit {
     const imageCache = (metadata.imageCache ?? {}) as Record<string, any>;
     const cacheUrls = (imageCache.urls ?? {}) as Record<string, any>;
     const collectionCacheVersion = Number(collection?.imageCacheVersion ?? 0);
+    const directView = String(cacheUrls.view ?? '').trim();
+    const directSmall = String(cacheUrls.small ?? '').trim();
     const directCacheReady =
-      collection?.imageCacheStatus === 'ready' &&
+      (!this.minioService.isBunnyStorage() ||
+        (this.minioService.isPublicCacheDeliveryEnabled() &&
+          this.minioService.isPublicCacheUrl(directView) &&
+          this.minioService.isPublicCacheUrl(directSmall))) &&
       collectionCacheVersion > 0 &&
       Number(imageCache.version ?? 0) === collectionCacheVersion &&
       imageCache.status === 'ready' &&
       String(cacheUrls.view ?? '').trim() &&
       String(cacheUrls.small ?? '').trim();
 
-    const directView = String(cacheUrls.view ?? '').trim();
-    const directSmall = String(cacheUrls.small ?? '').trim();
     const url = directCacheReady
       ? directView
       : String(imagorUrls?.url || image?.url || '').trim();
     const thumbnailUrl = directCacheReady
-      ? String(imagorUrls?.thumbnailUrl || directSmall || image?.thumbnailUrl || url)
+      ? String(directSmall || image?.thumbnailUrl || url)
       : String(imagorUrls?.thumbnailUrl || image?.thumbnailUrl || url);
     const responsive = directCacheReady
       ? {
@@ -1360,7 +1365,7 @@ export class FaceSearchService implements OnModuleInit {
     const storedThumbnailUrl = String(image?.thumbnailUrl ?? '').trim();
     const hasWatermark = this.imagorService.hasWatermark(watermark);
 
-    return {
+    return this.minioService.signBrowserAssetUrls({
       _id: image?._id,
       setId: image?.setId,
       url,
@@ -1387,7 +1392,7 @@ export class FaceSearchService implements OnModuleInit {
       responsive,
       watermarked: hasWatermark,
       watermark: hasWatermark ? watermark : undefined,
-      cacheDelivery: directCacheReady ? 'imagor-r2-result' : 'imagor',
+      cacheDelivery: directCacheReady ? 'imagor-result-storage' : 'imagor',
       metadata: {
         filename: metadata.filename,
         fileTitle: metadata.fileTitle,
@@ -1395,7 +1400,7 @@ export class FaceSearchService implements OnModuleInit {
         description: metadata.description,
         caption: metadata.caption,
       },
-    };
+    });
   }
 
   private matchSimilarity() {
@@ -1482,12 +1487,12 @@ export class FaceSearchService implements OnModuleInit {
       .select('+originalObjectKey userId collectionId setId url thumbnailUrl blurDataUrl originalName filename mimetype mediaType width height watermarked order metadata')
       .lean() : [];
     const resolvedCollection = collection ?? await this.findCollection(collectionId);
-    const matchedImages = images.filter(image =>
+    const matchedImages = (await Promise.all(images.filter(image =>
       image.mediaType !== 'video' && similarityMap.has(image._id.toString()),
-    ).map(image => ({
-      ...this.publicFaceResultImage(image, resolvedCollection),
+    ).map(async (image) => ({
+      ...await this.publicFaceResultImage(image, resolvedCollection),
       faceScore: similarityMap.get(image._id.toString())!,
-    })).sort((left, right) => right.faceScore - left.faceScore);
+    })))).sort((left, right) => right.faceScore - left.faceScore);
     return { collectionId, count: matchedImages.length, truncated, matching, images: matchedImages };
   }
 

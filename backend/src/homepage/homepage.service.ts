@@ -15,6 +15,7 @@ import {
   ImagorService,
   type ImagorWatermark,
 } from 'src/lib/imagor.service';
+import { MinioService } from 'src/lib/minio.service';
 
 @Injectable()
 export class HomepageService {
@@ -34,6 +35,7 @@ export class HomepageService {
     @InjectModel(Plan.name)
     private readonly planModel: Model<PlanDocument>,
     private readonly imagorService: ImagorService,
+    private readonly minioService: MinioService,
   ) {}
 
   async getMine(userId: string) {
@@ -240,13 +242,13 @@ export class HomepageService {
     };
 
     if (!passwordValid) {
-      return {
+      return this.minioService.signBrowserAssetUrls({
         ...base,
         integrations: publicIntegrations,
         booking: { enabled: false, url: '' },
         locked: true,
         collections: [],
-      };
+      });
     }
 
     const siteVisibility = site.id === 'main'
@@ -353,14 +355,14 @@ export class HomepageService {
       }),
     );
 
-    return {
+    return this.minioService.signBrowserAssetUrls({
       ...base,
       integrations: publicIntegrations,
       booking: publicBooking,
       locked: false,
       blogPosts,
       collections: publicCollections,
-    };
+    });
   }
 
   private async homepageImageUrl(
@@ -617,7 +619,7 @@ export class HomepageService {
         isMain: false,
       }))),
     ];
-    return {
+    return this.minioService.signBrowserAssetUrls({
       ...safe,
       _id: row._id.toString(),
       hasPassword: Boolean(row.passwordHash),
@@ -625,7 +627,7 @@ export class HomepageService {
       sites,
       subdomainLimit,
       subdomainsUsed: sites.length,
-    };
+    });
   }
 
   private publicBase(homepage: any, site: any) {

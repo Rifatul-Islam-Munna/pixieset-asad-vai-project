@@ -791,7 +791,7 @@ export class CollectionsController {
         width?: number;
         height?: number;
         uploadId?: string;
-        parts?: Array<{ partNumber: number; etag: string }>;
+        parts?: Array<{ partNumber: number; etag?: string }>;
       }>;
       setId?: string;
       watermarkId?: string;

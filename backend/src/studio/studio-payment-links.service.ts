@@ -10,6 +10,7 @@ import {normalizePaymentLinkSettings,paymentLinkAmounts} from './studio-payment-
 import {StudioPaymentsService} from './studio-payments.service';
 import {studioPublicRootDomain} from './studio-public-domain';
 import {StudioSubscriptionService} from './studio-subscription.service';
+import {MinioService} from '../lib/minio.service';
 
 type Provider='stripe'|'paypal';
 const tokenPattern=/^[a-f0-9]{64}$/i;
@@ -29,6 +30,7 @@ export class StudioPaymentLinksService {
     @InjectModel(StudioRecord.name) private readonly records:Model<StudioRecordDocument>,
     @InjectModel(Homepage.name) private readonly homepages:Model<HomepageDocument>,
     private readonly payments:StudioPaymentsService,
+    private readonly minioService:MinioService,
     private readonly subscriptions?:StudioSubscriptionService,
   ) {}
 
@@ -93,7 +95,7 @@ export class StudioPaymentLinksService {
     const legacy=!raw.slug;
     const config=legacy?null:normalizePaymentLinkSettings(raw);
     const gateways=await this.payments.settings(link.userId);
-    return {
+    return this.minioService.signBrowserAssetUrls({
       token, title:link.title,description:link.description,
       amount:link.amount,currency:link.currency,expiresAt:link.dueDate||null,
       ...(config||{
@@ -108,7 +110,7 @@ export class StudioPaymentLinksService {
         stripe:active&&!legacy&&gateways.stripe.ready&&['EUR','USD','GBP','SGD'].includes(link.currency),
         paypal:active&&!legacy&&gateways.paypal.ready&&['EUR','USD','GBP','SGD'].includes(link.currency),
       },
-    };
+    });
   }
 
   private returnUrl(link:StudioRecord,provider:Provider) {

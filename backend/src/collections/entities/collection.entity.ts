@@ -69,8 +69,8 @@ export class Collection {
   @Prop({ type: String, enum: ['', 'queued', 'processing', 'completed'], default: '' })
   faceReindexStatus?: 'queued' | 'processing' | 'completed' | '';
 
-  @Prop({ type: String, enum: ['', 'warming', 'ready'], default: '', index: true })
-  imageCacheStatus?: '' | 'warming' | 'ready';
+  @Prop({ type: String, enum: ['', 'on-demand', 'warming', 'ready'], default: '', index: true })
+  imageCacheStatus?: '' | 'on-demand' | 'warming' | 'ready';
 
   @Prop({ default: 0, index: true })
   imageCacheVersion?: number;

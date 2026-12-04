@@ -21,11 +21,12 @@ import { setTimeout as delay } from 'timers/promises';
 import { readLimitedBody } from 'src/lib/read-limited-body';
 import { AsyncTaskPool } from 'src/lib/async-task-pool';
 import { MinioService } from 'src/lib/minio.service';
-import { backgroundWorkerEnabled, tryAcquireBackgroundWork, releaseBackgroundWork } from 'src/lib/runtime-role';
 import {
-  ImagorService,
-  type ImagorWatermark,
-} from 'src/lib/imagor.service';
+  backgroundWorkerEnabled,
+  tryAcquireBackgroundWork,
+  releaseBackgroundWork,
+} from 'src/lib/runtime-role';
+import { ImagorService, type ImagorWatermark } from 'src/lib/imagor.service';
 import { MailService, type GlobalMailAttachment } from 'src/mail/mail.service';
 import { BrandingEmailService } from 'src/mail/branding-email.service';
 import {
@@ -50,7 +51,10 @@ import {
   HomepageDocument,
 } from 'src/homepage/entities/homepage.entity';
 import { CreateCollectionDto } from './dto/create-collection.dto';
-import { applyStudioCoverTitle, needsStudioCoverTitle } from './collection-cover-small-title';
+import {
+  applyStudioCoverTitle,
+  needsStudioCoverTitle,
+} from './collection-cover-small-title';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { Collection, CollectionDocument } from './entities/collection.entity';
 import {
@@ -117,7 +121,7 @@ type DirectUploadFile = {
   width?: number;
   height?: number;
   uploadId?: string;
-  parts?: Array<{ partNumber: number; etag: string }>;
+  parts?: Array<{ partNumber: number; etag?: string }>;
 };
 
 type ImageMetadataDefaults = {
@@ -192,6 +196,51 @@ export class CollectionsService implements OnModuleInit {
   private lastDirectUploadDiscoveryAt = 0;
   private imageDeleteWorkerRunning = false;
   private lastImageDeleteRecoveryAt = 0;
+  private originalUrlMigrationRunning = false;
+
+  private imageCacheUploadStatus(): 'warming' | 'on-demand' {
+    return this.configService.get<string>('IMAGOR_CACHE_WARM_ENABLED') === 'true'
+      ? 'warming'
+      : 'on-demand';
+  }
+
+  @Interval(30000)
+  async normalizeOriginalImageUrls() {
+    if (!backgroundWorkerEnabled() || this.originalUrlMigrationRunning) return;
+    this.originalUrlMigrationRunning = true;
+    try {
+      const root = this.minioService.getOriginalStorageUrl('__original__').replace(/\/__original__$/, '');
+      const images = await this.imageModel.find({
+        mediaType: { $ne: 'video' },
+        'metadata.originalUrlRoot': { $ne: root },
+        $and: [this.imageCacheSourceClause()],
+      }).select('url thumbnailUrl metadata collectionId +originalObjectKey').limit(100).lean();
+      for (const image of images) {
+        const key = String(image.originalObjectKey || (image.metadata as any)?.directUploadObjectKey || '');
+        const url = this.minioService.getOriginalStorageUrl(key);
+        const previousUrls = [image.url, image.thumbnailUrl].filter(Boolean) as string[];
+        const legacyUrls = [...new Set([
+          ...((image.metadata as any)?.imageCache?.legacyUrls ?? []),
+          ...previousUrls.filter((previous) =>
+            this.minioService.isBunnyStorageObjectUrl(previous) &&
+            !new URL(previous).pathname.endsWith(`/${key.split('/').map(encodeURIComponent).join('/')}`),
+          ),
+        ])];
+        await this.imageModel.updateOne({ _id: image._id, url: image.url }, { $set: {
+          url, thumbnailUrl: url,
+          'metadata.originalUrlRoot': root,
+          ...(legacyUrls.length ? { 'metadata.imageCache.legacyUrls': legacyUrls } : {}),
+        } });
+        await this.collectionModel.updateOne({ _id: image.collectionId, coverImage: { $in: previousUrls } }, {
+          $set: { coverImage: url },
+        });
+      }
+    } catch (error) {
+      console.warn('Could not normalize original image URLs:', error?.message ?? error);
+    } finally {
+      this.originalUrlMigrationRunning = false;
+    }
+  }
 
   onModuleInit() {
     const sharpThreads = Number(
@@ -230,35 +279,55 @@ export class CollectionsService implements OnModuleInit {
       .lean();
     const galleryLimit = Number(owner?.galleryLimit ?? 10);
     if (galleryLimit > 0) {
-      const galleryCount = await this.collectionModel.countDocuments({ userId });
+      const galleryCount = await this.collectionModel.countDocuments({
+        userId,
+      });
       if (galleryCount >= galleryLimit) {
-        throw new BadRequestException(`Your current plan allows ${galleryLimit} galleries.`);
+        throw new BadRequestException(
+          `Your current plan allows ${galleryLimit} galleries.`,
+        );
       }
     }
     const safeDto = await this.sanitizeCollectionCapabilities(userId, dto);
     // Old collection presets sometimes contain a demo label. Default only those
     // labels to the actual photographer studio; never replace custom cover text.
-    const studioBranding = needsStudioCoverTitle(safeDto.design?.coverSmallTitle)
+    const studioBranding = needsStudioCoverTitle(
+      safeDto.design?.coverSmallTitle,
+    )
       ? await this.settingModel
-          .findOne({ userId, type: DashboardSettingType.BRANDING, localId: 'branding' })
+          .findOne({
+            userId,
+            type: DashboardSettingType.BRANDING,
+            localId: 'branding',
+          })
           .select('data.brandText')
           .lean()
       : null;
     const studioName = String(
-      (studioBranding?.data as Record<string, unknown> | undefined)?.brandText ||
-      owner?.businessName || owner?.name || 'Your Studio',
+      (studioBranding?.data as Record<string, unknown> | undefined)
+        ?.brandText ||
+        owner?.businessName ||
+        owner?.name ||
+        'Your Studio',
     ).trim();
     const design = applyStudioCoverTitle(safeDto.design, studioName);
     const publishRecipients = this.cleanEmailList(safeDto.clientEmails);
-    const incomingSettings = ((safeDto.settings ?? {}) as Record<string, any>);
-    const incomingAccess = ((incomingSettings.access ?? {}) as Record<string, any>);
+    const incomingSettings = (safeDto.settings ?? {}) as Record<string, any>;
+    const incomingAccess = (incomingSettings.access ?? {}) as Record<
+      string,
+      any
+    >;
     const collection = await this.collectionModel.create({
       userId,
       name: safeDto.name,
       slug: await this.uniqueSlug(userId, safeDto.name),
       eventDate: safeDto.eventDate ? new Date(safeDto.eventDate) : undefined,
       presetId: safeDto.presetId,
-      tags: [...new Set((safeDto.tags ?? []).map((tag) => String(tag).trim()).filter(Boolean))].slice(0, 20),
+      tags: [
+        ...new Set(
+          (safeDto.tags ?? []).map((tag) => String(tag).trim()).filter(Boolean),
+        ),
+      ].slice(0, 20),
       clientEmails: publishRecipients,
       status: safeDto.status ?? 'draft',
       design,
@@ -267,7 +336,9 @@ export class CollectionsService implements OnModuleInit {
         access: {
           ...incomingAccess,
           allowedEmails: this.cleanEmailList([
-            ...(Array.isArray(incomingAccess.allowedEmails) ? incomingAccess.allowedEmails : []),
+            ...(Array.isArray(incomingAccess.allowedEmails)
+              ? incomingAccess.allowedEmails
+              : []),
             ...publishRecipients,
           ]),
           publishRecipientEmails: publishRecipients,
@@ -310,9 +381,14 @@ export class CollectionsService implements OnModuleInit {
   }
 
   async dashboardOverview(userId: string) {
-    const analyticsOwner = await this.userModel.findById(userId).select('planFeatures').lean();
+    const analyticsOwner = await this.userModel
+      .findById(userId)
+      .select('planFeatures')
+      .lean();
     if (!analyticsOwner?.planFeatures?.basicAnalytics) {
-      throw new BadRequestException('Current plan does not allow Basic Gallery & Sales Analytics.');
+      throw new BadRequestException(
+        'Current plan does not allow Basic Gallery & Sales Analytics.',
+      );
     }
     const now = new Date();
     const periodStart = new Date(now.getTime() - 30 * 86400000);
@@ -355,47 +431,50 @@ export class CollectionsService implements OnModuleInit {
     const ids = collections.map((item) => item._id.toString());
     const [allDownloads, viewGroups, salesGroups, imageCountGroups] =
       await Promise.all([
-      this.downloadActivityModel
-        .find({ collectionId: { $in: ids } })
-        .sort({ createdAt: -1 })
-        .limit(8)
-        .lean(),
-      this.viewModel.aggregate([
-        { $match: { ownerId: userId } },
-        { $group: { _id: '$collectionId', views: { $sum: 1 } } },
-      ]),
-      this.orderModel.aggregate([
-        {
-          $match: {
-            userId,
-            paymentStatus: 'paid',
-            status: { $ne: 'cancelled' },
+        this.downloadActivityModel
+          .find({ collectionId: { $in: ids } })
+          .sort({ createdAt: -1 })
+          .limit(8)
+          .lean(),
+        this.viewModel.aggregate([
+          { $match: { ownerId: userId } },
+          { $group: { _id: '$collectionId', views: { $sum: 1 } } },
+        ]),
+        this.orderModel.aggregate([
+          {
+            $match: {
+              userId,
+              paymentStatus: 'paid',
+              status: { $ne: 'cancelled' },
+            },
           },
-        },
-        { $unwind: '$items' },
-        { $match: { 'items.collectionId': { $in: ids } } },
-        {
-          $group: {
-            _id: '$items.collectionId',
-            sales: { $sum: '$items.total' },
+          { $unwind: '$items' },
+          { $match: { 'items.collectionId': { $in: ids } } },
+          {
+            $group: {
+              _id: '$items.collectionId',
+              sales: { $sum: '$items.total' },
+            },
           },
-        },
-      ]),
-      this.imageModel.aggregate([
-        { $match: { collectionId: { $in: ids } } },
-        {
-          $group: {
-            _id: {
-              collectionId: '$collectionId',
-              logicalId: {
-                $ifNull: ['$metadata.directUploadObjectKey', { $toString: '$_id' }],
+        ]),
+        this.imageModel.aggregate([
+          { $match: { collectionId: { $in: ids } } },
+          {
+            $group: {
+              _id: {
+                collectionId: '$collectionId',
+                logicalId: {
+                  $ifNull: [
+                    '$metadata.directUploadObjectKey',
+                    { $toString: '$_id' },
+                  ],
+                },
               },
             },
           },
-        },
-        { $group: { _id: '$_id.collectionId', count: { $sum: 1 } } },
-      ]),
-    ]);
+          { $group: { _id: '$_id.collectionId', count: { $sum: 1 } } },
+        ]),
+      ]);
     const paid = orders.filter(
       (o) => o.paymentStatus === 'paid' && o.status !== 'cancelled',
     );
@@ -521,7 +600,10 @@ export class CollectionsService implements OnModuleInit {
           _id: {
             collectionId: '$collectionId',
             logicalId: {
-              $ifNull: ['$metadata.directUploadObjectKey', { $toString: '$_id' }],
+              $ifNull: [
+                '$metadata.directUploadObjectKey',
+                { $toString: '$_id' },
+              ],
             },
           },
         },
@@ -540,8 +622,7 @@ export class CollectionsService implements OnModuleInit {
               filter: { _id: collection._id, userId },
               update: {
                 $set: {
-                  imageCount:
-                    countMap.get(collection._id.toString()) ?? 0,
+                  imageCount: countMap.get(collection._id.toString()) ?? 0,
                 },
               },
             },
@@ -573,7 +654,10 @@ export class CollectionsService implements OnModuleInit {
             _id: {
               setId: { $ifNull: ['$setId', 'highlights'] },
               logicalId: {
-                $ifNull: ['$metadata.directUploadObjectKey', { $toString: '$_id' }],
+                $ifNull: [
+                  '$metadata.directUploadObjectKey',
+                  { $toString: '$_id' },
+                ],
               },
             },
           },
@@ -582,7 +666,10 @@ export class CollectionsService implements OnModuleInit {
       ]),
     ]);
     const setImageCounts = Object.fromEntries(
-      setCountRows.map((row) => [String(row._id || 'highlights'), Number(row.count || 0)]),
+      setCountRows.map((row) => [
+        String(row._id || 'highlights'),
+        Number(row.count || 0),
+      ]),
     );
     const imageCount = Object.values(setImageCounts).reduce(
       (sum, count) => sum + Number(count || 0),
@@ -638,7 +725,9 @@ export class CollectionsService implements OnModuleInit {
     const a = Buffer.from(String(given ?? '').trim());
     const b = Buffer.from(expected);
     return (
-      b.length > 0 && a.length === b.length && mobileCrypto.timingSafeEqual(a, b)
+      b.length > 0 &&
+      a.length === b.length &&
+      mobileCrypto.timingSafeEqual(a, b)
     );
   }
 
@@ -716,7 +805,8 @@ export class CollectionsService implements OnModuleInit {
           .lean()
       : null;
     const presetData = preset?.data as any;
-    const collectionAccess = ((collection.settings as any)?.access ?? {}) as Record<string, any>;
+    const collectionAccess = ((collection.settings as any)?.access ??
+      {}) as Record<string, any>;
     const accessSourceSettings = {
       ...((collection.settings as any) ?? {}),
       general: {
@@ -726,14 +816,21 @@ export class CollectionsService implements OnModuleInit {
       access: {
         ...collectionAccess,
         allowedEmails: this.cleanEmailList([
-          ...(Array.isArray(collectionAccess.allowedEmails) ? collectionAccess.allowedEmails : []),
-          ...(Array.isArray(collection.clientEmails) ? collection.clientEmails : []),
+          ...(Array.isArray(collectionAccess.allowedEmails)
+            ? collectionAccess.allowedEmails
+            : []),
+          ...(Array.isArray(collection.clientEmails)
+            ? collection.clientEmails
+            : []),
         ]),
       },
     };
     const accessRaw = (accessSourceSettings as any)?.access ?? {};
     const pinRequired = this.boolSetting(accessRaw.pinEnabled);
-    const pinAuthorized = !pinRequired || (String(pin ?? '').trim() && String(pin ?? '').trim() === String(accessRaw.pinCode ?? '').trim());
+    const pinAuthorized =
+      !pinRequired ||
+      (String(pin ?? '').trim() &&
+        String(pin ?? '').trim() === String(accessRaw.pinCode ?? '').trim());
     const emailAccess = pinRequired
       ? { required: false, authorized: true, status: 'pin-mode', email: '' }
       : this.resolveEmailAccess(accessSourceSettings, email);
@@ -831,7 +928,8 @@ export class CollectionsService implements OnModuleInit {
       ...(presetData?.favorite ?? presetData?.presetFavorite ?? {}),
       ...((collection.settings as any)?.favorite ?? {}),
     } as Record<string, any>;
-    const { printShopEmail: _hiddenPrintShopEmail, ...publicFavoriteSettings } = mergedFavoriteSettings;
+    const { printShopEmail: _hiddenPrintShopEmail, ...publicFavoriteSettings } =
+      mergedFavoriteSettings;
     publicFavoriteSettings.autoShareToPrintShop =
       this.boolSetting(mergedFavoriteSettings.autoShareToPrintShop) &&
       Boolean(this.cleanEmail(mergedFavoriteSettings.printShopEmail));
@@ -882,7 +980,8 @@ export class CollectionsService implements OnModuleInit {
       };
     }
 
-    const { clientEmails: _hiddenClientEmails, ...publicCollection } = collection as any;
+    const { clientEmails: _hiddenClientEmails, ...publicCollection } =
+      collection as any;
     return {
       ...publicCollection,
       coverImage: coverImage || publicCollection.coverImage,
@@ -927,10 +1026,7 @@ export class CollectionsService implements OnModuleInit {
       .updateMany(
         {
           collectionId: id,
-          $or: [
-            { userId: { $exists: false } },
-            { userId: { $ne: userId } },
-          ],
+          $or: [{ userId: { $exists: false } }, { userId: { $ne: userId } }],
         },
         { $set: { userId } },
       )
@@ -1041,7 +1137,11 @@ export class CollectionsService implements OnModuleInit {
     return this.findImagesPage(query, limit, offset);
   }
 
-  async findImageMetadata(userId: string, collectionId: string, imageId: string) {
+  async findImageMetadata(
+    userId: string,
+    collectionId: string,
+    imageId: string,
+  ) {
     if (!Types.ObjectId.isValid(imageId))
       throw new BadRequestException('Image is required');
     const select =
@@ -1057,14 +1157,14 @@ export class CollectionsService implements OnModuleInit {
       image.mediaType !== 'video' &&
       (!aiStatus || aiStatus === 'skipped' || aiStatus === 'failed')
     ) {
-      await this.imageMetadataAiService.ensureQueued(image as any).catch(
-        (error) => {
+      await this.imageMetadataAiService
+        .ensureQueued(image as any)
+        .catch((error) => {
           console.warn(
             'Could not re-check AI metadata eligibility:',
             error?.message ?? error,
           );
-        },
-      );
+        });
       return (
         (await this.imageModel
           .findOne({ _id: imageId, collectionId, userId })
@@ -1101,7 +1201,8 @@ export class CollectionsService implements OnModuleInit {
           .lean()
       : null;
     const presetData = preset?.data as any;
-    const collectionAccess = ((collection.settings as any)?.access ?? {}) as Record<string, any>;
+    const collectionAccess = ((collection.settings as any)?.access ??
+      {}) as Record<string, any>;
     const accessSourceSettings = {
       ...((collection.settings as any) ?? {}),
       general: {
@@ -1111,14 +1212,21 @@ export class CollectionsService implements OnModuleInit {
       access: {
         ...collectionAccess,
         allowedEmails: this.cleanEmailList([
-          ...(Array.isArray(collectionAccess.allowedEmails) ? collectionAccess.allowedEmails : []),
-          ...(Array.isArray(collection.clientEmails) ? collection.clientEmails : []),
+          ...(Array.isArray(collectionAccess.allowedEmails)
+            ? collectionAccess.allowedEmails
+            : []),
+          ...(Array.isArray(collection.clientEmails)
+            ? collection.clientEmails
+            : []),
         ]),
       },
     };
     const accessRaw = (accessSourceSettings as any)?.access ?? {};
     const pinRequired = this.boolSetting(accessRaw.pinEnabled);
-    const pinAuthorized = !pinRequired || (String(pin ?? '').trim() && String(pin ?? '').trim() === String(accessRaw.pinCode ?? '').trim());
+    const pinAuthorized =
+      !pinRequired ||
+      (String(pin ?? '').trim() &&
+        String(pin ?? '').trim() === String(accessRaw.pinCode ?? '').trim());
     const emailAccess = pinRequired
       ? { required: false, authorized: true, status: 'pin-mode', email: '' }
       : this.resolveEmailAccess(accessSourceSettings, email);
@@ -1336,17 +1444,26 @@ export class CollectionsService implements OnModuleInit {
       categories: string[];
     };
     const rows = new Map<string, ClientContactRow>();
-    const mergeContact = (email: string, category?: string, source?: string, marketingOptIn = false) => {
+    const mergeContact = (
+      email: string,
+      category?: string,
+      source?: string,
+      marketingOptIn = false,
+    ) => {
       const existing = rows.get(email);
       const cleanCategory = String(category ?? '').trim();
-      const categories = [...new Set([
-        ...(existing?.categories ?? []),
-        ...(cleanCategory ? [cleanCategory] : []),
-      ])];
+      const categories = [
+        ...new Set([
+          ...(existing?.categories ?? []),
+          ...(cleanCategory ? [cleanCategory] : []),
+        ]),
+      ];
       const preferIncoming = String(source ?? '').startsWith('manual-');
       rows.set(email, {
         email,
-        collectionName: preferIncoming ? cleanCategory : existing?.collectionName || cleanCategory,
+        collectionName: preferIncoming
+          ? cleanCategory
+          : existing?.collectionName || cleanCategory,
         source: preferIncoming ? source : existing?.source || source,
         marketingOptIn: Boolean(existing?.marketingOptIn || marketingOptIn),
         categories,
@@ -1355,13 +1472,20 @@ export class CollectionsService implements OnModuleInit {
     for (const contact of registrations) {
       const email = this.cleanEmail(contact.email);
       if (!email) continue;
-      mergeContact(email, contact.collectionName, contact.lastSource, Boolean(contact.marketingOptIn));
+      mergeContact(
+        email,
+        contact.collectionName,
+        contact.lastSource,
+        Boolean(contact.marketingOptIn),
+      );
     }
     for (const collection of collections) {
       for (const email of this.cleanEmailList(collection.clientEmails))
         mergeContact(email, collection.name, 'publish-recipient');
     }
-    return [...rows.values()].sort((left, right) => left.email.localeCompare(right.email));
+    return [...rows.values()].sort((left, right) =>
+      left.email.localeCompare(right.email),
+    );
   }
 
   async addMarketingContacts(
@@ -1409,7 +1533,9 @@ export class CollectionsService implements OnModuleInit {
             email: item.email,
             lastSource: source,
             marketingOptIn: true,
-            ...(!existing?.marketingOptIn ? { marketingOptedInAt: new Date() } : {}),
+            ...(!existing?.marketingOptIn
+              ? { marketingOptedInAt: new Date() }
+              : {}),
           },
           $setOnInsert: { collectionId: source },
           $addToSet: { sources: source },
@@ -1610,7 +1736,12 @@ export class CollectionsService implements OnModuleInit {
       { $setOnInsert: { userId: email, imageId, collectionId } },
       { upsert: true },
     );
-    await this.queueCollectionLifecycle(collection, 'client-favorite', [email], siteSlug).catch(() => undefined);
+    await this.queueCollectionLifecycle(
+      collection,
+      'client-favorite',
+      [email],
+      siteSlug,
+    ).catch(() => undefined);
     return { favorited: true, imageId, collectionId };
   }
 
@@ -1621,16 +1752,22 @@ export class CollectionsService implements OnModuleInit {
   ) {
     const email = this.cleanEmail(body?.email);
     if (!email) throw new BadRequestException('Email is required');
-    const collection = await this.findCollectionByIdentifier(identifier, siteSlug);
+    const collection = await this.findCollectionByIdentifier(
+      identifier,
+      siteSlug,
+    );
     if (!this.isPublicCollectionVisible(collection))
       throw new NotFoundException('Collection not found');
 
     const favoriteSettings = await this.mergedFavoriteSettings(collection);
     if (!this.boolSetting(favoriteSettings.autoShareToPrintShop)) {
-      throw new BadRequestException('Print shop handoff is not enabled for this gallery');
+      throw new BadRequestException(
+        'Print shop handoff is not enabled for this gallery',
+      );
     }
     const recipient = this.cleanEmail(favoriteSettings.printShopEmail);
-    if (!recipient) throw new BadRequestException('Print shop email is not configured');
+    if (!recipient)
+      throw new BadRequestException('Print shop email is not configured');
 
     const collectionId = collection._id.toString();
     const favorites = await this.imageFavoriteModel
@@ -1638,26 +1775,39 @@ export class CollectionsService implements OnModuleInit {
       .select('imageId')
       .lean();
     const favoriteIds = new Set(favorites.map((item) => String(item.imageId)));
-    const requestedIds = [...new Set((Array.isArray(body?.imageIds) ? body.imageIds : [])
-      .map((value) => String(value))
-      .filter((value) => Types.ObjectId.isValid(value)))];
+    const requestedIds = [
+      ...new Set(
+        (Array.isArray(body?.imageIds) ? body.imageIds : [])
+          .map((value) => String(value))
+          .filter((value) => Types.ObjectId.isValid(value)),
+      ),
+    ];
     if (!requestedIds.length)
       throw new BadRequestException('No favorite photos are selected');
     if (requestedIds.some((imageId) => !favoriteIds.has(imageId))) {
-      throw new BadRequestException('Favorite selection is still syncing. Please try again.');
+      throw new BadRequestException(
+        'Favorite selection is still syncing. Please try again.',
+      );
     }
     const finalIds = requestedIds;
 
     const images = await this.imageModel
       .find({ collectionId, _id: { $in: finalIds } })
-      .select('_id url originalName filename mimetype mediaType sizeBytes order metadata')
+      .select(
+        '_id url originalName filename mimetype mediaType sizeBytes order metadata',
+      )
       .sort({ order: 1, createdAt: 1 })
       .lean();
-    if (!images.length) throw new BadRequestException('Favorite files were not found');
+    if (!images.length)
+      throw new BadRequestException('Favorite files were not found');
 
     const attachmentBudget = Math.max(
       0,
-      Number(this.configService.get<string>('PRINT_SHOP_EMAIL_ATTACHMENT_MAX_BYTES') || 12 * 1024 * 1024),
+      Number(
+        this.configService.get<string>(
+          'PRINT_SHOP_EMAIL_ATTACHMENT_MAX_BYTES',
+        ) || 12 * 1024 * 1024,
+      ),
     );
     let remainingBytes = attachmentBudget;
     const attachments: GlobalMailAttachment[] = [];
@@ -1665,8 +1815,12 @@ export class CollectionsService implements OnModuleInit {
       if (image.mediaType === 'video' || remainingBytes <= 0) continue;
       const declaredSize = Math.max(0, Number(image.sizeBytes ?? 0));
       if (declaredSize && declaredSize > remainingBytes) continue;
-      const attachment = await this.loadPrintShopAttachment(image, remainingBytes).catch(() => null);
-      if (!attachment || attachment.content.byteLength > remainingBytes) continue;
+      const attachment = await this.loadPrintShopAttachment(
+        image,
+        remainingBytes,
+      ).catch(() => null);
+      if (!attachment || attachment.content.byteLength > remainingBytes)
+        continue;
       attachments.push(attachment);
       remainingBytes -= attachment.content.byteLength;
     }
@@ -1697,7 +1851,10 @@ export class CollectionsService implements OnModuleInit {
         : 'All requested photo files are attached.',
     ].join('\n');
     const htmlRows = rows
-      .map((row) => `<li><strong>${escapeEmailHtml(row.fileName)}</strong> - <a href="${escapeEmailHtml(row.url)}">download file</a></li>`)
+      .map(
+        (row) =>
+          `<li><strong>${escapeEmailHtml(row.fileName)}</strong> - <a href="${escapeEmailHtml(row.url)}">download file</a></li>`,
+      )
       .join('');
     const html = [
       '<h1>Completed favorite selection</h1>',
@@ -1711,7 +1868,9 @@ export class CollectionsService implements OnModuleInit {
         : '<p>All requested photo files are attached to this email.</p>',
     ].join('');
 
-    const brand = await this.brandingEmailService.loadBrandData(String(collection.userId));
+    const brand = await this.brandingEmailService.loadBrandData(
+      String(collection.userId),
+    );
     const brandedHtml = `<div style="font-family:Arial,sans-serif">${html}</div>`;
 
     const result = await this.mailService.send({
@@ -1733,11 +1892,13 @@ export class CollectionsService implements OnModuleInit {
 
   private async mergedFavoriteSettings(collection: any) {
     const preset = collection.presetId
-      ? await this.settingModel.findOne({
-          userId: collection.userId,
-          type: DashboardSettingType.PRESET,
-          localId: collection.presetId,
-        }).lean()
+      ? await this.settingModel
+          .findOne({
+            userId: collection.userId,
+            type: DashboardSettingType.PRESET,
+            localId: collection.presetId,
+          })
+          .lean()
       : null;
     const presetData = preset?.data as any;
     return {
@@ -1746,10 +1907,15 @@ export class CollectionsService implements OnModuleInit {
     } as Record<string, any>;
   }
 
-  private async loadPrintShopAttachment(image: any, maxBytes: number): Promise<GlobalMailAttachment | null> {
+  private async loadPrintShopAttachment(
+    image: any,
+    maxBytes: number,
+  ): Promise<GlobalMailAttachment | null> {
     const rawUrl = String(image?.url ?? '').trim();
     if (!rawUrl) return null;
-    const filename = String(image?.originalName || image?.filename || `photo-${image?._id || 'file'}`);
+    const filename = String(
+      image?.originalName || image?.filename || `photo-${image?._id || 'file'}`,
+    );
     const contentType = String(image?.mimetype || '').trim() || undefined;
     if (rawUrl.startsWith('/uploads/')) {
       const relative = rawUrl.split(/[?#]/)[0].replace(/^\/+/, '');
@@ -1774,7 +1940,8 @@ export class CollectionsService implements OnModuleInit {
     return {
       filename,
       content,
-      contentType: contentType || response.headers.get('content-type') || undefined,
+      contentType:
+        contentType || response.headers.get('content-type') || undefined,
     };
   }
 
@@ -1881,9 +2048,11 @@ export class CollectionsService implements OnModuleInit {
         email: user?.email || user?.name || favoriteUserId,
         name: 'My Favorites',
         photos: listImages.length,
-        filenames: listImages.map(
-          (favorite) =>
-            this.imageDisplayName(imageMap.get(favorite.imageId), favorite.imageId),
+        filenames: listImages.map((favorite) =>
+          this.imageDisplayName(
+            imageMap.get(favorite.imageId),
+            favorite.imageId,
+          ),
         ),
         images: listImages.map((favorite) => {
           const image = imageMap.get(favorite.imageId);
@@ -2264,22 +2433,27 @@ export class CollectionsService implements OnModuleInit {
     if (!collection) throw new NotFoundException('Collection not found');
     const wasPublished = collection.status === 'published';
     dto = await this.sanitizeCollectionCapabilities(userId, dto, id);
-    const currentSettings = ((collection.settings ?? {}) as Record<string, any>);
-    const currentAccess = ((currentSettings.access ?? {}) as Record<string, any>);
+    const currentSettings = (collection.settings ?? {}) as Record<string, any>;
+    const currentAccess = (currentSettings.access ?? {}) as Record<string, any>;
     const previousPublishRecipients = this.cleanEmailList(
       Array.isArray(currentAccess.publishRecipientEmails)
         ? currentAccess.publishRecipientEmails
         : collection.clientEmails,
     );
-    const nextPublishRecipients = dto.clientEmails !== undefined
-      ? this.cleanEmailList(dto.clientEmails)
-      : this.cleanEmailList(collection.clientEmails);
-    const requestedSettings = dto.settings !== undefined
-      ? ((dto.settings ?? {}) as Record<string, any>)
-      : currentSettings;
-    const requestedAccess = ((requestedSettings.access ?? currentAccess) as Record<string, any>);
+    const nextPublishRecipients =
+      dto.clientEmails !== undefined
+        ? this.cleanEmailList(dto.clientEmails)
+        : this.cleanEmailList(collection.clientEmails);
+    const requestedSettings =
+      dto.settings !== undefined
+        ? ((dto.settings ?? {}) as Record<string, any>)
+        : currentSettings;
+    const requestedAccess = (requestedSettings.access ??
+      currentAccess) as Record<string, any>;
     const requestedAllowedEmails = this.cleanEmailList(
-      Array.isArray(requestedAccess.allowedEmails) ? requestedAccess.allowedEmails : [],
+      Array.isArray(requestedAccess.allowedEmails)
+        ? requestedAccess.allowedEmails
+        : [],
     );
     const manualAllowedEmails = requestedAllowedEmails.filter(
       (email) => !previousPublishRecipients.includes(email),
@@ -2311,7 +2485,9 @@ export class CollectionsService implements OnModuleInit {
       collection.coverImage = dto.coverImage || undefined;
     if (dto.sets !== undefined) {
       const currentSets = collection.sets ?? [];
-      const currentById = new Map(currentSets.map((set) => [String(set.id), set]));
+      const currentById = new Map(
+        currentSets.map((set) => [String(set.id), set]),
+      );
       const seenSetIds = new Set<string>();
       const nextSets = dto.sets.map((set) => {
         const setId = String(set.id ?? '').trim();
@@ -2328,7 +2504,7 @@ export class CollectionsService implements OnModuleInit {
           watermarkId: set.watermarkId || currentSet?.watermarkId || undefined,
           createdAt: set.createdAt
             ? new Date(set.createdAt)
-            : currentSet?.createdAt ?? new Date(),
+            : (currentSet?.createdAt ?? new Date()),
         };
       });
       const nextSetIds = nextSets.map((set) => set.id);
@@ -2351,8 +2527,12 @@ export class CollectionsService implements OnModuleInit {
         ? nextSets
         : [{ id: 'highlights', name: 'Featured', createdAt: new Date() }];
     }
-    if (dto.tags !== undefined) collection.tags = [...new Set(dto.tags.map((tag) => String(tag).trim()).filter(Boolean))].slice(0, 20);
-    if (dto.clientEmails !== undefined) collection.clientEmails = nextPublishRecipients;
+    if (dto.tags !== undefined)
+      collection.tags = [
+        ...new Set(dto.tags.map((tag) => String(tag).trim()).filter(Boolean)),
+      ].slice(0, 20);
+    if (dto.clientEmails !== undefined)
+      collection.clientEmails = nextPublishRecipients;
     if (dto.watermarkId !== undefined)
       collection.watermarkId = dto.watermarkId || undefined;
     if (dto.expiresAt !== undefined)
@@ -2361,7 +2541,10 @@ export class CollectionsService implements OnModuleInit {
     if (dto.showOnHomepage !== undefined)
       collection.showOnHomepage = dto.showOnHomepage;
     if (dto.homepageSiteIds !== undefined)
-      collection.homepageSiteIds = await this.validateHomepageSiteIds(userId, dto.homepageSiteIds);
+      collection.homepageSiteIds = await this.validateHomepageSiteIds(
+        userId,
+        dto.homepageSiteIds,
+      );
     if (dto.design !== undefined) collection.design = dto.design;
     if (dto.settings !== undefined || dto.clientEmails !== undefined)
       collection.settings = syncedSettings;
@@ -2414,7 +2597,9 @@ export class CollectionsService implements OnModuleInit {
 
     const images = await this.imageModel
       .find({ collectionId: id, userId })
-      .select('+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes')
+      .select(
+        '+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes',
+      )
       .sort({ order: 1, createdAt: -1 })
       .lean();
     const name = `${source.name} Copy`;
@@ -2437,9 +2622,10 @@ export class CollectionsService implements OnModuleInit {
       imageCount: images.length,
       status: 'draft',
       showOnHomepage: source.showOnHomepage !== false,
-      homepageSiteIds: Array.isArray(source.homepageSiteIds) && source.homepageSiteIds.length
-        ? source.homepageSiteIds
-        : ['main'],
+      homepageSiteIds:
+        Array.isArray(source.homepageSiteIds) && source.homepageSiteIds.length
+          ? source.homepageSiteIds
+          : ['main'],
     });
 
     if (images.length) {
@@ -2461,7 +2647,9 @@ export class CollectionsService implements OnModuleInit {
           sizeBytes: image.sizeBytes,
           watermarked: image.watermarked,
           metadata: (() => {
-            const metadata = { ...((image.metadata ?? {}) as Record<string, any>) };
+            const metadata = {
+              ...((image.metadata ?? {}) as Record<string, any>),
+            };
             delete metadata.imageCache;
             return metadata;
           })(),
@@ -2469,7 +2657,7 @@ export class CollectionsService implements OnModuleInit {
         })),
       );
       // A duplicated gallery reuses the same stored objects. Do not charge
-      // storage twice when no physical R2 bytes were copied.
+      // storage twice when no physical storage bytes were copied.
     }
 
     return { collection: collection.toObject(), copied: images.length };
@@ -2481,7 +2669,9 @@ export class CollectionsService implements OnModuleInit {
 
     const images = await this.imageModel
       .find({ collectionId: id, userId })
-      .select('+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes');
+      .select(
+        '+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes',
+      );
     const candidatePrivateKeys = [
       ...new Set(
         images
@@ -2597,11 +2787,7 @@ export class CollectionsService implements OnModuleInit {
     return collection.toObject();
   }
 
-  async reorderSets(
-    userId: string,
-    collectionId: string,
-    setIds: string[],
-  ) {
+  async reorderSets(userId: string, collectionId: string, setIds: string[]) {
     if (!Array.isArray(setIds) || !setIds.length)
       throw new BadRequestException('Set order is required');
 
@@ -2617,10 +2803,14 @@ export class CollectionsService implements OnModuleInit {
       normalizedIds.length !== currentSets.length ||
       new Set(normalizedIds).size !== currentSets.length
     ) {
-      throw new BadRequestException('Set order must contain every set exactly once');
+      throw new BadRequestException(
+        'Set order must contain every set exactly once',
+      );
     }
 
-    const currentById = new Map(currentSets.map((set) => [String(set.id), set]));
+    const currentById = new Map(
+      currentSets.map((set) => [String(set.id), set]),
+    );
     if (normalizedIds.some((id) => !currentById.has(id)))
       throw new BadRequestException('Set order contains an unknown set');
 
@@ -2704,7 +2894,7 @@ export class CollectionsService implements OnModuleInit {
     );
     const now = new Date();
 
-    // Queue the physical R2/public-file cleanup before removing DB records.
+    // Queue the physical object-storage/public-file cleanup before removing DB records.
     // The delete worker retries failures in the background and also removes face data.
     for (let offset = 0; offset < images.length; offset += 500) {
       const batch = images.slice(offset, offset + 500);
@@ -2715,12 +2905,32 @@ export class CollectionsService implements OnModuleInit {
             metadata.directUploadObjectKey ?? '',
           ).trim();
           const storageMode = String(metadata.storageMode ?? '');
-          const publicReferences =
-            ['original-imgproxy', 'original-imagor'].includes(storageMode)
+          const legacyPublicUrls = Array.isArray(
+            metadata.imageCache?.legacyUrls,
+          )
+            ? metadata.imageCache.legacyUrls
+                .map((value: unknown) => String(value || '').trim())
+                .filter(Boolean)
+            : [];
+          const currentPublicReferences = [
+            image.url,
+            image.thumbnailUrl,
+            image.filename,
+          ]
+            .filter(Boolean)
+            .filter(
+              (reference) =>
+                !(
+                  this.minioService.isBunnyStorage() &&
+                  this.minioService.isPublicCacheUrl(String(reference))
+                ),
+            ) as string[];
+          const publicReferences = [
+            ...(['original-imgproxy', 'original-imagor'].includes(storageMode)
               ? []
-              : [image.url, image.thumbnailUrl, image.filename].filter(
-                  Boolean,
-                ) as string[];
+              : currentPublicReferences),
+            ...legacyPublicUrls,
+          ];
           const privateObjectKeys = [
             String(image.originalObjectKey ?? '').trim(),
             directObjectKey,
@@ -2806,7 +3016,9 @@ export class CollectionsService implements OnModuleInit {
       await this.decrementStorageUsedBytes(userId, reclaimedBytes);
 
     const deletedUrls = new Set(
-      images.flatMap((image) => [image.url, image.thumbnailUrl]).filter(Boolean),
+      images
+        .flatMap((image) => [image.url, image.thumbnailUrl])
+        .filter(Boolean),
     );
     if (collection.coverImage && deletedUrls.has(collection.coverImage)) {
       const nextCover = await this.imageModel
@@ -2825,7 +3037,7 @@ export class CollectionsService implements OnModuleInit {
     this.syncCollectionSetNamesInSettings(collection);
     await collection.save();
 
-    // Jobs that had not produced a gallery image yet still own a raw private R2
+    // Jobs that had not produced a gallery image yet still own a raw private object-storage
     // object. Remove those asynchronously so deleting a set also clears uploads
     // that were pending in the background.
     if (unfinishedUploadObjectKeys.length) {
@@ -2969,7 +3181,7 @@ export class CollectionsService implements OnModuleInit {
           coverImage: collection.coverImage ?? uploaded[0]?.url,
           ...(this.imagorService.isEnabled() && uploaded.length
             ? {
-                imageCacheStatus: 'warming',
+                imageCacheStatus: this.imageCacheUploadStatus(),
                 imageCacheVersion: IMAGE_CACHE_VERSION,
               }
             : {}),
@@ -2980,7 +3192,10 @@ export class CollectionsService implements OnModuleInit {
       },
     );
     await this.imageMetadataAiService.enqueueMany(uploaded).catch((error) => {
-      console.warn('Could not queue AI image metadata:', error?.message ?? error);
+      console.warn(
+        'Could not queue AI image metadata:',
+        error?.message ?? error,
+      );
     });
     // Pending face indexing is discovered from MongoDB by the background sweep.
     if (collection.status === 'published' && uploaded.length) {
@@ -3071,7 +3286,7 @@ export class CollectionsService implements OnModuleInit {
                 resultMode: '',
                 nextAttemptAt: new Date(Date.now() + 10_000),
                 statusMessage:
-                  'Upload authorized. Backend will automatically take over as soon as the raw file reaches R2.',
+                  'Upload authorized. Backend will automatically take over as soon as the raw file reaches object storage.',
               },
             },
             upsert: true,
@@ -3097,7 +3312,9 @@ export class CollectionsService implements OnModuleInit {
 
     const collection = await this.collectionModel
       .findOne({ _id: collectionId, userId })
-      .select('userId name slug status clientEmails sets watermarkId presetId coverImage')
+      .select(
+        'userId name slug status clientEmails sets watermarkId presetId coverImage',
+      )
       .lean();
     if (!collection) throw new NotFoundException('Collection not found');
     const activeSet = setId
@@ -3107,42 +3324,38 @@ export class CollectionsService implements OnModuleInit {
     const resolvedSetId = activeSet?.id || 'highlights';
     const uploadScope = `collections/${collectionId}/sets/${resolvedSetId}`;
 
-    const verified = await this.mapDirectUploadIo(
-      files,
-      12,
-      async (file) => {
-        let verified:
-          | Awaited<ReturnType<MinioService['verifyDirectUpload']>>
-          | undefined;
-        if (file.uploadId && file.parts?.length) {
-          try {
-            await this.minioService.completeDirectMultipartUpload(
-              userId,
-              {
-                objectKey: file.objectKey,
-                uploadId: file.uploadId,
-                parts: file.parts,
-              },
-              uploadScope,
-            );
-          } catch (error) {
-            verified = await this.minioService
-              .verifyDirectUpload(userId, file, uploadScope)
-              .catch(() => undefined);
-            if (!verified) throw error;
-          }
+    const verified = await this.mapDirectUploadIo(files, 12, async (file) => {
+      let verified:
+        | Awaited<ReturnType<MinioService['verifyDirectUpload']>>
+        | undefined;
+      if (file.uploadId && file.parts?.length) {
+        try {
+          await this.minioService.completeDirectMultipartUpload(
+            userId,
+            {
+              objectKey: file.objectKey,
+              uploadId: file.uploadId,
+              parts: file.parts,
+            },
+            uploadScope,
+          );
+        } catch (error) {
+          verified = await this.minioService
+            .verifyDirectUpload(userId, file, uploadScope)
+            .catch(() => undefined);
+          if (!verified) throw error;
         }
-        return {
-          ...file,
-          ...(verified ??
-            (await this.minioService.verifyDirectUpload(
-              userId,
-              file,
-              uploadScope,
-            ))),
-        };
-      },
-    );
+      }
+      return {
+        ...file,
+        ...(verified ??
+          (await this.minioService.verifyDirectUpload(
+            userId,
+            file,
+            uploadScope,
+          ))),
+      };
+    });
     await this.ensureStorageAvailable(
       userId,
       verified.reduce((sum, file) => sum + file.size, 0),
@@ -3168,7 +3381,7 @@ export class CollectionsService implements OnModuleInit {
           })
           .lean();
         if (existingVideo) {
-          savedVideos.push(this.publicImageRecord(existingVideo));
+          savedVideos.push(await this.publicImageRecord(existingVideo));
           continue;
         }
         const image = await this.imageModel.create({
@@ -3197,7 +3410,7 @@ export class CollectionsService implements OnModuleInit {
           { _id: userId },
           { $inc: { storageUsedBytes: file.size } },
         );
-        savedVideos.push(this.publicImageRecord(image.toObject()));
+        savedVideos.push(await this.publicImageRecord(image.toObject()));
         newVideoCount += 1;
       }
       if (newVideoCount) {
@@ -3213,7 +3426,7 @@ export class CollectionsService implements OnModuleInit {
     );
 
     let savedImages: any[] = [];
-    if (imageDirectFiles.length && this.imagorService.isEnabled()) {
+    if (imageDirectFiles.length) {
       const batchWatermark = await this.resolveEffectiveWatermark(
         userId,
         collection,
@@ -3254,73 +3467,22 @@ export class CollectionsService implements OnModuleInit {
           if (replaceImageId) {
             await this.replaceImageAfterDirectProcessing(jobLike as any);
           }
-          return this.publicImageRecord(image);
+          return await this.publicImageRecord(image);
         },
       );
 
       await this.imageProcessingJobModel.deleteMany({
         objectKey: { $in: imageDirectFiles.map((file) => file.objectKey) },
       });
-    } else if (imageDirectFiles.length) {
-      await this.imageProcessingJobModel.bulkWrite(
-        imageDirectFiles.map((file) => ({
-          updateOne: {
-            filter: { objectKey: file.objectKey },
-            update: {
-              $setOnInsert: {
-                userId,
-                collectionId,
-                setId: resolvedSetId,
-                watermarkId,
-                replaceImageId,
-                objectKey: file.objectKey,
-                name: file.name,
-                type: file.type,
-                size: file.size,
-                durationSeconds: this.safeSeconds(file.durationSeconds),
-                width: this.safeDimension(file.width),
-                height: this.safeDimension(file.height),
-                status: 'queued',
-                attempts: 0,
-                lastError: '',
-                resultMode: '',
-                nextAttemptAt: new Date(),
-                statusMessage:
-                  'Raw upload is safe in R2. Waiting for background optimization.',
-              },
-            },
-            upsert: true,
-          },
-        })),
-        { ordered: false },
-      );
-      await this.imageProcessingJobModel.updateMany(
-        {
-          objectKey: { $in: imageDirectFiles.map((file) => file.objectKey) },
-          status: 'awaiting-upload',
-        },
-        {
-          $set: {
-            status: 'queued',
-            nextAttemptAt: new Date(),
-            lastError: '',
-            statusMessage:
-              'Raw upload is safe in R2. Waiting for background optimization.',
-          },
-        },
-      );
     }
 
     const savedItems = [...savedVideos, ...savedImages];
-    if (
-      this.imagorService.isEnabled() &&
-      savedImages.length
-    ) {
+    if (this.imagorService.isEnabled() && savedImages.length) {
       await this.collectionModel.updateOne(
         { _id: collectionId, userId },
         {
           $set: {
-            imageCacheStatus: 'warming',
+            imageCacheStatus: this.imageCacheUploadStatus(),
             imageCacheVersion: IMAGE_CACHE_VERSION,
           },
           $unset: { imageCacheReadyAt: 1 },
@@ -3336,7 +3498,7 @@ export class CollectionsService implements OnModuleInit {
 
     return {
       items: savedItems,
-      queued: this.imagorService.isEnabled() ? 0 : imageDirectFiles.length,
+      queued: 0,
     };
   }
 
@@ -3405,7 +3567,10 @@ export class CollectionsService implements OnModuleInit {
             _id: {
               setId: { $ifNull: ['$setId', 'highlights'] },
               logicalId: {
-                $ifNull: ['$metadata.directUploadObjectKey', { $toString: '$_id' }],
+                $ifNull: [
+                  '$metadata.directUploadObjectKey',
+                  { $toString: '$_id' },
+                ],
               },
             },
           },
@@ -3430,8 +3595,9 @@ export class CollectionsService implements OnModuleInit {
           .sort({ createdAt: -1 })
           .lean()
       : [];
-    const publicCompletedImages =
-      await this.publicImageRecordsForCollection(completedImages as any[]);
+    const publicCompletedImages = await this.publicImageRecordsForCollection(
+      completedImages as any[],
+    );
     const setImageCounts = Object.fromEntries(
       setCountRows.map((row) => [
         String(row._id || 'highlights'),
@@ -3459,9 +3625,7 @@ export class CollectionsService implements OnModuleInit {
       failed,
       pending: queued + processing,
       optimized: imagorActive ? 0 : (recentCounts.get('optimized') ?? 0),
-      rawFallback: imagorActive
-        ? 0
-        : (recentCounts.get('raw-fallback') ?? 0),
+      rawFallback: imagorActive ? 0 : (recentCounts.get('raw-fallback') ?? 0),
       imageCount,
       setImageCounts,
       completedImages: imagorActive ? [] : publicCompletedImages,
@@ -3479,7 +3643,11 @@ export class CollectionsService implements OnModuleInit {
   @Interval(2000)
   async processDirectImageQueueTick() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.directImageWorkerRunning || !tryAcquireBackgroundWork('image-recovery')) return;
+    if (
+      this.directImageWorkerRunning ||
+      !tryAcquireBackgroundWork('image-recovery')
+    )
+      return;
     this.directImageWorkerRunning = true;
     try {
       const now = Date.now();
@@ -3487,8 +3655,7 @@ export class CollectionsService implements OnModuleInit {
         if (now - this.lastDirectUploadDiscoveryAt >= 5_000) {
           this.lastDirectUploadDiscoveryAt = now;
           await this.discoverCompletedDirectUploads();
-        }
-        else await this.reconcileLegacyImagorJobsOnce();
+        } else await this.reconcileLegacyImagorJobsOnce();
         if (now - this.lastDirectImageRecoveryAt >= 60_000) {
           this.lastDirectImageRecoveryAt = now;
           await this.imageProcessingJobModel.deleteMany({
@@ -3514,7 +3681,8 @@ export class CollectionsService implements OnModuleInit {
             $set: {
               status: 'queued',
               nextAttemptAt: new Date(now),
-              lastError: 'Recovered after an interrupted image-processing worker',
+              lastError:
+                'Recovered after an interrupted image-processing worker',
               statusMessage:
                 'Recovered after a restart. Background optimization will retry automatically.',
             },
@@ -3590,10 +3758,7 @@ export class CollectionsService implements OnModuleInit {
           .recoverDirectMultipartUpload(job.userId, {
             objectKey: job.objectKey,
             uploadId: job.uploadId,
-            expectedPartCount: Math.max(
-              1,
-              Number(job.multipartPartCount ?? 0),
-            ),
+            expectedPartCount: Math.max(1, Number(job.multipartPartCount ?? 0)),
             expectedSize: Math.max(0, Number(job.size ?? 0)),
           })
           .catch(() => false);
@@ -3624,7 +3789,7 @@ export class CollectionsService implements OnModuleInit {
               nextAttemptAt: new Date(),
               lastError: '',
               statusMessage:
-                'Raw upload reached R2. Backend recovered the upload and will finish it automatically.',
+                'Raw upload reached object storage. Backend recovered the upload and will finish it automatically.',
             },
           },
         );
@@ -3641,7 +3806,7 @@ export class CollectionsService implements OnModuleInit {
             $set: {
               status: 'failed',
               lastError:
-                'Browser upload never reached a complete R2 object within 24 hours.',
+                'Browser upload never reached a complete object-storage object within 24 hours.',
               statusMessage:
                 'The browser upload did not finish. Upload this file again.',
             },
@@ -3722,10 +3887,7 @@ export class CollectionsService implements OnModuleInit {
     );
     return Math.max(
       1,
-      Math.min(
-        2,
-        Number.isFinite(configured) ? Math.floor(configured) : 1,
-      ),
+      Math.min(2, Number.isFinite(configured) ? Math.floor(configured) : 1),
     );
   }
 
@@ -3750,7 +3912,10 @@ export class CollectionsService implements OnModuleInit {
 
     return (
       Math.max(0, Number(job.size ?? 0)) >=
-        Math.max(1, Number.isFinite(sizeThreshold) ? sizeThreshold : 20 * 1024 * 1024) ||
+        Math.max(
+          1,
+          Number.isFinite(sizeThreshold) ? sizeThreshold : 20 * 1024 * 1024,
+        ) ||
       ageMs >=
         Math.max(5_000, Number.isFinite(maxQueueAgeMs) ? maxQueueAgeMs : 30_000)
     );
@@ -3800,7 +3965,10 @@ export class CollectionsService implements OnModuleInit {
 
   private async queueImagePostUpload(image: any) {
     await this.imageMetadataAiService.enqueueMany([image]).catch((error) => {
-      console.warn('Could not queue AI image metadata:', error?.message ?? error);
+      console.warn(
+        'Could not queue AI image metadata:',
+        error?.message ?? error,
+      );
     });
     // The database-backed face sweep picks up this image; no timer retains it.
   }
@@ -3850,7 +4018,9 @@ export class CollectionsService implements OnModuleInit {
         collectionId: job.collectionId,
         'metadata.directUploadObjectKey': job.objectKey,
       })
-      .select('+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes')
+      .select(
+        '+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes',
+      )
       .lean();
     if (existing) return existing;
 
@@ -3877,17 +4047,19 @@ export class CollectionsService implements OnModuleInit {
             job.watermarkId,
           )));
     const imagorWatermark = this.toImagorWatermark(watermark);
-    const sourceDimensions =
-      await this.imagorService.resolveSourceDimensions(job.objectKey, {
+    const sourceDimensions = await this.imagorService.resolveSourceDimensions(
+      job.objectKey,
+      {
         width: job.width,
         height: job.height,
-      });
+      },
+    );
     const urls = this.imagorService.imageUrls(
       job.objectKey,
       imagorWatermark,
       sourceDimensions,
     );
-    if (!urls) throw new Error('Imagor is not configured');
+    const originalUrl = this.minioService.getOriginalStorageUrl(job.objectKey);
 
     const requestedOrder = Math.max(0, Number(job.order ?? 0));
     const lastImage = requestedOrder
@@ -3902,8 +4074,8 @@ export class CollectionsService implements OnModuleInit {
       userId: job.userId,
       collectionId: job.collectionId,
       setId: resolvedSetId,
-      url: urls.url,
-      thumbnailUrl: urls.thumbnailUrl,
+      url: originalUrl,
+      thumbnailUrl: originalUrl,
       blurDataUrl: '',
       originalName: job.name,
       filename: job.name,
@@ -3916,16 +4088,26 @@ export class CollectionsService implements OnModuleInit {
       sizeBytes: size,
       width: this.safeDimension(sourceDimensions?.width ?? job.width),
       height: this.safeDimension(sourceDimensions?.height ?? job.height),
-      watermarked: this.imagorService.hasWatermark(imagorWatermark),
+      watermarked: false,
       order:
         Math.max(0, Number(job.order ?? 0)) ||
         Math.max(0, Number(lastImage?.order ?? 0)) + 1,
       metadata: {
+        ...(job.metadata ?? {}),
         filename: job.name,
         directUploadObjectKey: job.objectKey,
         storageMode: 'original-imagor',
         watermarkId: watermark?.id || job.watermarkId || '',
         imagorWatermark,
+        imageCache: {
+          version: IMAGE_CACHE_VERSION,
+          status: this.imageCacheUploadStatus() === 'warming' ? 'queued' : 'on-demand',
+          transformUrls: urls ? {
+            thumbnail: urls.thumbnailUrl,
+            view: urls.url,
+            ...urls.responsive,
+          } : {},
+        },
       },
     });
 
@@ -3938,9 +4120,7 @@ export class CollectionsService implements OnModuleInit {
         { _id: job.collectionId, userId: job.userId },
         {
           $inc: { imageCount: 1 },
-          ...(!collection.coverImage
-            ? { $set: { coverImage: urls.url } }
-            : {}),
+          ...(!collection.coverImage ? { $set: { coverImage: originalUrl } } : {}),
         },
       );
     }
@@ -4042,7 +4222,7 @@ export class CollectionsService implements OnModuleInit {
           processingStartedAt: new Date(),
           lastError: '',
           statusMessage:
-            'Finalizing upload on the server. Raw file is already safe in R2.',
+            'Finalizing upload on the server. Raw file is already safe in object storage.',
         },
         $unset: { nextAttemptAt: 1 },
         $inc: { attempts: 1 },
@@ -4066,7 +4246,6 @@ export class CollectionsService implements OnModuleInit {
 
     try {
       if (
-        this.imagorService.isEnabled() &&
         this.mediaType(job.type) === 'image'
       ) {
         await this.saveDirectImageForImagor(job);
@@ -4152,7 +4331,7 @@ export class CollectionsService implements OnModuleInit {
             statusMessage:
               resultMode === 'raw-fallback'
                 ? 'Raw original published because optimization was too slow.'
-                : 'Optimized gallery copy ready. Raw original preserved in R2.',
+                : 'Optimized gallery copy ready. Raw original preserved in object storage.',
             completedAt: new Date(),
             lastError: '',
           },
@@ -4250,137 +4429,23 @@ export class CollectionsService implements OnModuleInit {
       collectionId: job.collectionId,
     });
     if (!oldImageExists) return;
-    await this.removeImage(
-      job.userId,
-      job.collectionId,
-      job.replaceImageId,
-    );
+    await this.removeImage(job.userId, job.collectionId, job.replaceImageId);
   }
 
   private isBackgroundImageOptimizationTimeout(error: unknown) {
     const message =
       error instanceof Error ? error.message : String(error ?? '');
-    return /timeout|timed out|processing deadline|operation.*time/i.test(message);
+    return /timeout|timed out|processing deadline|operation.*time/i.test(
+      message,
+    );
   }
 
   private async saveDirectRawFallback(
     job: CollectionImageProcessingJobDocument,
     reason: string,
   ) {
-    const existing = await this.imageModel
-      .findOne({
-        userId: job.userId,
-        collectionId: job.collectionId,
-        'metadata.directUploadObjectKey': job.objectKey,
-      })
-      .lean();
-    if (existing) return existing;
-
-    const collection = await this.collectionModel
-      .findOne({ _id: job.collectionId, userId: job.userId })
-      .lean();
-    if (!collection) throw new NotFoundException('Collection not found');
-
-    const activeSet = job.setId
-      ? collection.sets?.find((set) => set.id === job.setId)
-      : collection.sets?.[0];
-    if (job.setId && !activeSet) throw new NotFoundException('Set not found');
-    const resolvedSetId = activeSet?.id || 'highlights';
-
-    const extension =
-      extname(job.name)
-        .toLowerCase()
-        .replace(/[^.a-z0-9]/g, '')
-        .slice(0, 12) || '.img';
-    const publicObjectKey =
-      `raw/${job.userId}/${job.collectionId}/${job._id.toString()}${extension}`;
-    const storedBytes = Math.max(0, Number(job.size ?? 0)) * 2;
-    await this.ensureStorageAvailable(job.userId, storedBytes);
-
-    let promotedUrl = '';
-    try {
-      const promoted = await this.minioService.promoteDirectUploadToPublic(
-        job.userId,
-        {
-          objectKey: job.objectKey,
-          name: job.name,
-          type: job.type,
-          size: job.size,
-        },
-        publicObjectKey,
-      );
-      promotedUrl = promoted.url;
-
-      const lastImage = await this.imageModel
-        .findOne({ collectionId: job.collectionId, userId: job.userId })
-        .sort({ order: -1, createdAt: -1 })
-        .select('order')
-        .lean();
-      const fallbackTitle = String(job.name || 'Image')
-        .replace(extname(job.name), '')
-        .replace(/[-_]+/g, ' ')
-        .trim();
-
-      const image = await this.imageModel.create({
-        userId: job.userId,
-        collectionId: job.collectionId,
-        setId: resolvedSetId,
-        url: promoted.url,
-        thumbnailUrl: '',
-        blurDataUrl: '',
-        originalName: job.name,
-        filename: promoted.objectKey,
-        originalObjectKey: job.objectKey,
-        originalFilename: job.name,
-        originalMimeType: job.type,
-        originalSizeBytes: Math.max(0, Number(job.size ?? 0)),
-        mimetype: job.type,
-        mediaType: 'image',
-        sizeBytes: storedBytes,
-        width: this.safeDimension(job.width),
-        height: this.safeDimension(job.height),
-        watermarked: false,
-        order: Math.max(0, Number(lastImage?.order ?? 0)) + 1,
-        metadata: {
-          filename: job.name,
-          title: fallbackTitle,
-          fileTitle: fallbackTitle,
-          date: new Date().toISOString(),
-          directUploadObjectKey: job.objectKey,
-          rawFallback: true,
-          optimizationStatus: 'raw-fallback',
-          optimizationMessage: reason,
-          watermarkSkipped: Boolean(job.watermarkId),
-        },
-      });
-
-      await Promise.all([
-        this.userModel.updateOne(
-          { _id: job.userId },
-          { $inc: { storageUsedBytes: storedBytes } },
-        ),
-        this.collectionModel.updateOne(
-          { _id: job.collectionId, userId: job.userId },
-          {
-            $inc: { imageCount: 1 },
-            $set: { coverImage: collection.coverImage ?? promoted.url },
-          },
-        ),
-      ]);
-      const savedImage = image.toObject();
-      await this.imageMetadataAiService.enqueueMany([savedImage]).catch((error) => {
-        console.warn(
-          'Could not queue AI metadata for raw fallback image:',
-          error?.message ?? error,
-        );
-      });
-      return savedImage;
-    } catch (error) {
-      if (promotedUrl) {
-        await this.minioService.deleteService(promotedUrl).catch(() => null);
-      }
-      throw error;
-    }
+    // The original already exists. Never copy it into a second raw/gallery object.
+    return this.saveDirectImageForImagor(job);
   }
 
   private async indexFacesInBackground(images: FaceIndexQueueImage[]) {
@@ -4404,14 +4469,21 @@ export class CollectionsService implements OnModuleInit {
     );
     return Math.max(
       0,
-      Math.min(60000, Number.isFinite(configured) ? Math.floor(configured) : 10000),
+      Math.min(
+        60000,
+        Number.isFinite(configured) ? Math.floor(configured) : 10000,
+      ),
     );
   }
 
   private imageCacheSourceClause() {
     return {
       $or: [
-        { originalObjectKey: { $regex: /^(private-direct\/|direct\/|originals\/)/ } },
+        {
+          originalObjectKey: {
+            $regex: /^(private-direct\/|direct\/|originals\/)/,
+          },
+        },
         {
           'metadata.directUploadObjectKey': {
             $regex: /^(private-direct\/|direct\/|originals\/)/,
@@ -4421,35 +4493,53 @@ export class CollectionsService implements OnModuleInit {
     };
   }
 
+  /**
+   * Existing ready rows need one lightweight Imagor cache pass so their
+   * top-level url and thumbnailUrl can be migrated to permanent Bunny URLs.
+   */
+  private imageCachePublicUrlRefreshClause() {
+    if (!this.minioService.isPublicStorageDeliveryEnabled()) return null;
+    return {
+      'metadata.imageCache.status': 'ready',
+      'metadata.imageCache.originalPublicUrlRoot': {
+        $ne: this.minioService.getPublicStorageUrlRoot(),
+      },
+    };
+  }
+
   async claimImagorResultCacheJob() {
     if (!this.imagorService.isEnabled()) return null;
+    // Delivery requests populate Result Storage. Uploading never prewarms copies.
+    if (this.configService.get<string>('IMAGOR_CACHE_WARM_ENABLED') !== 'true') return null;
 
     const now = new Date();
     const staleProcessingBefore = new Date(Date.now() - 15 * 60_000);
     const jobToken = new Types.ObjectId().toString();
+    const cacheStatusClauses: Record<string, any>[] = [
+      { 'metadata.imageCache.version': { $ne: IMAGE_CACHE_VERSION } },
+      { 'metadata.imageCache.status': { $exists: false } },
+      {
+        'metadata.imageCache.status': {
+          $in: ['', 'queued', 'stale', 'failed'],
+        },
+      },
+      {
+        'metadata.imageCache.status': 'processing',
+        'metadata.imageCache.processingStartedAt': {
+          $lte: staleProcessingBefore,
+        },
+      },
+    ];
+    const publicUrlRefreshClause = this.imageCachePublicUrlRefreshClause();
+    if (publicUrlRefreshClause) cacheStatusClauses.push(publicUrlRefreshClause);
+
     const image = await this.imageModel
       .findOneAndUpdate(
         {
           mediaType: { $ne: 'video' },
           $and: [
             this.imageCacheSourceClause(),
-            {
-              $or: [
-                { 'metadata.imageCache.version': { $ne: IMAGE_CACHE_VERSION } },
-                { 'metadata.imageCache.status': { $exists: false } },
-                {
-                  'metadata.imageCache.status': {
-                    $in: ['', 'queued', 'stale', 'failed'],
-                  },
-                },
-                {
-                  'metadata.imageCache.status': 'processing',
-                  'metadata.imageCache.processingStartedAt': {
-                    $lte: staleProcessingBefore,
-                  },
-                },
-              ],
-            },
+            { $or: cacheStatusClauses },
             {
               $or: [
                 { 'metadata.imageCache.nextAttemptAt': { $exists: false } },
@@ -4522,7 +4612,7 @@ export class CollectionsService implements OnModuleInit {
       { _id: collectionId },
       {
         $set: {
-          imageCacheStatus: 'warming',
+          imageCacheStatus: this.imageCacheUploadStatus(),
           imageCacheVersion: IMAGE_CACHE_VERSION,
         },
         $unset: { imageCacheReadyAt: 1 },
@@ -4533,7 +4623,8 @@ export class CollectionsService implements OnModuleInit {
       const sourceObjectKey =
         String((image as any).originalObjectKey ?? '').trim() ||
         String((image.metadata as any)?.directUploadObjectKey ?? '').trim();
-      if (!sourceObjectKey) throw new Error('Original R2 object key is missing');
+      if (!sourceObjectKey)
+        throw new Error('Original object-storage key is missing');
 
       const explicitWatermarkId = String(
         (image.metadata as any)?.watermarkId ?? '',
@@ -4573,7 +4664,9 @@ export class CollectionsService implements OnModuleInit {
       };
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : String(error ?? 'Cache claim failed');
+        error instanceof Error
+          ? error.message
+          : String(error ?? 'Cache claim failed');
       await this.imageModel.updateOne(
         { _id: imageId, collectionId },
         {
@@ -4603,13 +4696,16 @@ export class CollectionsService implements OnModuleInit {
     },
   ) {
     const collectionId = String(body?.collectionId ?? '').trim();
-    if (!Types.ObjectId.isValid(imageId) || !Types.ObjectId.isValid(collectionId)) {
+    if (
+      !Types.ObjectId.isValid(imageId) ||
+      !Types.ObjectId.isValid(collectionId)
+    ) {
       return { accepted: false, obsoleteKeys: [], obsoleteUrls: [] };
     }
 
     const image = await this.imageModel
       .findOne({ _id: imageId, collectionId })
-      .select('metadata')
+      .select('metadata url thumbnailUrl +originalObjectKey')
       .lean();
     if (!image) {
       return { accepted: false, obsoleteKeys: [], obsoleteUrls: [] };
@@ -4622,7 +4718,9 @@ export class CollectionsService implements OnModuleInit {
           $set: {
             'metadata.imageCache.version': IMAGE_CACHE_VERSION,
             'metadata.imageCache.status': 'failed',
-            'metadata.imageCache.lastError': String(body?.error || 'Imagor cache warm failed').slice(0, 600),
+            'metadata.imageCache.lastError': String(
+              body?.error || 'Imagor cache warm failed',
+            ).slice(0, 600),
             'metadata.imageCache.nextAttemptAt': new Date(
               Date.now() + 30 * 60_000,
             ),
@@ -4630,7 +4728,12 @@ export class CollectionsService implements OnModuleInit {
           $unset: { 'metadata.imageCache.processingStartedAt': 1 },
         },
       );
-      return { accepted: true, ready: false, obsoleteKeys: [], obsoleteUrls: [] };
+      return {
+        accepted: true,
+        ready: false,
+        obsoleteKeys: [],
+        obsoleteUrls: [],
+      };
     }
 
     // Only two variants are permanent. The tiny thumbnail is generated and
@@ -4648,18 +4751,25 @@ export class CollectionsService implements OnModuleInit {
         String(body?.urls?.[variant] ?? '').trim(),
       ]),
     );
-    if (
+    const missingPublicCacheUrls =
+      this.minioService.isBunnyStorage() &&
+      this.minioService.isPublicCacheDeliveryEnabled() &&
       requiredVariants.some(
-        (variant) => !keys[variant] || !urls[variant],
-      )
+        (variant) => !this.minioService.isPublicCacheUrl(urls[variant]),
+      );
+
+    if (
+      requiredVariants.some((variant) => !keys[variant]) ||
+      missingPublicCacheUrls
     ) {
       await this.imageModel.updateOne(
         { _id: imageId, collectionId },
         {
           $set: {
             'metadata.imageCache.status': 'failed',
-            'metadata.imageCache.lastError':
-              'Imagor worker did not confirm every R2 Result Storage variant',
+            'metadata.imageCache.lastError': missingPublicCacheUrls
+              ? 'Imagor worker public cache URLs do not match backend STORAGE_PUBLIC_URL'
+              : 'Imagor worker did not confirm every Result Storage variant',
             'metadata.imageCache.nextAttemptAt': new Date(
               Date.now() + 30 * 60_000,
             ),
@@ -4667,35 +4777,89 @@ export class CollectionsService implements OnModuleInit {
           $unset: { 'metadata.imageCache.processingStartedAt': 1 },
         },
       );
-      return { accepted: true, ready: false, obsoleteKeys: [], obsoleteUrls: [] };
+      return {
+        accepted: true,
+        ready: false,
+        obsoleteKeys: [],
+        obsoleteUrls: [],
+      };
     }
 
+    const previousCache = ((image.metadata as any)?.imageCache ?? {}) as Record<
+      string,
+      any
+    >;
+    const originalObjectKey = String(
+      (image as any).originalObjectKey ??
+        (image.metadata as any)?.directUploadObjectKey ??
+        '',
+    ).trim();
+    const permanentOriginalUrl = originalObjectKey
+      ? this.minioService.getOriginalStorageUrl(originalObjectKey)
+      : '';
+    const permanentPublicOriginalUrls = Boolean(permanentOriginalUrl);
+    const previousLegacyUrls = Array.isArray(previousCache.legacyUrls)
+      ? previousCache.legacyUrls
+          .map((value: unknown) => String(value || '').trim())
+          .filter(Boolean)
+      : [];
+    const replacedLegacyUrls = permanentPublicOriginalUrls
+      ? [image.url, image.thumbnailUrl]
+          .map((value) => String(value || '').trim())
+          .filter(
+            (value) =>
+              value && this.minioService.isBunnyStorageObjectUrl(value),
+          )
+      : [];
+    const legacyUrls = [
+      ...new Set([...previousLegacyUrls, ...replacedLegacyUrls]),
+    ].slice(-20);
+
     const previousKeys = Object.values(
-      ((image.metadata as any)?.imageCache?.keys ?? {}) as Record<string, unknown>,
+      ((image.metadata as any)?.imageCache?.keys ?? {}) as Record<
+        string,
+        unknown
+      >,
     )
       .map((value) => String(value || '').trim())
       .filter(Boolean);
     const previousUrls = Object.values(
-      ((image.metadata as any)?.imageCache?.urls ?? {}) as Record<string, unknown>,
+      ((image.metadata as any)?.imageCache?.urls ?? {}) as Record<
+        string,
+        unknown
+      >,
     )
       .map((value) => String(value || '').trim())
       .filter(Boolean);
 
+    const imageCacheMetadata: Record<string, any> = {
+      version: IMAGE_CACHE_VERSION,
+      status: 'ready',
+      keys,
+      urls,
+      readyAt: new Date(),
+      attempts: Number(previousCache.attempts ?? 1),
+      lastError: '',
+      ...(permanentPublicOriginalUrls
+        ? {
+            originalPublicUrlRoot:
+              this.minioService.getPublicStorageUrlRoot(),
+          }
+        : {}),
+      ...(legacyUrls.length ? { legacyUrls } : {}),
+    };
+    const cacheSet: Record<string, any> = {
+      'metadata.imageCache': imageCacheMetadata,
+    };
+    if (permanentPublicOriginalUrls) {
+      // Canonical DB fields always identify the same original; variants live in metadata.
+      cacheSet.url = permanentOriginalUrl;
+      cacheSet.thumbnailUrl = permanentOriginalUrl;
+    }
+
     const cacheCommit = await this.imageModel.updateOne(
       { _id: imageId, collectionId },
-      {
-        $set: {
-          'metadata.imageCache': {
-            version: IMAGE_CACHE_VERSION,
-            status: 'ready',
-            keys,
-            urls,
-            readyAt: new Date(),
-            attempts: Number((image.metadata as any)?.imageCache?.attempts ?? 1),
-            lastError: '',
-          },
-        },
-      },
+      { $set: cacheSet },
     );
     if (!cacheCommit.matchedCount) {
       return {
@@ -4703,6 +4867,18 @@ export class CollectionsService implements OnModuleInit {
         obsoleteKeys: Object.values(keys),
         obsoleteUrls: Object.values(urls),
       };
+    }
+
+    if (permanentPublicOriginalUrls) {
+      const previousCoverUrls = [image.url, image.thumbnailUrl]
+        .map((value) => String(value || '').trim())
+        .filter(Boolean);
+      if (previousCoverUrls.length) {
+        await this.collectionModel.updateOne(
+          { _id: collectionId, coverImage: { $in: previousCoverUrls } },
+          { $set: { coverImage: permanentOriginalUrl } },
+        );
+      }
     }
 
     const nextKeys = new Set(Object.values(keys));
@@ -4786,8 +4962,12 @@ export class CollectionsService implements OnModuleInit {
       jobId: String(job._id),
       imageId: String(job.imageId),
       collectionId: String(job.collectionId),
-      keys: (job.cacheObjectKeys ?? []).map((value) => String(value)).filter(Boolean),
-      urls: (job.cachePublicUrls ?? []).map((value) => String(value)).filter(Boolean),
+      keys: (job.cacheObjectKeys ?? [])
+        .map((value) => String(value))
+        .filter(Boolean),
+      urls: (job.cachePublicUrls ?? [])
+        .map((value) => String(value))
+        .filter(Boolean),
       transformUrls: (job.cacheTransformUrls ?? [])
         .map((value) => String(value))
         .filter(Boolean),
@@ -4832,7 +5012,9 @@ export class CollectionsService implements OnModuleInit {
         $set: {
           cacheDeleteStatus: 'queued',
           cacheDeleteNextAttemptAt: new Date(Date.now() + retryDelayMs),
-          cacheDeleteLastError: String(body?.error || 'Imagor R2 cache delete failed').slice(0, 1000),
+          cacheDeleteLastError: String(
+            body?.error || 'Imagor Result Storage cache delete failed',
+          ).slice(0, 1000),
         },
         $unset: { cacheDeleteProcessingStartedAt: 1 },
       },
@@ -4848,7 +5030,7 @@ export class CollectionsService implements OnModuleInit {
         { _id: collectionId },
         {
           $set: {
-            imageCacheStatus: 'warming',
+            imageCacheStatus: this.imageCacheUploadStatus(),
             imageCacheVersion: IMAGE_CACHE_VERSION,
           },
           $unset: { imageCacheReadyAt: 1 },
@@ -4873,18 +5055,18 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private async finalizeCollectionImageCache(collectionId: string) {
+    const pendingCacheClauses: Record<string, any>[] = [
+      { 'metadata.imageCache.version': { $ne: IMAGE_CACHE_VERSION } },
+      { 'metadata.imageCache.status': { $ne: 'ready' } },
+    ];
+    const publicUrlRefreshClause = this.imageCachePublicUrlRefreshClause();
+    if (publicUrlRefreshClause)
+      pendingCacheClauses.push(publicUrlRefreshClause);
+
     const pending = await this.imageModel.exists({
       collectionId,
       mediaType: { $ne: 'video' },
-      $and: [
-        this.imageCacheSourceClause(),
-        {
-          $or: [
-            { 'metadata.imageCache.version': { $ne: IMAGE_CACHE_VERSION } },
-            { 'metadata.imageCache.status': { $ne: 'ready' } },
-          ],
-        },
-      ],
+      $and: [this.imageCacheSourceClause(), { $or: pendingCacheClauses }],
     } as any);
     if (pending) return false;
 
@@ -4902,6 +5084,14 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private async directImageCacheReady(collection: any) {
+    // Bunny's S3 endpoint is private. Only use permanent cache URLs when the
+    // configured STORAGE_PUBLIC_URL points at the cache zone's Pull Zone.
+    if (
+      this.minioService.isBunnyStorage() &&
+      !this.minioService.isPublicCacheDeliveryEnabled()
+    ) {
+      return false;
+    }
     if (
       collection?.imageCacheStatus !== 'ready' ||
       Number(collection?.imageCacheVersion ?? 0) !== IMAGE_CACHE_VERSION
@@ -4909,18 +5099,18 @@ export class CollectionsService implements OnModuleInit {
       return false;
     }
 
+    const pendingCacheClauses: Record<string, any>[] = [
+      { 'metadata.imageCache.version': { $ne: IMAGE_CACHE_VERSION } },
+      { 'metadata.imageCache.status': { $ne: 'ready' } },
+    ];
+    const publicUrlRefreshClause = this.imageCachePublicUrlRefreshClause();
+    if (publicUrlRefreshClause)
+      pendingCacheClauses.push(publicUrlRefreshClause);
+
     const pending = await this.imageModel.exists({
       collectionId: String(collection._id),
       mediaType: { $ne: 'video' },
-      $and: [
-        this.imageCacheSourceClause(),
-        {
-          $or: [
-            { 'metadata.imageCache.version': { $ne: IMAGE_CACHE_VERSION } },
-            { 'metadata.imageCache.status': { $ne: 'ready' } },
-          ],
-        },
-      ],
+      $and: [this.imageCacheSourceClause(), { $or: pendingCacheClauses }],
     } as any);
     if (!pending) return true;
 
@@ -4929,7 +5119,7 @@ export class CollectionsService implements OnModuleInit {
         { _id: collection._id },
         {
           $set: {
-            imageCacheStatus: 'warming',
+            imageCacheStatus: this.imageCacheUploadStatus(),
             imageCacheVersion: IMAGE_CACHE_VERSION,
           },
           $unset: { imageCacheReadyAt: 1 },
@@ -4942,7 +5132,11 @@ export class CollectionsService implements OnModuleInit {
   @Interval(2000)
   async processImageDeleteQueueTick() {
     if (!backgroundWorkerEnabled()) return;
-    if (this.imageDeleteWorkerRunning || !tryAcquireBackgroundWork('image-delete')) return;
+    if (
+      this.imageDeleteWorkerRunning ||
+      !tryAcquireBackgroundWork('image-delete')
+    )
+      return;
     this.imageDeleteWorkerRunning = true;
     try {
       const now = Date.now();
@@ -4986,14 +5180,12 @@ export class CollectionsService implements OnModuleInit {
 
   private imageDeleteWorkerConcurrency() {
     const configured = Number(
-      this.configService.get<string>('IMAGE_DELETE_BACKGROUND_CONCURRENCY') ?? 2,
+      this.configService.get<string>('IMAGE_DELETE_BACKGROUND_CONCURRENCY') ??
+        2,
     );
     return Math.max(
       1,
-      Math.min(
-        4,
-        Number.isFinite(configured) ? Math.floor(configured) : 2,
-      ),
+      Math.min(4, Number.isFinite(configured) ? Math.floor(configured) : 2),
     );
   }
 
@@ -5098,7 +5290,9 @@ export class CollectionsService implements OnModuleInit {
         5_000 * 2 ** Math.min(8, Math.max(0, attempts - 1)),
       );
       const message =
-        error instanceof Error ? error.message : String(error ?? 'Delete failed');
+        error instanceof Error
+          ? error.message
+          : String(error ?? 'Delete failed');
       await this.imageDeleteJobModel.updateOne(
         { _id: job._id },
         {
@@ -5121,11 +5315,7 @@ export class CollectionsService implements OnModuleInit {
     return result.items[0];
   }
 
-  async removeImages(
-    userId: string,
-    collectionId: string,
-    imageIds: string[],
-  ) {
+  async removeImages(userId: string, collectionId: string, imageIds: string[]) {
     const ids = [
       ...new Set(
         (Array.isArray(imageIds) ? imageIds : [])
@@ -5202,12 +5392,30 @@ export class CollectionsService implements OnModuleInit {
           metadata.directUploadObjectKey ?? '',
         ).trim();
         const storageMode = String(metadata.storageMode ?? '');
-        const publicReferences =
-          ['original-imgproxy', 'original-imagor'].includes(storageMode)
+        const legacyPublicUrls = Array.isArray(metadata.imageCache?.legacyUrls)
+          ? metadata.imageCache.legacyUrls
+              .map((value: unknown) => String(value || '').trim())
+              .filter(Boolean)
+          : [];
+        const currentPublicReferences = [
+          image.url,
+          image.thumbnailUrl,
+          image.filename,
+        ]
+          .filter(Boolean)
+          .filter(
+            (reference) =>
+              !(
+                this.minioService.isBunnyStorage() &&
+                this.minioService.isPublicCacheUrl(String(reference))
+              ),
+          ) as string[];
+        const publicReferences = [
+          ...(['original-imgproxy', 'original-imagor'].includes(storageMode)
             ? []
-            : [image.url, image.thumbnailUrl, image.filename].filter(
-                Boolean,
-              ) as string[];
+            : currentPublicReferences),
+          ...legacyPublicUrls,
+        ];
         const privateObjectKeys = [
           String(image.originalObjectKey ?? '').trim(),
           directObjectKey,
@@ -5305,7 +5513,9 @@ export class CollectionsService implements OnModuleInit {
       .findOne({ userId, collectionId })
       .sort({ createdAt: -1 })
       .lean();
-    const deletedUrls = new Set(images.map((image) => image.url).filter(Boolean));
+    const deletedUrls = new Set(
+      images.map((image) => image.url).filter(Boolean),
+    );
     const update: Record<string, any> = {
       $inc: { imageCount: -images.length },
     };
@@ -5328,7 +5538,9 @@ export class CollectionsService implements OnModuleInit {
     return {
       deleted: images.length,
       imageIds: deletedIds,
-      items: images.map((image) => this.publicImageRecord(image as any)),
+      items: await Promise.all(
+        images.map((image) => this.publicImageRecord(image as any)),
+      ),
     };
   }
 
@@ -5374,8 +5586,7 @@ export class CollectionsService implements OnModuleInit {
         .select('_id url setId')
         .lean(),
     ]);
-    if (!sourceCollection)
-      throw new NotFoundException('Collection not found');
+    if (!sourceCollection) throw new NotFoundException('Collection not found');
     if (!targetCollection)
       throw new NotFoundException('Target collection not found');
     if (images.length !== ids.length)
@@ -5441,7 +5652,9 @@ export class CollectionsService implements OnModuleInit {
     }
 
     if (!movingWithinCollection) {
-      const movedUrls = new Set(images.map((image) => image.url).filter(Boolean));
+      const movedUrls = new Set(
+        images.map((image) => image.url).filter(Boolean),
+      );
       const sourceCoverMoved =
         Boolean(sourceCollection.coverImage) &&
         movedUrls.has(String(sourceCollection.coverImage));
@@ -5497,7 +5710,7 @@ export class CollectionsService implements OnModuleInit {
         { _id: targetCollectionId, userId },
         {
           $set: {
-            imageCacheStatus: 'warming',
+            imageCacheStatus: this.imageCacheUploadStatus(),
             imageCacheVersion: IMAGE_CACHE_VERSION,
           },
           $unset: { imageCacheReadyAt: 1 },
@@ -5591,7 +5804,7 @@ export class CollectionsService implements OnModuleInit {
         { _id: collectionId, userId },
         {
           $set: {
-            imageCacheStatus: 'warming',
+            imageCacheStatus: this.imageCacheUploadStatus(),
             imageCacheVersion: IMAGE_CACHE_VERSION,
           },
           $unset: { imageCacheReadyAt: 1 },
@@ -5672,7 +5885,7 @@ export class CollectionsService implements OnModuleInit {
             coverImage: targetCollection.coverImage ?? image.url,
             ...(this.imagorService.isEnabled()
               ? {
-                  imageCacheStatus: 'warming',
+                  imageCacheStatus: this.imageCacheUploadStatus(),
                   imageCacheVersion: IMAGE_CACHE_VERSION,
                 }
               : {}),
@@ -5723,7 +5936,7 @@ export class CollectionsService implements OnModuleInit {
           coverImage: targetCollection.coverImage ?? image.url,
           ...(this.imagorService.isEnabled()
             ? {
-                imageCacheStatus: 'warming',
+                imageCacheStatus: this.imageCacheUploadStatus(),
                 imageCacheVersion: IMAGE_CACHE_VERSION,
               }
             : {}),
@@ -5792,182 +6005,47 @@ export class CollectionsService implements OnModuleInit {
           'metadata.directUploadObjectKey': directOriginalObjectKey,
         })
         .lean();
-      if (existing) return this.publicImageRecord(existing);
+      if (existing) return await this.publicImageRecord(existing);
     }
-    if (this.imagorService.isEnabled()) {
-      const extension =
-        extname(file.originalname)
-          .toLowerCase()
-          .replace(/[^.a-z0-9]/g, '')
-          .slice(0, 12) || '.img';
-      const originalObjectKey =
-        directOriginalObjectKey ||
-        `originals/${userId}/${collectionId}/${imageId.toString()}${extension}`;
-      let originalStored = false;
-      try {
-        if (!directOriginalObjectKey) {
-          await this.minioService.uploadPrivateFile(file, originalObjectKey);
-          originalStored = true;
-        }
-        const image = await this.saveDirectImageForImagor(
-          {
-            userId,
-            collectionId,
-            setId,
-            order,
-            watermarkId: watermark?.id,
-            watermarkData: watermark ?? undefined,
-            objectKey: originalObjectKey,
-            name: file.originalname,
-            type: file.mimetype,
-            size: Math.max(0, Number(file.size ?? 0)),
-          },
-          {
-            manageCollection: false,
-            queuePostUpload: false,
-          },
-        );
-        return this.publicImageRecord(image);
-      } catch (error) {
-        if (originalStored) {
-          await this.minioService
-            .deletePrivateFile(originalObjectKey)
-            .catch(() => undefined);
-        }
-        throw error;
-      } finally {
-        await this.safeUnlink(file.path);
-      }
-    }
-
-    const extractedMetadata = directOriginalObjectKey
+    const extractedMetadata: Record<string, any> = directOriginalObjectKey
       ? {}
       : await this.extractMetadata(file);
-    const metadata = this.buildReferenceMetadata(
-      extractedMetadata,
-      file,
-      imageId.toString(),
-      metadataDefaults,
+    const referenceMetadata = this.buildReferenceMetadata(
+      extractedMetadata, file, imageId.toString(), metadataDefaults,
     );
     const extension =
-      extname(file.originalname)
-        .toLowerCase()
-        .replace(/[^.a-z0-9]/g, '')
-        .slice(0, 12) || '.img';
-    const originalObjectKey =
-      directOriginalObjectKey ||
+      extname(file.originalname).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 12) || '.img';
+    const originalObjectKey = directOriginalObjectKey ||
       `originals/${userId}/${collectionId}/${imageId.toString()}${extension}`;
-    let originalTempPath = '';
-    let processedPath = '';
-    let galleryPath = '';
-    let previewPath = '';
-    let watermarked = false;
-    let thumbnailUrl = '';
-    let url = '';
-    let blurDataUrl = '';
     let originalStored = false;
-
     try {
-      const original = directOriginalObjectKey
-        ? {
-            file,
-            tempPath: '',
-            size: Math.max(0, Number(file.size ?? 0)),
-          }
-        : await this.preparePrivateOriginal(file);
-      originalTempPath = original.tempPath;
       if (!directOriginalObjectKey) {
-        await this.minioService.uploadPrivateFile(
-          original.file,
-          originalObjectKey,
-        );
+        await this.minioService.uploadPrivateFile(file, originalObjectKey);
         originalStored = true;
       }
-
-      let gallerySource = file;
-      if (watermark) {
-        const processed = await this.applyWatermark(file, watermark);
-        if (processed) {
-          processedPath = processed.path;
-          gallerySource = {
-            ...file,
-            path: processed.path,
-            filename: processed.filename,
-          };
-          watermarked = true;
-        }
-      }
-
-      const gallery = await this.createGalleryImage(gallerySource);
-      galleryPath = gallery.path;
-      const galleryFile = {
-        ...file,
-        path: gallery.path,
-        filename: gallery.filename,
-        mimetype: 'image/jpeg',
-        size: gallery.size,
-      } as Express.Multer.File;
-
-      const preview = await this.createImagePreview(galleryFile);
-      previewPath = preview.path;
-      blurDataUrl = preview.blurDataUrl;
-      [thumbnailUrl, url] = await Promise.all([
-        this.minioService.uploadFile({
-          ...galleryFile,
-          path: preview.path,
-          filename: preview.filename,
-          size: preview.size,
-        }),
-        this.minioService.uploadFile(galleryFile),
-      ]);
-
-      const storedBytes =
-        Math.max(0, original.size) +
-        Math.max(0, gallery.size) +
-        Math.max(0, preview.size);
-      const image = await this.imageModel.create({
-        _id: imageId,
-        userId,
-        collectionId,
-        setId,
-        url,
-        thumbnailUrl,
-        blurDataUrl,
-        originalName: file.originalname,
-        filename: gallery.filename,
-        originalObjectKey,
-        originalFilename: file.originalname,
-        originalMimeType: file.mimetype,
-        originalSizeBytes: original.size,
-        mimetype: 'image/jpeg',
-        mediaType: 'image',
-        sizeBytes: storedBytes,
-        watermarked,
-        order,
-        metadata,
-      });
-      await this.userModel.updateOne(
-        { _id: userId },
-        { $inc: { storageUsedBytes: storedBytes } },
+      const image = await this.saveDirectImageForImagor(
+        {
+          userId, collectionId, setId, order,
+          watermarkId: watermark?.id,
+          watermarkData: watermark,
+          objectKey: originalObjectKey,
+          name: file.originalname,
+          type: file.mimetype,
+          size: Math.max(0, Number(file.size ?? 0)),
+          width: extractedMetadata.width,
+          height: extractedMetadata.height,
+          metadata: referenceMetadata,
+        },
+        { manageCollection: false, queuePostUpload: false },
       );
-      return this.publicImageRecord(image.toObject());
+      return await this.publicImageRecord(image);
     } catch (error) {
-      await Promise.allSettled([
-        ...(url ? [this.minioService.deleteService(url)] : []),
-        ...(thumbnailUrl
-          ? [this.minioService.deleteService(thumbnailUrl)]
-          : []),
-        ...(originalStored
-          ? [this.minioService.deletePrivateFile(originalObjectKey)]
-          : []),
-      ]);
+      if (originalStored) {
+        await this.minioService.deletePrivateFile(originalObjectKey).catch(() => undefined);
+      }
       throw error;
     } finally {
       await this.safeUnlink(file.path);
-      if (originalTempPath) await this.safeUnlink(originalTempPath);
-      if (processedPath) await this.safeUnlink(processedPath);
-      if (galleryPath) await this.safeUnlink(galleryPath);
-      if (previewPath) await this.safeUnlink(previewPath);
     }
   }
 
@@ -6016,7 +6094,7 @@ export class CollectionsService implements OnModuleInit {
     })
       .timeout({ seconds: 60 })
       .metadata()
-      .catch(() => ({} as Metadata));
+      .catch(() => ({}) as Metadata);
     const initialRatio = Math.sqrt(targetBytes / Math.max(1, originalSize));
     let scale = Math.min(1, Math.max(0.3, initialRatio * 1.35));
 
@@ -6028,11 +6106,7 @@ export class CollectionsService implements OnModuleInit {
           .timeout({ seconds: 120 })
           .withMetadata();
 
-        if (
-          scale < 0.999 &&
-          sourceMetadata.width &&
-          sourceMetadata.height
-        ) {
+        if (scale < 0.999 && sourceMetadata.width && sourceMetadata.height) {
           output = output.resize({
             width: Math.max(1, Math.round(sourceMetadata.width * scale)),
             height: Math.max(1, Math.round(sourceMetadata.height * scale)),
@@ -6102,8 +6176,7 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private async createGalleryImage(file: Express.Multer.File) {
-    const filename =
-      `gallery-${Date.now()}-${Math.round(Math.random() * 1e9)}.jpg`;
+    const filename = `gallery-${Date.now()}-${Math.round(Math.random() * 1e9)}.jpg`;
     const outputPath = join(cwd(), 'uploads', filename);
     const info = await sharp(file.path)
       .timeout({ seconds: 25 })
@@ -6128,11 +6201,11 @@ export class CollectionsService implements OnModuleInit {
     };
   }
 
-  private publicImageRecord(
+  private async publicImageRecord(
     image: Record<string, any>,
     watermark?: WatermarkData | null,
     sourceDimensions?: { width: number; height: number },
-    directCacheAllowed = false,
+    _directCacheAllowed = false,
   ) {
     const {
       originalObjectKey,
@@ -6151,9 +6224,8 @@ export class CollectionsService implements OnModuleInit {
       fallbackDirectObjectKey.startsWith('originals/')
         ? fallbackDirectObjectKey
         : '');
-    const storedWatermark =
-      (safe.metadata?.imagorWatermark ??
-        safe.metadata?.imgproxyWatermark) as ImagorWatermark | undefined;
+    const storedWatermark = (safe.metadata?.imagorWatermark ??
+      safe.metadata?.imgproxyWatermark) as ImagorWatermark | undefined;
     const imageCache = safe.metadata?.imageCache as
       | {
           version?: number;
@@ -6169,6 +6241,7 @@ export class CollectionsService implements OnModuleInit {
         imageCache: _privateImageCache,
         ...publicMetadata
       } = safe.metadata;
+      delete publicMetadata.originalUrlRoot;
       safe.metadata = publicMetadata;
     }
 
@@ -6191,23 +6264,41 @@ export class CollectionsService implements OnModuleInit {
       String(imageCache?.urls?.[variant] ?? '').trim();
     const directViewUrl = cacheUrl('view');
     const directSmallUrl = cacheUrl('small');
+    const finalize = async (record: Record<string, any>) => {
+      if (
+        this.minioService.isBunnyStorage() &&
+        safe.mediaType === 'video' &&
+        sourceObjectKey &&
+        !String(record.url ?? '').trim()
+      ) {
+        record.url =
+          await this.minioService.createBrowserAssetUrl(sourceObjectKey);
+      }
+      if (!imagorUrls && sourceObjectKey && safe.mediaType !== 'video' && record.url === safe.url) {
+        record.url = await this.minioService.createBrowserOriginalUrl(sourceObjectKey);
+        record.thumbnailUrl = record.url;
+      }
+      return this.minioService.signBrowserAssetUrls(record);
+    };
 
     if (
-      directCacheAllowed &&
+      (!this.minioService.isBunnyStorage() ||
+        (this.minioService.isPublicCacheUrl(directViewUrl) &&
+          this.minioService.isPublicCacheUrl(directSmallUrl))) &&
       Number(imageCache?.version ?? 0) === IMAGE_CACHE_VERSION &&
       imageCache?.status === 'ready' &&
       directViewUrl &&
       directSmallUrl &&
       safe.mediaType !== 'video'
     ) {
-      return {
+      return finalize({
         ...safe,
         width: sourceDimensions?.width ?? safe.width,
         height: sourceDimensions?.height ?? safe.height,
         url: directViewUrl,
-        // Thumbnail stays on-demand through Imagor. If Imagor is unavailable,
-        // the tiny permanent small AVIF remains a safe direct-R2 fallback.
-        thumbnailUrl: imagorUrls?.thumbnailUrl || directSmallUrl,
+        // Use the permanent small AVIF for the thumbnail too. Do not return
+        // an expiring Bunny S3 URL for a gallery image variant.
+        thumbnailUrl: directSmallUrl,
         responsive: {
           small: directSmallUrl,
           medium: directViewUrl,
@@ -6215,17 +6306,15 @@ export class CollectionsService implements OnModuleInit {
         },
         watermarked: hasWatermark,
         watermark: hasWatermark ? imagorWatermark : undefined,
-        cacheDelivery: 'imagor-r2-result',
-      };
+        cacheDelivery: 'imagor-result-storage',
+      });
     }
 
     if (imagorUrls) {
       const urls = imagorUrls;
       const storedFallbackUrl = String(safe.url ?? '').trim();
-      const storedFallbackThumbnailUrl = String(
-        safe.thumbnailUrl ?? '',
-      ).trim();
-      return {
+      const storedFallbackThumbnailUrl = String(safe.thumbnailUrl ?? '').trim();
+      return finalize({
         ...safe,
         width: sourceDimensions?.width ?? safe.width,
         height: sourceDimensions?.height ?? safe.height,
@@ -6246,10 +6335,10 @@ export class CollectionsService implements OnModuleInit {
         // Legacy public gallery copies may already contain the watermark in
         // the pixels. The browser must never draw a second overlay on those.
         fallbackWatermarked: Boolean(safe.watermarked),
-      };
+      });
     }
 
-    return safe;
+    return finalize(safe);
   }
 
   private async currentCollectionCover(collection: any) {
@@ -6324,7 +6413,7 @@ export class CollectionsService implements OnModuleInit {
         .catch(() => undefined);
     }
     const directCacheAllowed = await this.directImageCacheReady(collection);
-    const publicImage = this.publicImageRecord(
+    const publicImage = await this.publicImageRecord(
       image as any,
       watermark,
       sourceDimensions,
@@ -6333,12 +6422,10 @@ export class CollectionsService implements OnModuleInit {
     return publicImage?.url || storedCover;
   }
 
-  private async publicImageRecordsForCollection(
-    images: Record<string, any>[],
-  ) {
+  private async publicImageRecordsForCollection(images: Record<string, any>[]) {
     if (!images.length) return [];
     if (!this.imagorService.isEnabled()) {
-      return images.map((image) => this.publicImageRecord(image));
+      return Promise.all(images.map((image) => this.publicImageRecord(image)));
     }
 
     const originalImages = images.filter((image) => {
@@ -6353,7 +6440,7 @@ export class CollectionsService implements OnModuleInit {
       );
     });
     if (!originalImages.length) {
-      return images.map((image) => this.publicImageRecord(image));
+      return Promise.all(images.map((image) => this.publicImageRecord(image)));
     }
 
     const first = originalImages[0];
@@ -6362,18 +6449,20 @@ export class CollectionsService implements OnModuleInit {
         _id: first.collectionId,
         userId: first.userId,
       })
-      .select('userId presetId watermarkId sets imageCacheStatus imageCacheVersion imageCacheReadyAt')
+      .select(
+        'userId presetId watermarkId sets imageCacheStatus imageCacheVersion imageCacheReadyAt',
+      )
       .lean();
 
     if (!collection) {
-      return images.map((image) => this.publicImageRecord(image));
+      return Promise.all(images.map((image) => this.publicImageRecord(image)));
     }
     const directCacheAllowed = await this.directImageCacheReady(collection);
 
-    // Never make a public-gallery request wait on Imagor/R2 metadata. Stored
+    // Never make a public-gallery request wait on Imagor/storage metadata. Stored
     // dimensions are used immediately; missing legacy dimensions are repaired
     // asynchronously. This keeps the gallery responsive even if Imagor is
-    // restarting or R2 credentials are temporarily wrong.
+    // restarting or storage credentials are temporarily wrong.
     const sourceDimensions = new Map<
       string,
       { width: number; height: number }
@@ -6428,7 +6517,7 @@ export class CollectionsService implements OnModuleInit {
           !sourceObjectKey.startsWith('direct/') &&
           !sourceObjectKey.startsWith('originals/'))
       ) {
-        records.push(this.publicImageRecord(image));
+        records.push(await this.publicImageRecord(image));
         continue;
       }
 
@@ -6454,7 +6543,7 @@ export class CollectionsService implements OnModuleInit {
       }
       const watermark = await watermarkCache.get(cacheKey)!;
       records.push(
-        this.publicImageRecord(
+        await this.publicImageRecord(
           image,
           watermark,
           sourceDimensions.get(sourceObjectKey),
@@ -6578,7 +6667,9 @@ export class CollectionsService implements OnModuleInit {
       this.imageModel.countDocuments(query),
     ]);
     const sorted = this.sortImagesForGallery(items);
-    const publicItems = await this.publicImageRecordsForCollection(sorted as any[]);
+    const publicItems = await this.publicImageRecordsForCollection(
+      sorted as any[],
+    );
     return {
       items: publicItems,
       total,
@@ -6588,10 +6679,7 @@ export class CollectionsService implements OnModuleInit {
     };
   }
 
-  private withSetFilter(
-    query: Record<string, unknown>,
-    setId?: string,
-  ) {
+  private withSetFilter(query: Record<string, unknown>, setId?: string) {
     const normalizedSetId = String(setId ?? '').trim();
     if (!normalizedSetId || normalizedSetId === '__all__') return query;
 
@@ -6671,59 +6759,21 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private async prepareCollectionPreviews(collectionId: string) {
-    const images = await this.imageModel
-      .find({
-        collectionId,
-        mediaType: { $ne: 'video' },
-        thumbnailUrl: { $in: [null, ''] },
-        ...(this.imagorService.isEnabled()
-          ? {
-              $or: [
-                { originalObjectKey: { $exists: false } },
-                { originalObjectKey: null },
-                { originalObjectKey: '' },
-              ],
-            }
-          : {}),
-      })
-      .limit(30)
-      .lean()
-      .catch(() => []);
-
-    for (const image of images) {
-      const buffer = await this.readImageBuffer(image.url).catch(() => null);
-      if (!buffer) continue;
-      let previewPath = '';
-      try {
-        const preview = await this.createImagePreviewFromSharp(
-          sharp(buffer).timeout({ seconds: 12 }).rotate(),
-        );
-        previewPath = preview.path;
-        const thumbnailUrl = await this.minioService.uploadFile({
-          path: preview.path,
-          filename: preview.filename,
-          mimetype: 'image/jpeg',
-          originalname: preview.filename,
-          size: 0,
-        } as Express.Multer.File);
-        await this.imageModel.updateOne(
-          { _id: image._id },
-          { $set: { thumbnailUrl, blurDataUrl: preview.blurDataUrl } },
-        );
-      } catch {
-        continue;
-      } finally {
-        if (previewPath) await this.safeUnlink(previewPath);
-      }
-    }
+    // Imagor creates and caches previews only when their URL is requested.
+    return;
   }
 
   private async readImageBuffer(url: string) {
     if (url.startsWith('/uploads/')) {
       const localPath = join(cwd(), url.replace(/^\/uploads\//, 'uploads/'));
-      return existsSync(localPath) && (await stat(localPath)).size <= 32 * 1024 * 1024 ? readFile(localPath) : null;
+      return existsSync(localPath) &&
+        (await stat(localPath)).size <= 32 * 1024 * 1024
+        ? readFile(localPath)
+        : null;
     }
-    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
     if (!response?.ok) return null;
     return readLimitedBody(response, 32 * 1024 * 1024);
   }
@@ -6736,7 +6786,8 @@ export class CollectionsService implements OnModuleInit {
     const exif = await exifr
       .parse(file.path, { exif: true, iptc: true, xmp: true })
       .catch(() => null);
-    const dateTaken = exif?.DateTimeOriginal ?? exif?.DateCreated ?? exif?.CreateDate;
+    const dateTaken =
+      exif?.DateTimeOriginal ?? exif?.DateCreated ?? exif?.CreateDate;
     const city = exif?.City ?? exif?.LocationCreatedCity ?? '';
     const country =
       exif?.Country ??
@@ -6797,7 +6848,9 @@ export class CollectionsService implements OnModuleInit {
       objectName: exif?.ObjectName ?? '',
       genre: exif?.Genre ?? exif?.Category ?? '',
       transmissionRef:
-        exif?.TransmissionReference ?? exif?.OriginalTransmissionReference ?? '',
+        exif?.TransmissionReference ??
+        exif?.OriginalTransmissionReference ??
+        '',
       keyword: keywords,
       keywords,
       rating: exif?.Rating,
@@ -6814,19 +6867,30 @@ export class CollectionsService implements OnModuleInit {
     defaults: ImageMetadataDefaults,
   ) {
     const uploadedAt = new Date();
-    const eventDate = this.metadataDate(extracted.eventDate ?? extracted.dateTaken);
+    const eventDate = this.metadataDate(
+      extracted.eventDate ?? extracted.dateTaken,
+    );
     const photographer = this.metadataText(
       extracted.photographer || extracted.artist || defaults.photographer,
     );
-    const credit = this.metadataText(extracted.credit || defaults.credit || photographer);
-    const source = this.metadataText(extracted.source || defaults.source || credit);
+    const credit = this.metadataText(
+      extracted.credit || defaults.credit || photographer,
+    );
+    const source = this.metadataText(
+      extracted.source || defaults.source || credit,
+    );
     const city = this.metadataText(extracted.city);
     const country = this.metadataText(extracted.country);
     const fallbackTitle = this.metadataText(
-      file.originalname.replace(extname(file.originalname), '').replace(/[-_]+/g, ' '),
+      file.originalname
+        .replace(extname(file.originalname), '')
+        .replace(/[-_]+/g, ' '),
     );
-    const year = eventDate ? new Date(eventDate).getUTCFullYear() : uploadedAt.getUTCFullYear();
-    const copyright = this.metadataText(extracted.copyright) ||
+    const year = eventDate
+      ? new Date(eventDate).getUTCFullYear()
+      : uploadedAt.getUTCFullYear();
+    const copyright =
+      this.metadataText(extracted.copyright) ||
       (credit ? `© ${year} ${credit}` : `© ${year}`);
     const width = Number(extracted.width || 0);
     const height = Number(extracted.height || 0);
@@ -6844,14 +6908,19 @@ export class CollectionsService implements OnModuleInit {
       caption: this.metadataText(extracted.caption),
       title: this.metadataText(extracted.title) || fallbackTitle,
       fileTitle: this.metadataText(extracted.title) || fallbackTitle,
-      description: this.metadataText(extracted.description || extracted.caption),
+      description: this.metadataText(
+        extracted.description || extracted.caption,
+      ),
       city,
       country,
-      cityCountry: this.metadataText(extracted.cityCountry) || [city, country].filter(Boolean).join(', '),
+      cityCountry:
+        this.metadataText(extracted.cityCountry) ||
+        [city, country].filter(Boolean).join(', '),
       copyright,
       source,
       size: width > 0 && height > 0 ? `${width} x ${height}` : '',
-      transmissionRef: this.metadataText(extracted.transmissionRef) || itemNumber,
+      transmissionRef:
+        this.metadataText(extracted.transmissionRef) || itemNumber,
       ...(defaults.directUploadObjectKey
         ? { directUploadObjectKey: defaults.directUploadObjectKey }
         : {}),
@@ -6861,18 +6930,26 @@ export class CollectionsService implements OnModuleInit {
   private imageDisplayName(image: any, fallback = '') {
     const metadata = (image?.metadata ?? {}) as Record<string, any>;
     return this.metadataText(
-      metadata.fileTitle || metadata.title || image?.originalName || metadata.filename || fallback,
+      metadata.fileTitle ||
+        metadata.title ||
+        image?.originalName ||
+        metadata.filename ||
+        fallback,
     );
   }
 
   private metadataText(value: unknown) {
-    return String(value ?? '').replace(/\s+/g, ' ').trim();
+    return String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   private metadataDate(value: unknown) {
     if (!value) return '';
     const date = value instanceof Date ? value : new Date(String(value));
-    return Number.isNaN(date.getTime()) ? this.metadataText(value) : date.toISOString();
+    return Number.isNaN(date.getTime())
+      ? this.metadataText(value)
+      : date.toISOString();
   }
 
   private async resolveWatermark(userId: string, presetId: string) {
@@ -6923,9 +7000,7 @@ export class CollectionsService implements OnModuleInit {
     file: Express.Multer.File,
     watermark: WatermarkData,
   ) {
-    const image = sharp(file.path)
-      .timeout({ seconds: 25 })
-      .rotate();
+    const image = sharp(file.path).timeout({ seconds: 25 }).rotate();
     const meta = await image.metadata();
     const width = meta.width ?? 1200;
     const height = meta.height ?? 800;
@@ -6941,7 +7016,10 @@ export class CollectionsService implements OnModuleInit {
         const fontSize = this.watermarkTextSize(width, watermark.scale);
         const estimatedTextWidth =
           (watermark.text || 'Watermark').length * fontSize * 0.55;
-        const padX = Math.min(45, Math.max(5, (estimatedTextWidth / width) * 50));
+        const padX = Math.min(
+          45,
+          Math.max(5, (estimatedTextWidth / width) * 50),
+        );
         const padY = Math.min(45, Math.max(5, (fontSize / height) * 60));
         const position = {
           x: this.clampPercent(rawPosition.x, padX, 100 - padX),
@@ -7041,20 +7119,16 @@ export class CollectionsService implements OnModuleInit {
     const sourceObjectKey =
       String(image?.originalObjectKey ?? '').trim() ||
       String(metadata.directUploadObjectKey ?? '').trim();
-    if (!sourceObjectKey || !this.imagorService.isEnabled()) return [];
+    const storedUrls = Object.values(metadata.imageCache?.transformUrls ?? {}) as string[];
+    if (!sourceObjectKey || !this.imagorService.isEnabled()) return storedUrls.filter(Boolean);
 
-    const watermark =
-      (metadata.imagorWatermark ??
-        metadata.imgproxyWatermark) as ImagorWatermark | undefined;
-    const urls = this.imagorService.imageUrls(
-      sourceObjectKey,
-      watermark,
-      {
-        width: Number(image?.width) || undefined,
-        height: Number(image?.height) || undefined,
-      },
-    );
-    return [String(urls?.thumbnailUrl ?? '').trim()].filter(Boolean);
+    const watermark = (metadata.imagorWatermark ??
+      metadata.imgproxyWatermark) as ImagorWatermark | undefined;
+    const urls = this.imagorService.imageUrls(sourceObjectKey, watermark, {
+      width: Number(image?.width) || undefined,
+      height: Number(image?.height) || undefined,
+    });
+    return [...new Set([...storedUrls, urls?.thumbnailUrl, urls?.url, ...Object.values(urls?.responsive ?? {})])].filter((url): url is string => Boolean(url));
   }
 
   private async deleteStoredImageFiles(image: CollectionImageDocument) {
@@ -7075,14 +7149,14 @@ export class CollectionsService implements OnModuleInit {
     }
 
     const cacheObjectKeys = Object.values(
-      (((image.metadata as Record<string, any> | undefined)?.imageCache?.keys ??
-        {}) as Record<string, unknown>),
+      ((image.metadata as Record<string, any> | undefined)?.imageCache?.keys ??
+        {}) as Record<string, unknown>,
     )
       .map((value) => String(value || '').trim())
       .filter(Boolean);
     const cachePublicUrls = Object.values(
-      (((image.metadata as Record<string, any> | undefined)?.imageCache?.urls ??
-        {}) as Record<string, unknown>),
+      ((image.metadata as Record<string, any> | undefined)?.imageCache?.urls ??
+        {}) as Record<string, unknown>,
     )
       .map((value) => String(value || '').trim())
       .filter(Boolean);
@@ -7172,30 +7246,48 @@ export class CollectionsService implements OnModuleInit {
       { name: identifier },
     ];
     if (identifier.match(/^[a-f\d]{24}$/i)) query.unshift({ _id: identifier });
-    const requestedSiteSlug = String(siteSlug ?? '').trim().toLowerCase();
+    const requestedSiteSlug = String(siteSlug ?? '')
+      .trim()
+      .toLowerCase();
     const owner = requestedSiteSlug
       ? await this.homepageModel
           .findOne({
             enabled: true,
             $or: [
               { slug: requestedSiteSlug },
-              { subdomains: { $elemMatch: { slug: requestedSiteSlug, enabled: { $ne: false } } } },
+              {
+                subdomains: {
+                  $elemMatch: {
+                    slug: requestedSiteSlug,
+                    enabled: { $ne: false },
+                  },
+                },
+              },
             ],
           })
           .select('userId slug subdomains')
           .lean()
       : null;
-    if (requestedSiteSlug && !owner) throw new NotFoundException('Collection not found');
+    if (requestedSiteSlug && !owner)
+      throw new NotFoundException('Collection not found');
     const collection = await this.collectionModel
       .findOne({ $or: query, ...(owner ? { userId: owner.userId } : {}) })
       .sort({ createdAt: -1 })
       .lean();
     if (!collection) throw new NotFoundException('Collection not found');
     if (owner) {
-      const siteId = String(owner.slug) === requestedSiteSlug
-        ? 'main'
-        : String((owner.subdomains ?? []).find((site: any) => String(site.slug) === requestedSiteSlug)?.id ?? '');
-      if (!siteId || !this.collectionAssignedToHomepageSite(collection, siteId)) {
+      const siteId =
+        String(owner.slug) === requestedSiteSlug
+          ? 'main'
+          : String(
+              (owner.subdomains ?? []).find(
+                (site: any) => String(site.slug) === requestedSiteSlug,
+              )?.id ?? '',
+            );
+      if (
+        !siteId ||
+        !this.collectionAssignedToHomepageSite(collection, siteId)
+      ) {
         throw new NotFoundException('Collection not found');
       }
     }
@@ -7204,13 +7296,21 @@ export class CollectionsService implements OnModuleInit {
 
   private collectionAssignedToHomepageSite(collection: any, siteId: string) {
     const ids = Array.isArray(collection?.homepageSiteIds)
-      ? collection.homepageSiteIds.map((value: unknown) => String(value)).filter(Boolean)
+      ? collection.homepageSiteIds
+          .map((value: unknown) => String(value))
+          .filter(Boolean)
       : [];
-    return siteId === 'main' ? ids.length === 0 || ids.includes('main') : ids.includes(siteId);
+    return siteId === 'main'
+      ? ids.length === 0 || ids.includes('main')
+      : ids.includes(siteId);
   }
 
   private async validateHomepageSiteIds(userId: string, values: string[]) {
-    const requested = [...new Set((values ?? []).map((value) => String(value).trim()).filter(Boolean))];
+    const requested = [
+      ...new Set(
+        (values ?? []).map((value) => String(value).trim()).filter(Boolean),
+      ),
+    ];
     if (!requested.length) return ['main'];
     const homepage = await this.homepageModel
       .findOne({ userId })
@@ -7218,10 +7318,13 @@ export class CollectionsService implements OnModuleInit {
       .lean();
     const valid = new Set([
       'main',
-      ...((homepage?.subdomains ?? []).map((site: any) => String(site.id))),
+      ...(homepage?.subdomains ?? []).map((site: any) => String(site.id)),
     ]);
     const invalid = requested.find((siteId) => !valid.has(siteId));
-    if (invalid) throw new BadRequestException('One of the selected subdomains no longer exists');
+    if (invalid)
+      throw new BadRequestException(
+        'One of the selected subdomains no longer exists',
+      );
     return requested;
   }
 
@@ -7476,9 +7579,13 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private cleanEmailList(values?: unknown[]) {
-    return [...new Set((Array.isArray(values) ? values : [])
-      .map((value) => this.cleanEmail(String(value ?? '')))
-      .filter(Boolean))];
+    return [
+      ...new Set(
+        (Array.isArray(values) ? values : [])
+          .map((value) => this.cleanEmail(String(value ?? '')))
+          .filter(Boolean),
+      ),
+    ];
   }
 
   private async collectionPublicLink(collection: any, siteSlug?: string) {
@@ -7491,27 +7598,34 @@ export class CollectionsService implements OnModuleInit {
     let resolvedSiteSlug = String(siteSlug || '').trim();
     if (!resolvedSiteSlug && homepage) {
       const assigned = Array.isArray(collection?.homepageSiteIds)
-        ? collection.homepageSiteIds.map((value: unknown) => String(value)).filter(Boolean)
+        ? collection.homepageSiteIds
+            .map((value: unknown) => String(value))
+            .filter(Boolean)
         : [];
       if (!assigned.length || assigned.includes('main')) {
         resolvedSiteSlug = String(homepage.slug || '');
       } else {
-        const site = (homepage.subdomains ?? []).find((item: any) => assigned.includes(String(item.id)) && item.enabled !== false);
+        const site = (homepage.subdomains ?? []).find(
+          (item: any) =>
+            assigned.includes(String(item.id)) && item.enabled !== false,
+        );
         resolvedSiteSlug = String(site?.slug || homepage.slug || '');
       }
     }
     if (!resolvedSiteSlug) return '';
-    const collectionSlug = String(collection.slug || collection._id || '').trim();
+    const collectionSlug = String(
+      collection.slug || collection._id || '',
+    ).trim();
     if (!collectionSlug) return '';
     const configuredRoot = String(
       this.configService.get<string>('ROOT_DOMAIN') ||
-      this.configService.get<string>('NEXT_PUBLIC_ROOT_DOMAIN') ||
-      '',
+        this.configService.get<string>('NEXT_PUBLIC_ROOT_DOMAIN') ||
+        '',
     ).trim();
     const frontendOrigin = String(
       this.configService.get<string>('FRONTEND_URL') ||
-      this.configService.get<string>('PUBLIC_APP_URL') ||
-      'https://gallerista.app',
+        this.configService.get<string>('PUBLIC_APP_URL') ||
+        'https://gallerista.app',
     ).replace(/\/$/, '');
     const root = configuredRoot.replace(/^https?:\/\//i, '').replace(/\/$/, '');
     if (root && !/^localhost(?::\d+)?$/i.test(root)) {
@@ -7523,7 +7637,11 @@ export class CollectionsService implements OnModuleInit {
 
   private async queueCollectionLifecycle(
     collection: any,
-    trigger: 'gallery-published' | 'gallery-updated' | 'client-download' | 'client-favorite',
+    trigger:
+      | 'gallery-published'
+      | 'gallery-updated'
+      | 'client-download'
+      | 'client-favorite',
     emails: string[],
     siteSlug?: string,
     eventId?: string,
@@ -7531,15 +7649,17 @@ export class CollectionsService implements OnModuleInit {
     const recipientEmails = this.cleanEmailList(emails);
     if (!recipientEmails.length) return;
     const buttonLink = await this.collectionPublicLink(collection, siteSlug);
-    await this.marketingScheduleService.queueLifecycleEvent({
-      userId: String(collection.userId),
-      trigger,
-      recipientEmails,
-      collectionId: String(collection._id),
-      collectionName: String(collection.name || 'Gallery'),
-      buttonLink,
-      eventId,
-    }).catch(() => undefined);
+    await this.marketingScheduleService
+      .queueLifecycleEvent({
+        userId: String(collection.userId),
+        trigger,
+        recipientEmails,
+        collectionId: String(collection._id),
+        collectionName: String(collection.name || 'Gallery'),
+        buttonLink,
+        eventId,
+      })
+      .catch(() => undefined);
   }
 
   private async queuePublishedCollection(collection: any) {
@@ -7592,7 +7712,9 @@ export class CollectionsService implements OnModuleInit {
       .findOne({ collectionId, email })
       .select('marketingOptIn marketingOptedInAt')
       .lean();
-    const nextMarketingOptIn = Boolean(existing?.marketingOptIn || marketingOptIn);
+    const nextMarketingOptIn = Boolean(
+      existing?.marketingOptIn || marketingOptIn,
+    );
     const firstOptIn = nextMarketingOptIn && !existing?.marketingOptIn;
     await this.emailRegistrationModel.updateOne(
       { collectionId, email },
@@ -7620,13 +7742,22 @@ export class CollectionsService implements OnModuleInit {
       return { required: false, authorized: true, status: 'open', email: '' };
     const clean = this.cleanEmail(email);
     if (!clean)
-      return { required: true, authorized: false, status: 'required', email: '' };
+      return {
+        required: true,
+        authorized: false,
+        status: 'required',
+        email: '',
+      };
     const allowedEmails = Array.isArray(access.allowedEmails)
-      ? access.allowedEmails.map((value: unknown) => this.cleanEmail(String(value ?? ''))).filter(Boolean)
+      ? access.allowedEmails
+          .map((value: unknown) => this.cleanEmail(String(value ?? '')))
+          .filter(Boolean)
       : [];
     const approvedRequests = Array.isArray(access.requests)
-      ? access.requests.some((request: any) =>
-          request?.status === 'approved' && this.cleanEmail(request?.email) === clean,
+      ? access.requests.some(
+          (request: any) =>
+            request?.status === 'approved' &&
+            this.cleanEmail(request?.email) === clean,
         )
       : false;
     const authorized = allowedEmails.includes(clean) || approvedRequests;
@@ -7690,7 +7821,10 @@ export class CollectionsService implements OnModuleInit {
       store.storeStatus = false;
       store.showPrintStoreNav = false;
       store.showBuyPhotoButton = false;
-    } else if ((store.enabled || store.storeStatus) && !features.multipleGalleryStores) {
+    } else if (
+      (store.enabled || store.storeStatus) &&
+      !features.multipleGalleryStores
+    ) {
       const storeQuery: any = {
         userId,
         $or: [
@@ -7701,7 +7835,9 @@ export class CollectionsService implements OnModuleInit {
       if (collectionId) storeQuery._id = { $ne: collectionId };
       const existingStore = await this.collectionModel.exists(storeQuery);
       if (existingStore) {
-        throw new BadRequestException('Your current plan allows Store on one gallery only. Upgrade for Multiple Gallery Stores.');
+        throw new BadRequestException(
+          'Your current plan allows Store on one gallery only. Upgrade for Multiple Gallery Stores.',
+        );
       }
     }
 
@@ -7725,5 +7861,11 @@ function maxDate(values: Date[]) {
 }
 
 function escapeEmailHtml(value: unknown) {
-  return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] || char));
+  return String(value ?? '').replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
+        char
+      ] || char,
+  );
 }

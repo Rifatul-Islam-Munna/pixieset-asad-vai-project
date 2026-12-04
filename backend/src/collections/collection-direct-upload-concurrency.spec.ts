@@ -25,6 +25,7 @@ function setup() {
       completeDirectMultipartUpload: jest.fn().mockResolvedValue(undefined),
     },
     imagorService: { isEnabled: () => true },
+    configService: { get: jest.fn() },
     ensureStorageAvailable: jest.fn().mockResolvedValue(undefined),
     ensureVideoPlanAvailable: jest.fn().mockResolvedValue(undefined),
     resolveEffectiveWatermark: jest.fn().mockResolvedValue(null),

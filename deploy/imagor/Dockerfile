@@ -2,6 +2,7 @@ FROM golang:1.24-alpine AS cache-worker-builder
 WORKDIR /src
 COPY worker/go.mod ./
 COPY worker/main.go ./
+COPY worker/storage_provider.go ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/imagor-cache-worker .
 
 FROM shumc/imagor:latest
@@ -12,7 +13,6 @@ ENV PORT=8000 \
     IMAGOR_CACHE_HEADER_TTL=600h \
     IMAGOR_CACHE_HEADER_SWR=168h \
     IMAGOR_RESULT_STORAGE_PATH_STYLE=digest \
-    S3_FORCE_PATH_STYLE=1 \
     S3_HTTP_MAX_IDLE_CONNS_PER_HOST=200 \
     HTTP_LOADER_DISABLE=1 \
     GOMAXPROCS=3 \

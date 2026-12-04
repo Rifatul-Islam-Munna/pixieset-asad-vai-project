@@ -118,12 +118,8 @@ export class ImagorService {
     const build = (variant: VariantOptions) =>
       this.buildUrl(objectKey, variant, watermark, source);
 
-    // Storage-conscious delivery model:
-    //   • thumbnail: generated only when a browser actually requests it
-    //   • small: permanent Result Storage warm target
-    //   • view: permanent Result Storage warm target
-    // Responsive medium/large reuse the same view URL, so one image can never
-    // explode into 5 permanent near-duplicate objects.
+    // Building URLs creates no objects. Imagor generates/caches each requested
+    // variant on demand; medium/large share the view result.
     const thumbnailUrl = build({
       width: this.numberSetting('IMAGOR_THUMB_WIDTH', 320, 160, 720),
       height: this.numberSetting('IMAGOR_THUMB_HEIGHT', 320, 160, 720),
@@ -156,8 +152,7 @@ export class ImagorService {
     watermark?: ImagorWatermark | null,
     source?: SourceDimensions,
   ) {
-    // All generated gallery delivery copies are AVIF. Originals stay untouched
-    // in private R2 for purchase/download.
+    // Delivery variants are AVIF; the uploaded original stays untouched.
     const filters = ['format(avif)', `quality(${variant.quality})`, 'strip_exif()'];
     const watermarkFilter = this.watermarkFilter(watermark, variant, source);
     if (watermarkFilter) filters.push(watermarkFilter);

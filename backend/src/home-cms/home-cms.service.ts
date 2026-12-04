@@ -21,7 +21,7 @@ export class HomeCmsService {
       { $setOnInsert: { key: 'home', content: {}, seo: {}, auth: {}, brand: {}, legal: { en: {}, gr: {} }, coverTemplates: [], emailTemplates: [], fonts: [], media: { heroMediaType: 'image', heroMediaUrl: '' }, defaultLanguage: 'en' } },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
-    return cms.toObject();
+    return this.minioService.signBrowserAssetUrls(cms.toObject());
   }
   async uploadFont(file?: Express.Multer.File) {
     if (!file) throw new BadRequestException('Font file is required');
@@ -36,7 +36,7 @@ export class HomeCmsService {
     }
     let url = '';
     try {
-      url = await this.minioService.uploadFile(file);
+      url = await this.minioService.uploadPublicAsset(file);
     } finally {
       await unlink(file.path).catch(() => null);
     }
@@ -55,10 +55,10 @@ export class HomeCmsService {
       { $push: { fonts: { $each: [font], $position: 0 } } },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
-    return {
+    return this.minioService.signBrowserAssetUrls({
       font,
       fonts: ((cms.toObject() as any).fonts ?? []) as Record<string, unknown>[],
-    };
+    });
   }
 
   async removeFont(id: string) {
@@ -72,10 +72,10 @@ export class HomeCmsService {
       { $pull: { fonts: { id } } },
       { returnDocument: 'after' },
     );
-    return {
+    return this.minioService.signBrowserAssetUrls({
       removed: true,
       fonts: (((updated?.toObject() as any)?.fonts) ?? []) as Record<string, unknown>[],
-    };
+    });
   }
   async updateHomeCms(dto: UpdateHomeCmsDto) {
     console.log('[Home CMS] PATCH received', JSON.stringify({
@@ -108,6 +108,6 @@ export class HomeCmsService {
       enHero: saved.content?.en?.hero,
       grHero: saved.content?.gr?.hero,
     }, null, 2));
-    return saved;
+    return this.minioService.signBrowserAssetUrls(saved);
   }
 }

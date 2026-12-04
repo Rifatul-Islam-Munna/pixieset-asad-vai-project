@@ -1,59 +1,64 @@
-# Imagor + R2 + Cloudflare delivery architecture
+# Imagor provider-selectable object storage
 
-This project now treats the image URL and the image bytes as two different problems.
+The application uses the same S3-compatible storage operations with three selectable providers: Cloudflare R2, AWS S3, or Bunny Storage. Set the same `STORAGE_PROVIDER` value in the backend and Imagor EasyPanel apps.
 
-The backend still creates deterministic signed Imagor URLs. That HMAC work is tiny and faster than a MongoDB lookup, so URLs are not stored in MongoDB. The expensive part is the transformed image bytes.
+## Provider modes
 
-## Delivery flow
+- `r2`: Cloudflare R2 endpoints, `auto` signing region, path-style access.
+- `s3`: AWS S3 or another standard S3-compatible endpoint; configure the actual source and result regions. Path-style addressing is the interoperable default.
+- `bunny`: regional Bunny S3 endpoints, path-style access, zone name as access key ID, and separate originals/cache zone credentials.
 
-1. Original uploads go straight to private R2.
-2. The database stores the original object key; the gallery immediately uses deterministic Imagor URLs, so uploads never wait for cache generation.
-3. A tiny worker runs **inside the same Imagor container**. It asks the backend only for signed URL job metadata.
-4. The worker permanently warms only **small AVIF (720px)** and **view AVIF (1800px)** through localhost Imagor. Medium/large responsive delivery reuses the same view object instead of creating extra copies.
-5. The **320px AVIF thumbnail is on-demand only**. It is generated/cached only when a browser actually requests that photo's thumbnail.
-6. Imagor reads the private original, transforms it, and writes the result directly to its configured R2 Result Storage bucket.
-7. The worker HEAD-checks the two permanent Result Storage keys in R2. The backend never downloads transformed image bytes and never uploads transformed image bytes to R2.
-8. While even one eligible photo is missing a confirmed current permanent Result Storage variant, **every photo in that gallery continues to use Imagor URLs**.
-9. Only after small+view for every eligible photo are confirmed in R2 is the collection marked `imageCacheStatus=ready`; the next API response switches normal delivery to Result Storage public URLs together.
-10. If a photo, watermark, preset, or set assignment changes, the gallery immediately falls back to Imagor while the Imagor-side worker rebuilds stale variants.
-11. Image deletion removes the gallery row immediately, deletes the private original, deletes permanent small/view Result Storage objects, derives/deletes any on-demand thumbnail Result Storage object, and optionally purges its Cloudflare URL.
+See `backend/.env.example` and `deploy/imagor/.env.example` for the three complete environment blocks. Only one block should be active in each service.
 
-This keeps uploads instant, preserves the all-or-nothing switch, and keeps transformed bytes completely off the backend data path.
+## Browser delivery without a CDN
 
-## Required Cloudflare setup
+When Bunny is selected and no CDN is being used, set backend `IMAGOR_URL` to a valid HTTPS hostname that resolves directly to the Imagor VPS. If DNS is in Cloudflare, make this record DNS-only, not proxied. Keep `IMAGOR_INTERNAL_URL` on the private service network. The Imagor VPS then serves cached AVIF responses directly; its outbound bandwidth becomes part of capacity planning.
 
-Use a dedicated proxied hostname such as `img.gallerista.app` that points to the Imagor origin.
+## Storage and image delivery
 
-Set the backend `IMAGOR_URL` to that Cloudflare-proxied HTTPS hostname. Set `IMAGOR_INTERNAL_URL` to the private EasyPanel/service address such as `http://imagor:8000`.
+1. The browser uploads original files directly to the selected provider using backend-issued presigned S3 URLs.
+2. MongoDB keeps durable object keys and original metadata.
+3. The backend returns deterministic signed Imagor URLs for gallery images.
+4. Imagor reads originals through its S3 loader and writes transformed AVIF results through S3 Result Storage.
+5. Optional prewarming (`IMAGOR_CACHE_WARM_ENABLED=true` in the backend) asks the in-container Go worker to warm small/view variants and verify results with S3 HEAD requests. It is disabled by default.
+6. Thumbnail, small and view variants are all on-demand by default; uploads create no transformed copies.
+7. The backend never copies transformed image bytes; the worker sends only job metadata and object keys.
+8. If `S3_RESULT_STORAGE_PUBLIC_URL` is configured in both backend and Imagor, the worker returns permanent URLs for warmed result-cache objects. The backend keeps those URLs in `metadata.imageCache.urls`; MongoDB `url` and `thumbnailUrl` retain the same permanent original reference. Each image uses its confirmed cache URL as soon as available; otherwise it uses its deterministic Imagor URL. If unset, the gallery continues using signed Imagor URLs and Imagor reads the private Result Storage cache.
+9. Image deletion removes result objects by key. Optional Cloudflare URL purge is only relevant when public result URLs are configured.
 
-Create a Cloudflare Cache Rule for the image hostname:
-- hostname equals the Imagor hostname
-- cache eligibility: eligible for cache
-- edge TTL: respect origin Cache-Control, or set 30 days
-- browser TTL: respect origin
-- cache key: include the complete path; the signed path already includes size, quality, format and watermark parameters
+Cache availability is checked per image. A ready image can use its permanent cache URL while other images continue using on-demand Imagor delivery.
 
-Do not point `IMAGOR_URL` directly at the VPS IP if the goal is to protect the 1 Gbps port and monthly transfer cap.
+## Optional Bunny public cache delivery
 
-## R2 result cache
+`S3_RESULT_STORAGE_PUBLIC_URL` is the HTTPS Pull Zone/custom-domain root for processed Imagor cache objects. Set the exact same value in backend `.env` and Imagor `.env`. Attach the Pull Zone to `S3_RESULT_STORAGE_BUCKET` (the processed-cache zone), never to `S3_LOADER_BUCKET` (the private originals zone). No extra public storage zone, access key, or password is needed. Imagor already has the cache zone's write credentials and the worker derives each permanent public URL from the result object key.
 
-Create a separate bucket such as `gallarista-image-cache`. It is disposable cache data; never put originals there.
+This setting makes warmed processed variants publicly retrievable by URL. Original public delivery is configured separately using backend `STORAGE_PUBLIC_URL`, attached to the originals zone. If `S3_RESULT_STORAGE_PUBLIC_URL` is unset, the cache stays private and gallery delivery uses signed Imagor URLs.
 
-The provided `deploy/imagor/Dockerfile` is meant to replace the image/build of the existing Imagor EasyPanel app. It enables the safe runtime defaults; add the R2 loader/result-storage credentials from `deploy/imagor/.env.example` to that same Imagor app. No second cache application is required.
+## Bunny deployment
 
-Do not use a blanket expiry on the Result Storage bucket when small/view are the permanent delivery copies. Old versions are removed after a successful rebuild, and deleting an image removes its private original, permanent small/view AVIF objects, and any on-demand thumbnail object.
+Create two private Bunny Storage zones in the same region and enable S3 compatibility at zone creation:
 
-## 8-core VPS allocation
+- Originals zone: `gallerista-originals`
+- Processed cache zone: `gallerista-cache`
 
-The production backend now uses PM2 cluster mode with three Node workers (`BACKEND_WEB_CONCURRENCY=3`). PM2 instance 0 alone runs scheduled/background queues, so marketing jobs, AI jobs, face indexing and maintenance loops are not multiplied across API workers.
+Configure the backend against the originals zone. Configure Imagor loader with the originals zone's read-only password and Imagor Result Storage with the cache zone's regular password. Bunny's S3 access key ID is the zone name, so each access key ID must equal its configured bucket/zone name.
 
-Recommended starting allocation on an 8-core host:
-- backend: up to about 3 cores through three Node workers
-- Imagor: up to 3 cores using `GOMAXPROCS=3`
-- remaining capacity: MongoDB, frontend/reverse proxy and OS
+Use the same regional endpoint for both, for example `https://de-s3.storage.bunnycdn.com`, and set region `de`. Originals may use a public Pull Zone through backend `STORAGE_PUBLIC_URL`. If you want permanent direct cache URLs, attach a Pull Zone to `gallerista-cache` and set its URL as `S3_RESULT_STORAGE_PUBLIC_URL` in both backend and Imagor. No extra public-zone credentials are required. Without it, the worker stores/verifies/deletes cache objects by key and gallery delivery stays on signed Imagor URLs.
 
-This is a starting limit, not a guarantee that every workload will remain below exactly three physical cores. Container CPU limits should also be configured in EasyPanel if strict cgroup enforcement is required.
+The backend intentionally skips CreateBucket, PutBucketCors, public ACL and bucket-policy operations for Bunny. Bunny supplies wildcard CORS at its S3 endpoint. Multipart completion retrieves authoritative ETags through ListParts instead of requiring browsers to expose the ETag header.
 
-## First-hit behavior
+Bunny S3 compatibility is in public preview. Test browser single PUT, multipart upload, private reads, Imagor Result Storage writes, HEAD verification and deletion before moving production data.
 
-R2 Result Storage and Cloudflare eliminate repeated work. A never-before-generated transformation still needs one Imagor/libvips pass. The worker inside the Imagor container runs two safe warm jobs in parallel by default and pauses only 250ms between successful jobs. Each job creates only the small+view AVIF pair, which is substantially faster and smaller than the previous five-variant warm set.
+## Optional PiuPhoto routing
+
+R2 and account-level S3 can keep sharing loader credentials across buckets. Bunny uses zone-specific credentials; if `PIUPHOTO_BACKEND_INTERNAL_URL` is enabled, set the separate `PIUPHOTO_S3_LOADER_*` and `PIUPHOTO_AWS_LOADER_*` values documented in the Imagor env example.
+
+## Runtime and safety
+
+Build the existing Imagor EasyPanel app from `deploy/imagor/Dockerfile`. It runs Imagor and the small cache worker together. Startup validates provider, endpoints, regions and Bunny zone-key names before starting the service.
+
+Keep `IMAGOR_RESULT_STORAGE_PATH_STYLE=digest`; the worker derives the same result object key as Imagor. Do not add blanket expiry to permanent small/view results. The worker removes obsolete variants after rebuilds and removes cache objects when images are deleted.
+
+For Bunny, no Cloudflare account or separate public storage bucket is required. A Bunny Pull Zone is optional: use it only when `S3_RESULT_STORAGE_PUBLIC_URL` is configured for permanent direct cache delivery. Without a Pull Zone, Imagor/VPS serves image responses directly, so VPS network capacity and regional latency should be monitored.
+
+Canonical DB URLs use the original object without expiring S3 query parameters. For Bunny, optional backend `STORAGE_PUBLIC_URL` points to the originals Pull Zone; `S3_RESULT_STORAGE_PUBLIC_URL` points to the separate cache zone. The 30-second background sweep normalizes existing original-backed rows without deleting legacy files.
