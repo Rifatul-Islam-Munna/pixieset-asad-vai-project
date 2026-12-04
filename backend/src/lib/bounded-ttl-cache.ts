@@ -32,6 +32,13 @@ export class BoundedTtlCache<T> {
     this.weight += weight;
   }
 
+  /** Write through a cached snapshot without indefinitely postponing its DB refresh. */
+  update(key: string, value: T, weight = 1): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.set(key, value, entry.expiresAt - Date.now(), weight);
+  }
+
   delete(key: string): void {
     const entry = this.entries.get(key);
     if (!entry) return;

@@ -2,6 +2,7 @@ export type FaceIndexProgress = {
   collectionId: string;
   status: "preparing" | "queued" | "processing" | "completed" | "";
   requestedAt?: string;
+  model?: string;
   totalImages: number;
   indexedImages: number;
   missingImages: number;

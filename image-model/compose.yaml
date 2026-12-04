@@ -1,12 +1,15 @@
 services:
   insightface-vector-api:
-    build: .
+    build:
+      context: .
+      args:
+        INCLUDE_FACELIVTV2: "${INCLUDE_FACELIVTV2:-true}"
     container_name: insightface-vector-api
     restart: unless-stopped
     environment:
       # Keep the current embedding model for existing galleries.
       # Changing model weights requires a separate, rebuilt face index.
-      MODEL_NAME: buffalo_s
+      MODEL_NAME: "${MODEL_NAME:-buffalo_s}"
       MODEL_ROOT: /models
       # Native FP32 execution is preferred on the CPU-only service.
       MODEL_PRECISION: "${MODEL_PRECISION:-fp32}"

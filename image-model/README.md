@@ -7,7 +7,7 @@ This container exposes one private HTTP endpoint that receives an image and retu
 - Health: `GET /health`
 - Default host URL: `http://127.0.0.1:8010`
 - Auth header: `x-api-key: <API_KEY>`
-- Default model: `buffalo_s` (keeps the existing embeddings compatible; changing model weights requires a separate index migration)
+- Default model: buffalo_s. Optional model: facelivtv2_m (FaceLiVTv2-M FP32 or experimental dynamic-linear INT8). Both share the existing SCRFD detector and have isolated embedding/group namespaces.
 - Default precision: CPU-native FP32. A legacy MODEL_PRECISION=fp16 setting is automatically resolved to FP32 unless ALLOW_CPU_FP16=true is explicitly set. ONNX Runtime CPU does not guarantee native FP16 acceleration; conversion may introduce casts, slow inference, and slightly change embeddings.
 - Optional FP16 experiments cache converted graphs separately, preserve original weights and summarize clipping warnings. /health reports both requestedModelPrecision and effective modelPrecision.
 - Full-frame detection, a full-image mirror pass and normal tile scans remain enabled. Mirrored tile passes are optional and off by default. Near-identical boxes are filtered before embedding; recognition crops are processed in bounded batches (RECOGNITION_BATCH_SIZE=8). Fixed-batch exports use their supported shape.
@@ -117,11 +117,67 @@ These are conservative starting thresholds, not measured accuracy guarantees. Th
 
 Selecting an existing face now searches the actual stored vector within its gallery instead of trusting old group membership. It returns the full-frame gallery images and includes the selected photo. Exact vector search avoids approximate-index misses, while the result window grows as needed up to the configured safety ceiling. A response with `truncated: true` has reached that ceiling.
 
-After updating the backend and model service, use the existing per-gallery face reindex action to rebuild old mixed groups and obtain higher-resolution embeddings. This rebuild changes derived face metadata only; do not delete gallery photos or R2 objects. During a rebuild, the face filter may temporarily be incomplete. This release deliberately does not initiate a mass rebuild of existing galleries.
+After updating the backend and model service, use the existing per-gallery face reindex action to rebuild old mixed groups and obtain higher-resolution embeddings. This rebuild changes derived face metadata only; do not delete gallery photos or R2 objects. During a rebuild, the face filter may temporarily be incomplete. Same-model updates do not initiate a mass rebuild. Explicitly switching recognition models does queue rebuilds in the selected model namespace.
 
-### Optional larger recognition model
+### Select buffalo_s or FaceLiVTv2-M
 
-Do not change `MODEL_NAME` or `FACE_MODEL_EXPECTED_NAME` alone. A licensed `buffalo_l` or other compatible model requires a staged migration to a fresh, model-specific Qdrant collection and freshly rebuilt person/identity grouping data. Two models can both produce 512-dimensional embeddings but those embeddings are not interchangeable. Preserve the current index until validation and plan a rollback before switching. This release keeps the existing weights and does not perform that migration.
+The Dockerfile includes a separate build stage by default (build argument
+INCLUDE_FACELIVTV2=true) that downloads the pinned upstream checkpoint, verifies
+its SHA-256, exports and validates dynamic-batch FP32 and dynamic-linear INT8
+ONNX graphs and copies both graphs and license notices to the runtime image. The existing
+buffalo_s detector and recognizer remain available. PyTorch is not installed
+in the runtime container. Set the build argument to false for a buffalo_s-only
+image; selecting facelivtv2_m then fails at startup rather than silently falling
+back. First build requires internet access and extra build time/storage.
+
+To switch, stop the old background worker/backend before starting the new
+configuration; do not overlap workers configured for different models. Deploy
+both updated services together the first time. Choose matching values:
+
+| Setting | Existing model | FaceLiVTv2-M FP32 | FaceLiVTv2-M INT8 |
+|---|---|---|---|
+| image-model MODEL_NAME | buffalo_s | facelivtv2_m | facelivtv2_m |
+| backend FACE_MODEL_EXPECTED_NAME | buffalo_s | facelivtv2_m | facelivtv2_m |
+| image-model MODEL_PRECISION | fp32 | fp32 | int8 |
+| backend FACE_MODEL_EXPECTED_PRECISION | fp32 | fp32 | int8 |
+
+Keep IMAGE_MODEL_QDRANT_COLLECTION and all other backend settings unchanged.
+Restart the model service, confirm /health reports the chosen model (and
+embeddingModelVersion=facelivtv2_m_fp32_b556d40d_v1 for FP32 or
+facelivtv2_m_int8_dynamic_b556d40d_v1 for INT8), then start the matching backend.
+The three supported model/precision profiles never share
+Qdrant vectors or MongoDB group/identity rows. The new model uses the configured
+base Qdrant collection name plus __facelivtv2_m_v1, and MongoDB collections
+facepersons_facelivtv2_m_v1 and faceidentities_facelivtv2_m_v1. INT8 uses
+__facelivtv2_m_int8_v1 and facepersons_facelivtv2_m_int8_v1 /
+faceidentities_facelivtv2_m_int8_v1. Each has its own __groups_v1 Qdrant
+centroid store. MongoDB contains metadata only. Legacy buffalo_s names remain
+unchanged. Profile-specific point IDs and index versions are distinct.
+
+The collection's active-model marker and image index version are shared
+scheduler state. A switch in either direction automatically queues a derived
+index rebuild as galleries are picked up by the durable indexing worker.
+Search and face previews are withheld for a gallery until its active model
+has been prepared. Old inactive vectors are kept separate, but are not reused
+as a completed index when switching back. The switch is therefore not an
+instant rollback without indexing. Original photos are not changed. Actual
+photo/collection deletion attempts cleanup in both model namespaces; manual
+reindex only clears the active namespace. Budget disk space for both indexes.
+
+The existing matching and quality thresholds remain unchanged. The new
+model requires separate accuracy validation and may need threshold calibration.
+The local FP32 recognition graph was faster than the previously tested INT8
+variants; measure the actual VPS rather than assuming the same ranking.
+MODEL_PRECISION=int8 selects the pinned dynamic-linear INT8 graph (MatMul/Gemm
+quantization; convolution and SCRFD remain FP32). This graph is experimental,
+with a synthetic numerical smoke test but no validated gallery accuracy.
+The backend must also select FACE_MODEL_EXPECTED_PRECISION=int8. Switching
+precision rebuilds the selected profile just like changing models. FP16 and
+static INT8 remain benchmark-only for FaceLiVTv2-M. Batch size 8 or 10
+means aligned crops within a scan, not simultaneous full-resolution photos.
+
+See experiments/FACELIVTV2_NOTICE.txt for attribution and model license
+information; verify commercial use rights before enabling the model.
 
 ## Safety / exposure
 
@@ -149,4 +205,21 @@ The effective confidence and size are the larger of the legacy and new quality s
 
 New face vectors carry internal quality metadata. The backend prefers clear representative previews and requires measured clear representatives with FACE_SIDEBAR_MIN_FACE_PIXELS=64, FACE_SIDEBAR_MIN_CONFIDENCE=0.75, FACE_SIDEBAR_MIN_SHARPNESS=70, and FACE_SIDEBAR_MIN_VISIBLE=0.98. The frontend also checks the actual decoded preview resolution. Old blurry vectors lack blur measurements; manually reindex the affected collection after redeploying both services. The index version is intentionally unchanged to avoid mass reindexing existing collections.
 
-The sidebar quality settings are deliberately separate from detection. Old points without quality metadata are hidden until reindexing. New groups prefer a representative that passes the sidebar quality checks. The public search acceptance floor is 0.68 cosine, including deployments that previously configured 0.60. This is a conservative starting value, not a calibrated accuracy guarantee; stricter acceptance can omit genuine results. No model weights or index format are changed, and only affected galleries need manual reindexing to refresh their representatives.
+The sidebar quality settings are deliberately separate from detection. Old points without quality metadata are hidden until reindexing. New groups prefer a representative that passes the sidebar quality checks. The public search acceptance floor is 0.68 cosine, including deployments that previously configured 0.60. This is a conservative starting value, not a calibrated accuracy guarantee; stricter acceptance can omit genuine results. With the same recognition model, only affected galleries need manual reindexing to refresh their representatives.
+
+## Benchmark on the Linux VPS
+
+The previous Windows CPU measurements are not a production VPS benchmark.
+Use the exact built image in a separate short-lived container on the VPS,
+outside peak indexing load. Example (replace IMAGE with the deployed image):
+
+    docker run --rm --cpus 3 --memory 5g --entrypoint python IMAGE /app/experiments/benchmark_runtime.py --threads 3 --runs 30 --fp16
+
+The tool reports platform, available CPU instruction flags, ONNX Runtime
+version, batch 1/8/10 latency and throughput, plus numerical drift from FP32.
+It tests the packaged dynamic-linear INT8 graph and optionally a temporary
+FP16 graph, without editing installed models or making database/gallery requests.
+The synthetic inputs measure speed and numerical behavior, not recognition
+accuracy. Static INT8 requires representative calibration and separate
+accuracy testing. FP32 remains the default; the selectable dynamic-linear
+INT8 runtime is for evaluation and uses an independent vector namespace.

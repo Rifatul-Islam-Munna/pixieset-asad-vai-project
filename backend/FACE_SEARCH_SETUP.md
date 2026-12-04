@@ -74,3 +74,67 @@ An accepted reindex request creates a new durable run ID and sets that gallery t
 FACE_REINDEX_COOLDOWN_MINUTES remains the request policy; set 0 to allow immediate repeated manual restarts. Deploy image-model and backend together for cooperative model-side cancellation.
 
 The sidebar quality settings are deliberately separate from detection. Old points without quality metadata are hidden until reindexing. New groups prefer a representative that passes the sidebar quality checks. The public search acceptance floor is 0.68 cosine, including deployments that previously configured 0.60. This is a conservative starting value, not a calibrated accuracy guarantee; stricter acceptance can omit genuine results. No model weights or index format are changed, and only affected galleries need manual reindexing to refresh their representatives.
+
+## Recognition model switch
+
+Keep the existing backend settings. Set FACE_MODEL_EXPECTED_NAME to buffalo_s
+or facelivtv2_m to match MODEL_NAME in the updated image-model service.
+The default remains buffalo_s with FP32. For FaceLiVTv2-M only, select
+FACE_MODEL_EXPECTED_PRECISION=fp32 or int8 to match the image-model
+MODEL_PRECISION. INT8 uses the pinned experimental dynamic-linear graph,
+not the static INT8 variant. Never run different configured background workers against the
+same database at the same time. Stop the old worker, restart the selected
+model service, check its health, and start the matching backend.
+
+The alternate model gets a separate Qdrant collection (base name plus
+__facelivtv2_m_v1 for FP32 or __facelivtv2_m_int8_v1 for INT8) and separate
+MongoDB metadata collections. Group vectors remain in the corresponding
+Qdrant __groups_v1 collections. The base Qdrant env value stays unchanged. A model or precision change queues a rebuild on
+the existing durable worker; the previous model index is not interpreted
+as current progress. Switching back also rebuilds the selected namespace.
+The original photo objects are not modified. See image-model/README.md
+for build options, limitations, and licensing.
+
+Grouping caches are bounded per worker, keyed to the gallery revision,
+updated only after successful writes, and refreshed after their TTL.
+Oversized galleries/owners fall back to complete projected cursor scans.
+Grouping latency still depends on actual database writes and network latency.
+
+## Qdrant-only vectors
+
+Stop old backend workers before deploying this revision. Keep the existing
+IMAGE_MODEL_QDRANT_COLLECTION value. For each recognition model, the service
+creates a model-specific Qdrant group collection with suffix __groups_v1.
+Both collection-person and account-identity centroid vectors live there,
+separated by kind and scope. MongoDB retains ordinary group metadata,
+names, membership photo IDs, counts, and progress, not embeddings.
+
+The designated worker migrates old Mongo centroid fields in bounded batches
+before indexing new photos. It waits for Qdrant persistence and verifies
+each vector by read-back before unsetting the corresponding old field.
+Migration is resumable after interruption. During the one-time migration,
+new indexing may wait; watch the "Migrated ... centroids to Qdrant" and
+"Legacy MongoDB centroid migration complete" log messages. Invalid nonempty
+legacy vectors or a failed Qdrant verification stop migration without
+discarding that data. Fix the storage failure/invalid record before retrying.
+No same-model reindex is required merely to move the old vectors.
+
+After migration, normal metadata writes cannot persist a centroid field.
+Cold grouping uses batched exact Qdrant nearest-group queries and loads only
+candidate metadata from MongoDB; complete small snapshots use a bounded RAM
+cache. The old thresholds, runner-up margin and one-group-per-photo
+exclusions remain active. Missing/orphaned Qdrant candidates trigger a bounded
+metadata-backed fallback; only scoped, valid vector data is eligible.
+Collection rebuild removes its current model's local group vectors and raw
+face vectors. Actual photo/collection deletion retains the previous
+best-effort cleanup semantics across model namespaces. Shared account
+identity records are retained as before. Legacy MongoDB backups/snapshots
+are not changed by this migration.
+
+Selected-card search checks the selected crop and can additionally use a
+compatible centroid for that group's own members. It verifies scores and
+requires the member to remain within the configured margin of the primary
+threshold against the selected reference. It does not blindly include every
+stored group member. Indexed group counts remain candidate counts; the selected
+card and gallery show the actual verified result count. Active selection is
+refreshed as indexing advances, with throttling and reindex invalidation.

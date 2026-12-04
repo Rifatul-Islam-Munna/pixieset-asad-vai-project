@@ -57,6 +57,10 @@ export class Collection {
   @Prop({ type: [String], default: [] })
   homepageSiteIds: string[];
 
+  // Missing means the historical buffalo_s index.
+  @Prop({ type: String, enum: ['buffalo_s', 'facelivtv2_m', 'facelivtv2_m_int8'] })
+  faceEmbeddingModel?: 'buffalo_s' | 'facelivtv2_m' | 'facelivtv2_m_int8';
+
   @Prop()
   faceReindexRequestedAt?: Date;
 

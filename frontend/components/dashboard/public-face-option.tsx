@@ -31,7 +31,7 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, select
       type="button"
       disabled={disabled || !crop}
       aria-pressed={selected}
-      aria-label={label + ", " + photoCount + " indexed group photos"}
+      aria-label={label + ", " + (lastSearchCount ?? photoCount) + (lastSearchCount === undefined ? " indexed group candidates" : " verified matches")}
       title={failed ? "Face preview unavailable" : "Select this detected face"}
       onClick={onSelect}
       className="grid justify-items-center gap-2 text-center transition disabled:cursor-not-allowed disabled:opacity-60"
@@ -57,10 +57,11 @@ export function PublicFaceOption({ src, label, box, photoCount, disabled, select
           />
         )}
       </span>
-      <span className="text-xs font-bold" title="Indexed group size; the verified search count is shown after selection">
-        {photoCount.toLocaleString()} {photoCount === 1 ? "photo" : "grouped photos"}
+      <span className="text-xs font-bold" title={lastSearchCount === undefined ? "Indexed group candidates, before verification" : "Latest verified matches"}>
+        {(lastSearchCount ?? photoCount).toLocaleString()} {lastSearchCount === undefined ? "grouped photos" : "matching photos"}
       </span>
-      {lastSearchCount !== undefined && <span className="text-[11px] leading-tight text-[#6337d8]">{lastSearchCount.toLocaleString()} returned in last search</span>}
+      {lastSearchCount !== undefined && photoCount !== lastSearchCount &&
+        <span className="text-[11px] leading-tight text-[#777]">{photoCount.toLocaleString()} indexed group candidates</span>}
     </button>
   );
 }

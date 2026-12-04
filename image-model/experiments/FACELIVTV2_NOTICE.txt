@@ -1,0 +1,22 @@
+FaceLiVTv2-M, by Novendra Setyawan, Chi-Chia Sun, Mao-Hsiu Hsu,
+Wen-Kai Kuo, and Jun-Wei Hsieh.
+FaceLiVTv2: An Improved Hybrid Architecture for Efficient Mobile Face Recognition.
+IEEE Transactions on Biometrics, Behavior, and Identity Science, 2026.
+DOI: 10.1109/TBIOM.2026.3690540
+
+Source: https://github.com/novendrastywn/FaceLiVT
+Pinned source: 1528c71b9180df6d85353c2591856be9a1a1a2e9
+Source license: BSD 3-Clause (upstream LICENSE accompanies the export).
+
+Checkpoint: https://huggingface.co/novendrastywn/FaceLiVT
+Pinned repository revision: 900b1c6bc021a54da898f9c382bd827a03bece0a
+Original file: facelivtv2-m.pt
+SHA256: b556d40df7a442e7300a8b00a115ca3b0074eb7585c6d691e71b52a96d27733b
+Model card declares CC BY-SA 4.0:
+https://creativecommons.org/licenses/by-sa/4.0/
+Modification: inference-time reparameterization, FP32 ONNX export,
+dynamic-linear INT8 quantization of MatMul/Gemm, dynamic batch axis and
+model/precision contract metadata. The converted weights are
+provided under the same declared weight license.
+No endorsement by the upstream authors is implied.
+Training-data and commercial-use rights require independent review.

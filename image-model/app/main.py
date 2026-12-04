@@ -29,15 +29,18 @@ from insightface.app import FaceAnalysis
 from insightface.utils import face_align
 
 from .model_precision import configure_model_precision
+from .recognition_model import FACELIVTV2_MODEL, FaceLiVTv2Recognition, selected_model_precision, selected_model_version
 from .face_quality import assess_face
 from .scan_cancellation import ScanCancelled, ScanRegistry, ScanRegistryError, check_cancelled
-from .scan_batch import Candidate, PendingFace, effective_model_precision, embed_crops, iou, unique_detection_crops
+from .scan_batch import Candidate, PendingFace, embed_crops, iou, unique_detection_crops
 
 
 @dataclass(frozen=True)
 class Settings:
     model_name: str = os.getenv("MODEL_NAME", "buffalo_s")
     model_root: str = os.getenv("MODEL_ROOT", "/models")
+    facelivtv2_path: str = os.getenv("FACELIVTV2_ONNX_PATH", "/opt/face-models/facelivtv2_m.fp32.onnx")
+    facelivtv2_int8_path: str = os.getenv("FACELIVTV2_INT8_ONNX_PATH", "/opt/face-models/facelivtv2_m.int8-dynamic-linear.onnx")
     model_precision: str = os.getenv("MODEL_PRECISION", "fp32").strip().lower()
     allow_cpu_fp16: bool = os.getenv("ALLOW_CPU_FP16", "false").lower() in {"1", "true", "yes"}
     recognition_batch_size: int = max(1, min(32, int(os.getenv("RECOGNITION_BATCH_SIZE", "8"))))
@@ -378,6 +381,7 @@ async def analyze_content(content: bytes, event=None) -> dict[str, Any]:
     LOGGER.info("Face scan: %d faces, decode=%.2fs queue=%.2fs inference=%.2fs total=%.2fs", len(results), decoded - started, inference_started - decoded, time.perf_counter() - inference_started, time.perf_counter() - started)
     return {
         "model": SETTINGS.model_name,
+        "embeddingModelVersion": selected_model_version(SETTINGS.model_name, selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16)),
         "faceCount": len(results),
         "embeddingDimension": embedding_dimension,
         "image": {"width": original_width, "height": original_height},
@@ -388,7 +392,9 @@ async def analyze_content(content: bytes, event=None) -> dict[str, Any]:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global face_apps, worker_queue, request_gate
-    precision = effective_model_precision(SETTINGS.model_precision, SETTINGS.allow_cpu_fp16)
+    precision = selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16)
+    model_version = selected_model_version(SETTINGS.model_name, precision)
+    LOGGER.info("Recognition model: %s (%s), precision=%s", SETTINGS.model_name, model_version, precision)
     if precision != SETTINGS.model_precision:
         LOGGER.warning("CPU-only inference: using FP32 instead of requested FP16 to avoid CPU casting overhead. Set ALLOW_CPU_FP16=true only for explicit experiments.")
     Path(SETTINGS.model_root).mkdir(parents=True, exist_ok=True)
@@ -416,20 +422,25 @@ async def lifespan(_: FastAPI):
     session_options.add_session_config_entry("session.inter_op.allow_spinning", "0")
     for _ in range(worker_total):
         app = FaceAnalysis(
-            name=SETTINGS.model_name,
+            name="buffalo_s",
             root=SETTINGS.model_root,
-            allowed_modules=["detection", "recognition"],
+            allowed_modules=["detection"] if SETTINGS.model_name == FACELIVTV2_MODEL else ["detection", "recognition"],
             providers=["CPUExecutionProvider"],
             sess_options=session_options,
         )
         # FP16 graphs keep FP32 I/O for InsightFace and the vector API. ONNX
         # Runtime promotes unsupported CPU operations to FP32 during execution.
-        configure_model_precision(app, precision, session_options)
+        # INT8 applies to the alternate recognizer's linear layers only.
+        # Keep SCRFD detector precision unchanged when selecting FaceLiVTv2.
+        configure_model_precision(app, "fp32" if SETTINGS.model_name == FACELIVTV2_MODEL else precision, session_options)
         app.prepare(
             ctx_id=-1,
             det_thresh=SETTINGS.detection_threshold,
             det_size=(SETTINGS.detection_size, SETTINGS.detection_size),
         )
+        if SETTINGS.model_name == FACELIVTV2_MODEL:
+            model_path = SETTINGS.facelivtv2_int8_path if precision == "int8" else SETTINGS.facelivtv2_path
+            app.models["recognition"] = FaceLiVTv2Recognition(model_path, session_options, precision)
         face_apps.append(app)
         worker_queue.put_nowait(app)
     yield
@@ -450,13 +461,15 @@ def health() -> dict[str, Any]:
     return {
         "ok": bool(face_apps),
         "model": SETTINGS.model_name,
+        "embeddingModelVersion": selected_model_version(SETTINGS.model_name, selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16)),
         "provider": "CPUExecutionProvider",
-        "modelPrecision": effective_model_precision(SETTINGS.model_precision, SETTINGS.allow_cpu_fp16),
+        "modelPrecision": selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16),
+        "recognitionQuantization": "dynamic-linear-int8" if SETTINGS.model_precision == "int8" else selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16),
         "requestedModelPrecision": SETTINGS.model_precision,
         "recognitionBatchSize": SETTINGS.recognition_batch_size,
         "tileMirrorScan": SETTINGS.tile_mirror_scan,
         "modelIoPrecision": "fp32",
-        "cpuFp32Fallback": effective_model_precision(SETTINGS.model_precision, SETTINGS.allow_cpu_fp16) == "fp16",
+        "cpuFp32Fallback": SETTINGS.model_precision == "fp16" and selected_model_precision(SETTINGS.model_name, SETTINGS.model_precision, SETTINGS.allow_cpu_fp16) == "fp32",
         "workers": len(face_apps),
         "ortThreads": SETTINGS.ort_threads,
         "requestConcurrency": SETTINGS.request_concurrency,

@@ -14,8 +14,7 @@ export class FaceIdentity {
   @Prop({ trim: true, maxlength: 80 })
   name?: string;
 
-  @Prop({ required: true, type: [Number] })
-  centroid: number[];
+  // Recognition/group centroid vectors live exclusively in Qdrant.
 
   @Prop({ type: [String], default: [], index: true })
   collectionIds: string[];

@@ -40,7 +40,7 @@ function setup(settings: Record<string, string> = {}) {
   const imagor = { isEnabled: jest.fn().mockReturnValue(false), hasWatermark: jest.fn().mockReturnValue(false), imageUrls: jest.fn() };
   const service = new FaceSearchService(config as any, {} as any, imageModel as any, faceIdentityModel as any, facePersonModel as any, {} as any, imagor as any);
   const internals = service as any;
-  const qdrant = { retrieve: jest.fn(), search: jest.fn(), scroll: jest.fn() };
+  const qdrant = { retrieve: jest.fn().mockResolvedValue([]), search: jest.fn(), scroll: jest.fn(), searchBatch: jest.fn(), upsert: jest.fn().mockResolvedValue({}) };
   internals.ready = true;
   internals.qdrant = qdrant;
   jest.spyOn(internals, 'assertCollectionFeature').mockResolvedValue({ _id: galleryId, userId: 'owner-a' });
@@ -48,7 +48,220 @@ function setup(settings: Record<string, string> = {}) {
   return { service, internals, qdrant, imageModel, facePersonModel, faceIdentityModel, imagor };
 }
 
+function groupFixture(setupResult: ReturnType<typeof setup>, people: any[], identities: any[], collectionId = galleryId, userId = 'owner-a') {
+  const { internals, qdrant, facePersonModel, faceIdentityModel } = setupResult;
+  const stored = new Map<string, any>();
+  for (const [kind, scope, records, field] of [
+    ['person', collectionId, people, 'personKey'],
+    ['identity', userId, identities, 'identityKey'],
+  ] as const) {
+    for (const row of records) {
+      const point = internals.groupVectorPoint(kind, scope, row[field], row.centroid);
+      stored.set(point.id, point);
+    }
+  }
+  const metadata = (records: any[], field: string) => jest.fn((filter: any) => {
+    const ids = filter[field]?.$in;
+    const rows = records.filter(row => !ids || ids.includes(row[field])).map(({ centroid, ...row }) => row);
+    const cursor = mockCursor(rows);
+    return { select: jest.fn().mockReturnThis(), lean: jest.fn().mockImplementation(() => Object.assign(Promise.resolve(rows), { cursor: jest.fn().mockReturnValue(cursor) })) };
+  });
+  facePersonModel.find = metadata(people, 'personKey');
+  Object.assign(faceIdentityModel, { find: metadata(identities, 'identityKey') });
+  qdrant.retrieve.mockImplementation(async (_collection, request) => request.ids.map((id: string) => stored.get(id)).filter(Boolean));
+  qdrant.searchBatch.mockImplementation(async (_collection, request) => request.searches.map((search: any) => {
+    const kind = search.filter.must.find((filter: any) => filter.key === 'kind').match.value;
+    const scope = search.filter.must.find((filter: any) => filter.key === 'scope').match.value;
+    return [...stored.values()].filter(point => point.payload.kind === kind && point.payload.scope === scope)
+      .map(point => ({ ...point, score: internals.cosine(search.vector, point.vector) }))
+      .sort((a, b) => b.score - a.score).slice(0, search.limit);
+  }));
+  qdrant.upsert.mockImplementation(async (_collection, request) => {
+    for (const point of request.points) stored.set(point.id, point);
+    return {};
+  });
+  return stored;
+}
+
 describe('Face-search accuracy safeguards', () => {
+  it('migrates old centroids only after read-back verification, then unsets Mongo vector fields', async () => {
+    const { internals, facePersonModel, qdrant } = setup();
+    const row = { _id: 'row', collectionId: galleryId, personKey: 'p', centroid: basis() };
+    const cursor = { sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), toArray: jest.fn().mockResolvedValue([row]) };
+    const legacy = { find: jest.fn().mockReturnValue(cursor), bulkWrite: jest.fn().mockResolvedValue({}) };
+    (facePersonModel as any).collection = legacy;
+    qdrant.retrieve.mockResolvedValue([]);
+    await expect(internals.migrateLegacyCentroidBatch()).rejects.toThrow('verification failed');
+    expect(legacy.bulkWrite).not.toHaveBeenCalled();
+    qdrant.retrieve.mockResolvedValue([internals.groupVectorPoint('person', galleryId, 'p', basis())]);
+    expect(await internals.migrateLegacyCentroidBatch()).toBe(false);
+    expect(legacy.bulkWrite).toHaveBeenCalledWith([{ updateOne: {
+      filter: { _id: 'row', centroid: row.centroid }, update: { $unset: { centroid: '' } },
+    } }], { ordered: true });
+    expect(qdrant.upsert.mock.invocationCallOrder.at(-1)!).toBeLessThan(legacy.bulkWrite.mock.invocationCallOrder[0]);
+  });
+
+  it('uses a consistent selected-group reference only for its scoped, vector-verified members', async () => {
+    const { service, internals, qdrant } = setup({ FACE_MATCH_SIMILARITY: '0.62', FACE_MATCH_MIN_SIMILARITY: '0.62' });
+    const chosen = { id: 'selected', vector: basis(), payload: { collectionId: galleryId, imageId: 'selected-photo', box, personId: 'group-a' } };
+    qdrant.retrieve.mockResolvedValueOnce([chosen]).mockResolvedValueOnce([
+      internals.groupVectorPoint('person', galleryId, 'group-a', unitWithScore(.8)),
+    ]);
+    const member = { id: 'member', score: .8, vector: unitWithScore(.58), payload: { collectionId: galleryId, imageId: 'additional-photo', personId: 'group-a', box } };
+    qdrant.search.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      member, { ...member, payload: { ...member.payload, imageId: 'other-group', personId: 'group-b' } },
+      { ...member, vector: basis(-1), payload: { ...member.payload, imageId: 'low-score' } },
+      { ...member, vector: unitWithScore(.45), payload: { ...member.payload, imageId: 'conflicting-reference' } },
+    ]);
+    const result = await service.searchCollectionByFaceId(galleryId, 'selected');
+    expect(result.images.map(image => image._id)).toEqual(['selected-photo', 'additional-photo']);
+    expect(qdrant.search.mock.calls[1][1].filter.must).toContainEqual({ key: 'personId', match: { value: 'group-a' } });
+  });
+
+  it('does not expand the search when the stored group reference conflicts with the chosen crop', async () => {
+    const { service, internals, qdrant } = setup();
+    qdrant.retrieve.mockResolvedValueOnce([{ id: 'chosen', vector: basis(), payload: { collectionId: galleryId, imageId: 'photo', box, personId: 'p' } }])
+      .mockResolvedValueOnce([internals.groupVectorPoint('person', galleryId, 'p', basis(0, 1))]);
+    qdrant.search.mockResolvedValue([]);
+    const result = await service.searchCollectionByFaceId(galleryId, 'chosen');
+    expect(result.count).toBe(1);
+    expect(qdrant.search).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a complete small-scope Qdrant snapshot without rereading Mongo metadata', async () => {
+    const fixture = setup();
+    const { internals, qdrant, facePersonModel } = fixture;
+    const p = { personKey: 'p', identityKey: 'i', centroid: basis(), faceCount: 1, representativeBox: box };
+    groupFixture(fixture, [p], []);
+    await internals.rankStoredGroupCandidates('person', galleryId, [basis()], 'revision-a');
+    await internals.rankStoredGroupCandidates('person', galleryId, [basis()], 'revision-a');
+    expect(qdrant.searchBatch).toHaveBeenCalledTimes(1);
+    expect(facePersonModel.find).toHaveBeenCalledTimes(1);
+    await internals.rankStoredGroupCandidates('person', galleryId, [basis()], 'revision-b');
+    expect(qdrant.searchBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses isolated Qdrant and Mongo group namespaces and distinct revisions for each supported model', () => {
+    const legacy = setup({ IMAGE_MODEL_QDRANT_COLLECTION: 'existing-index' });
+    const next = setup({ IMAGE_MODEL_QDRANT_COLLECTION: 'existing-index', FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m' });
+    const newPeople = {};
+    const newIdentities = {};
+    next.internals.facelivtv2PersonModel = newPeople;
+    next.internals.facelivtv2IdentityModel = newIdentities;
+    expect(legacy.internals.vectorCollection()).toBe('existing-index');
+    expect(next.internals.vectorCollection()).toBe('existing-index__facelivtv2_m_v1');
+    expect(next.internals.vectorCollection('buffalo_s')).toBe('existing-index');
+    expect(next.internals.facePersonModel).toBe(newPeople);
+    expect(next.internals.faceIdentityModel).toBe(newIdentities);
+    expect(legacy.internals.facePersonModel).toBe(legacy.facePersonModel);
+    expect(next.internals.faceIndexVersion()).not.toBe(legacy.internals.faceIndexVersion());
+    expect(next.internals.pointId('same-photo-0')).not.toBe(legacy.internals.pointId('same-photo-0'));
+  });
+
+  it('isolates FaceLiVTv2 FP32 and INT8 namespaces, versions, and model contracts', () => {
+    const fp32 = setup({ FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m' });
+    const int8 = setup({ FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m', FACE_MODEL_EXPECTED_PRECISION: 'int8' });
+    const fp32Version = 'facelivtv2_m_fp32_b556d40d_v1';
+    const int8Version = 'facelivtv2_m_int8_dynamic_b556d40d_v1';
+    const people = {}, identities = {};
+    int8.internals.facelivtv2Int8PersonModel = people;
+    int8.internals.facelivtv2Int8IdentityModel = identities;
+    expect(int8.internals.facePersonModel).toBe(people);
+    expect(int8.internals.faceIdentityModel).toBe(identities);
+    expect(int8.internals.vectorCollection()).toBe('album_faces_insightface__facelivtv2_m_int8_v1');
+    expect(int8.internals.groupVectorCollection()).not.toBe(fp32.internals.groupVectorCollection());
+    expect(int8.internals.faceIndexVersion()).toBe(1002);
+    expect(fp32.internals.faceIndexVersion()).toBe(1001);
+    expect(int8.internals.pointId('photo-face')).not.toBe(fp32.internals.pointId('photo-face'));
+    for (const [fixture, accepted, rejected] of [[int8, int8Version, fp32Version], [fp32, fp32Version, int8Version]] as const) {
+      expect(fixture.internals.matchesModelContract({ model: 'facelivtv2_m', embeddingModelVersion: accepted })).toBe(true);
+      expect(fixture.internals.matchesModelContract({ model: 'facelivtv2_m', embeddingModelVersion: rejected })).toBe(false);
+      expect(() => fixture.internals.detectedFacesFromPayload({ model: 'facelivtv2_m', embeddingModelVersion: rejected, faces: [] })).toThrow('model changed');
+      expect(fixture.internals.detectedFacesFromPayload({ model: 'facelivtv2_m', embeddingModelVersion: accepted, faces: [] })).toEqual([]);
+    }
+    expect(int8.internals.matchesModelContract({ model: 'facelivtv2_m', embeddingModelVersion: int8Version, modelPrecision: 'fp32' })).toBe(false);
+    expect(() => setup({ FACE_MODEL_EXPECTED_NAME: 'buffalo_s', FACE_MODEL_EXPECTED_PRECISION: 'int8' }).internals.vectorCollection()).toThrow('only supported');
+  });
+
+  it.each([
+    ['int8', 'facelivtv2_m', 'facelivtv2_m_int8'],
+    ['fp32', 'facelivtv2_m_int8', 'facelivtv2_m'],
+  ])('queues a safe rebuild when precision changes to %s', async (precision, oldProfile, newProfile) => {
+    const { service, internals, qdrant } = setup({ FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m', FACE_MODEL_EXPECTED_PRECISION: precision });
+    const snapshot = { _id: galleryId, faceEmbeddingModel: oldProfile, faceReindexStatus: 'completed', faceReindexRunId: 'old-run' };
+    internals.collectionModel.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(snapshot) });
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
+    const index = jest.spyOn(internals, 'indexImageNow');
+    await expect(internals.runQueuedFaceIndex({ _id: 'new-photo', collectionId: galleryId })).resolves.toBe(0);
+    expect(index).not.toHaveBeenCalled();
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith(expect.objectContaining({ _id: galleryId, faceReindexRunId: 'old-run' }), expect.objectContaining({ $set: expect.objectContaining({ faceReindexStatus: 'preparing' }) }));
+    jest.spyOn(internals, 'assertCollectionFeature').mockResolvedValue(snapshot);
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 20, indexedImages: 10, missingImages: 10, retryingImages: 0, failedImages: 0 });
+    expect(await internals.faceProgressSnapshot(snapshot)).toMatchObject({ status: 'preparing', indexedImages: 0, missingImages: 20, model: newProfile });
+    await expect(service.searchCollectionByFaceId(galleryId, 'old-face')).rejects.toThrow('selected model');
+    expect(qdrant.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('cleans all three model vector namespaces on actual deletion without clearing other photo vectors', async () => {
+    const { service, internals, qdrant } = setup({ FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m', FACE_MODEL_EXPECTED_PRECISION: 'int8' });
+    internals.facelivtv2PersonModel = {};
+    internals.facelivtv2IdentityModel = {};
+    internals.facelivtv2Int8PersonModel = {};
+    internals.facelivtv2Int8IdentityModel = {};
+    (qdrant as any).delete = jest.fn().mockResolvedValue({});
+    (qdrant as any).collectionExists = jest.fn().mockResolvedValue({ exists: true });
+    await service.deleteImageFaces(galleryId, 'photo', true);
+    expect((qdrant as any).delete.mock.calls.map((call: any[]) => call[0])).toEqual(['album_faces_insightface__facelivtv2_m_int8_v1']);
+    (qdrant as any).delete.mockClear();
+    await service.deleteImageFaces(galleryId, 'photo');
+    expect((qdrant as any).delete.mock.calls.map((call: any[]) => call[0])).toEqual(['album_faces_insightface', 'album_faces_insightface__facelivtv2_m_v1', 'album_faces_insightface__facelivtv2_m_int8_v1']);
+    for (const [, request] of (qdrant as any).delete.mock.calls) {
+      expect(request.filter.must).toEqual([{ key: 'collectionId', match: { value: galleryId } }, { key: 'imageId', match: { value: 'photo' } }]);
+    }
+  });
+
+  it('requires the pinned recognition version for the new model and never falls back to legacy vectors', () => {
+    const { internals } = setup({ FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m' });
+    expect(internals.matchesModelContract({ model: 'facelivtv2_m', embeddingModelVersion: 'facelivtv2_m_fp32_b556d40d_v1' })).toBe(true);
+    expect(internals.matchesModelContract({ model: 'facelivtv2_m' })).toBe(false);
+    expect(internals.matchesModelContract({ model: 'buffalo_s' })).toBe(false);
+    expect(() => internals.detectedFacesFromPayload({ faces: [] })).toThrow('model changed');
+    expect(() => internals.detectedFacesFromPayload({ model: 'facelivtv2_m', embeddingModelVersion: 'other', faces: [] })).toThrow('model changed');
+    expect(internals.detectedFacesFromPayload({ model: 'facelivtv2_m', embeddingModelVersion: 'facelivtv2_m_fp32_b556d40d_v1', faces: [] })).toEqual([]);
+  });
+
+  it.each(['facelivtv2_m', 'buffalo_s'])('queues a durable rebuild on switching to %s before scanning any photo', async model => {
+    const { internals, service, qdrant } = setup({ FACE_MODEL_EXPECTED_NAME: model });
+    const oldModel = model === 'buffalo_s' ? 'facelivtv2_m' : 'buffalo_s';
+    const snapshot = { _id: galleryId, faceEmbeddingModel: oldModel, faceReindexStatus: 'completed', faceReindexRunId: 'old-run' };
+    internals.collectionModel.findOne = jest.fn().mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(snapshot) });
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
+    const index = jest.spyOn(internals, 'indexImageNow');
+    await expect(internals.runQueuedFaceIndex({ _id: 'new-photo', collectionId: galleryId })).resolves.toBe(0);
+    expect(index).not.toHaveBeenCalled();
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith(expect.objectContaining({ _id: galleryId, faceReindexRunId: 'old-run' }), expect.objectContaining({ $set: expect.objectContaining({ faceReindexStatus: 'preparing' }) }));
+    jest.spyOn(internals, 'assertCollectionFeature').mockResolvedValue(snapshot);
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({ totalImages: 20, indexedImages: 10, missingImages: 10, retryingImages: 0, failedImages: 0 });
+    expect(await internals.faceProgressSnapshot(snapshot)).toMatchObject({ status: 'preparing', indexedImages: 0, missingImages: 20, model });
+    expect(await service.listCollectionFaces(galleryId)).toMatchObject({ status: 'preparing', faces: [] });
+    await expect(service.searchCollectionByFaceId(galleryId, 'old-face')).rejects.toThrow('selected model');
+    expect(qdrant.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('deletes only the active model namespace on rebuild but both namespaces on real photo deletion', async () => {
+    const { internals, service, qdrant } = setup({ FACE_MODEL_EXPECTED_NAME: 'facelivtv2_m' });
+    internals.facelivtv2PersonModel = {};
+    internals.facelivtv2IdentityModel = {};
+    (qdrant as any).delete = jest.fn().mockResolvedValue({});
+    (qdrant as any).collectionExists = jest.fn().mockResolvedValue({ exists: true });
+    await service.deleteImageFaces(galleryId, 'photo', true);
+    expect((qdrant as any).delete.mock.calls.map((call: any[]) => call[0])).toEqual(['album_faces_insightface__facelivtv2_m_v1']);
+    (qdrant as any).delete.mockClear();
+    await service.deleteImageFaces(galleryId, 'photo');
+    expect((qdrant as any).delete.mock.calls.map((call: any[]) => call[0])).toEqual(['album_faces_insightface', 'album_faces_insightface__facelivtv2_m_v1']);
+    expect((qdrant as any).delete).toHaveBeenCalledWith('album_faces_insightface', { wait: true, filter: { must: [{ key: 'collectionId', match: { value: galleryId } }, { key: 'imageId', match: { value: 'photo' } }] } });
+  });
+
   it('uses the selected face, includes its source photo, filters low scores and other galleries, and deduplicates full-frame results', async () => {
     const { service, qdrant, imageModel, facePersonModel } = setup();
     qdrant.retrieve.mockResolvedValue([{ id: 'chosen-face', vector: basis(), payload: { collectionId: galleryId, imageId: 'chosen-photo', box } }]);
@@ -430,7 +643,7 @@ describe('Face-search accuracy safeguards', () => {
     await internals.prepareCollectionFaceReindex(galleryId, requested);
     expect(cleanup).toHaveBeenCalledWith(galleryId, true);
     expect(internals.imageModel.updateMany).toHaveBeenCalledWith({ collectionId: galleryId, mediaType: { $ne: 'video' } }, expect.objectContaining({ $unset: expect.objectContaining({ faceIndexedAt: 1, faceIndexVersion: 1 }) }));
-    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested }, { $set: { faceReindexStatus: 'queued' } });
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested }, { $set: { faceReindexStatus: 'queued', faceEmbeddingModel: 'buffalo_s' } });
   });
 
   it('cancels the previous same-gallery run when a restart is accepted but does not cancel another gallery', async () => {
@@ -526,7 +739,7 @@ describe('Face-search accuracy safeguards', () => {
     expect((qdrant as any).delete).toHaveBeenCalledWith(expect.any(String), { wait: true, filter: { must: [{ key: 'collectionId', match: { value: galleryId } }] } });
     expect(faceIdentityModel.bulkWrite).toHaveBeenCalledWith([{ updateOne: { filter: { userId: 'owner-a', identityKey: 'shared', collectionIds: galleryId }, update: { $pull: { collectionIds: galleryId }, $inc: { faceCount: -2, imageCount: -2 } } } }], { ordered: true });
     expect((facePersonModel as any).deleteMany).toHaveBeenCalledWith({ collectionId: galleryId });
-    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested, faceReindexRunId: 'new-run' }, { $set: { faceReindexStatus: 'queued' } });
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested, faceReindexRunId: 'new-run' }, { $set: { faceReindexStatus: 'queued', faceEmbeddingModel: 'buffalo_s' } });
     expect((qdrant as any).delete.mock.invocationCallOrder[0]).toBeLessThan(internals.imageModel.updateMany.mock.invocationCallOrder[0]);
   });
 
@@ -612,11 +825,11 @@ describe('Face-search accuracy safeguards', () => {
   });
 
   it('never groups two different face positions in one photo under the same person or global identity', async () => {
-    const { internals, facePersonModel, faceIdentityModel } = setup();
+    const fixture = setup();
+    const { internals, facePersonModel, faceIdentityModel, qdrant } = fixture;
     const person = { personKey: 'existing-person', identityKey: 'existing-identity', centroid: basis(), faceCount: 2, imageCount: 2, representativeBox: box };
-    facePersonModel.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), cursor: jest.fn().mockReturnValue(mockCursor([person])) });
+    groupFixture(fixture, [person], [person]);
     jest.spyOn(internals, 'backfillLegacyFacePersons').mockResolvedValue(undefined);
-    jest.spyOn(internals, 'loadUserIdentities').mockReturnValue(mockCursor([{ ...person, representativeArea: 225 }]));
     const assigned = await internals.assignPersonIds('owner-a', galleryId, 'group-photo', 'https://example.test/group.jpg', [
       { vector: basis(), box },
       { vector: basis(), box: { ...box, x: 50 } },
@@ -630,6 +843,12 @@ describe('Face-search accuracy safeguards', () => {
     expect(faceIdentityModel.bulkWrite).toHaveBeenCalledTimes(1);
     expect(facePersonModel.bulkWrite.mock.calls[0][0]).toHaveLength(2);
     expect(faceIdentityModel.bulkWrite.mock.calls[0][0]).toHaveLength(2);
+    expect(JSON.stringify(facePersonModel.bulkWrite.mock.calls)).not.toContain('centroid');
+    expect(JSON.stringify(faceIdentityModel.bulkWrite.mock.calls)).not.toContain('centroid');
+    expect(qdrant.upsert).toHaveBeenCalledWith('album_faces_insightface__groups_v1', expect.objectContaining({ wait: true, points: expect.any(Array) }));
+    expect(qdrant.upsert.mock.calls[0][1].points).toHaveLength(4);
+    expect(qdrant.searchBatch).toHaveBeenCalledTimes(2);
+    expect(qdrant.searchBatch.mock.calls[0][1].searches[0]).toMatchObject({ params: { exact: true }, limit: 3 });
   });
 
   it('expires inactive vector and sidebar caches even without another request', () => {
@@ -649,18 +868,104 @@ describe('Face-search accuracy safeguards', () => {
     }
   });
 
+  it('reuses complete gallery candidate snapshots only within the current revision', async () => {
+    const fixture = setup();
+    const { internals, facePersonModel } = fixture;
+    const person = { personKey: 'p', identityKey: 'i', centroid: basis(), faceCount: 2, representativeBox: box };
+    groupFixture(fixture, [person], []);
+    const read = async (revision?: string) => {
+      const candidates: any[] = [];
+      for await (const candidate of internals.loadCollectionPeople(galleryId, revision)) candidates.push(candidate);
+      return candidates;
+    };
+    const first = await read('run-a');
+    internals.updateCachedCollectionPeople(galleryId, 'run-a', [{ ...first[0], faceCount: 3 }]);
+    expect((await read('run-a'))[0].faceCount).toBe(3);
+    expect(facePersonModel.find).toHaveBeenCalledTimes(1);
+    expect((await read('run-b'))[0].faceCount).toBe(2);
+    expect(facePersonModel.find).toHaveBeenCalledTimes(2);
+    await read();
+    expect(facePersonModel.find).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retain an oversized or partially streamed gallery snapshot', async () => {
+    const fixture = setup();
+    const { internals } = fixture;
+    groupFixture(fixture, Array.from({ length: 4097 }, (_, index) => ({
+      personKey: String(index), identityKey: String(index), centroid: basis(),
+    })), []);
+    for await (const _ of internals.loadCollectionPeople(galleryId, 'run-a')) break;
+    expect(internals.collectionPeopleCache.get(galleryId)).toBeUndefined();
+    let count = 0;
+    for await (const _ of internals.loadCollectionPeople(galleryId, 'run-a')) count++;
+    expect(count).toBe(4097);
+    expect(internals.collectionPeopleCache.get(galleryId)).toBeUndefined();
+  });
+
+  it('refreshes candidate snapshots after the original TTL even during continuous writes', () => {
+    jest.useFakeTimers();
+    try {
+      const { internals } = setup();
+      const candidate = { personKey: 'p', identityKey: 'i', centroid: basis(), faceCount: 1, representativeArea: 1 };
+      internals.collectionPeopleCache.set(galleryId, { revision: 'r', people: new Map([['p', candidate]]) }, 60_000, 1);
+      internals.identityCache.set('owner-a', [candidate], 60_000, 1);
+      jest.advanceTimersByTime(59_000);
+      internals.updateCachedCollectionPeople(galleryId, 'r', [{ ...candidate, faceCount: 2 }]);
+      internals.updateCachedIdentities('owner-a', [{ ...candidate, faceCount: 2 }]);
+      expect(internals.collectionPeopleCache.get(galleryId).people.get('p').faceCount).toBe(2);
+      expect(internals.identityCache.get('owner-a')[0].faceCount).toBe(2);
+      jest.advanceTimersByTime(1_001);
+      expect(internals.collectionPeopleCache.get(galleryId)).toBeUndefined();
+      expect(internals.identityCache.get('owner-a')).toBeUndefined();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('ranks only the bounded native Qdrant candidates for large galleries and owners', async () => {
+    const fixture = setup();
+    const { internals, facePersonModel, faceIdentityModel, qdrant } = fixture;
+    let seed = 12345;
+    const sample = () => {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      return seed / 4294967296 - .5;
+    };
+    const people = Array.from({ length: 4000 }, (_, index) => {
+      const values = Array.from({ length: 512 }, sample);
+      const norm = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
+      return { personKey: 'p' + index, identityKey: 'i' + index,
+        centroid: values.map(value => value / norm), faceCount: 2, representativeBox: box };
+    });
+    groupFixture(fixture, people, people);
+    jest.spyOn(internals, 'backfillLegacyFacePersons').mockResolvedValue(undefined);
+    internals.activeFaceScan = { collectionId: galleryId, runId: 'test-revision', cancel: jest.fn() };
+    const scan = { signal: new AbortController().signal, scanId: 'synthetic', check: jest.fn().mockResolvedValue(undefined) };
+    const faces = people.slice(0, 10).map(person => ({ vector: person.centroid, box, quality: clearQuality }));
+    const timings: number[] = [];
+    for (let index = 0; index < 3; index++) {
+      const start = performance.now();
+      const assigned = await internals.assignPersonIds('owner-a', galleryId, 'synthetic-' + index, '', faces, scan);
+      timings.push(performance.now() - start);
+      expect(assigned.map((face: any) => face.personId)).toEqual(people.slice(0, 10).map(person => person.personKey));
+    }
+    expect(qdrant.searchBatch).toHaveBeenCalledTimes(6);
+    expect(facePersonModel.find).toHaveBeenCalledTimes(3);
+    expect((faceIdentityModel as any).find).toHaveBeenCalledTimes(3);
+    expect(facePersonModel.find.mock.calls[0][0].personKey.$in.length).toBeLessThanOrEqual(110);
+    expect(facePersonModel.bulkWrite).toHaveBeenCalledTimes(3);
+    if (process.env.FACE_GROUPING_BENCHMARK === '1') {
+      process.stdout.write('SYNTHETIC_GROUPING_MS mocked native search: ' + timings.map(ms => ms.toFixed(1)).join(', ') + '\n');
+    }
+  });
+
   it('returns complete identities for oversized owners without retaining their vectors', async () => {
-    const { internals, faceIdentityModel } = setup();
-    const cursor = mockCursor(Array.from({ length: 4097 }, (_, index) => ({ identityKey: String(index), centroid: basis() })));
-    const query = { select: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), cursor: jest.fn().mockReturnValue(cursor) };
-    Object.assign(faceIdentityModel, { find: jest.fn().mockReturnValue(query) });
+    const fixture = setup();
+    const { internals, qdrant } = fixture;
+    groupFixture(fixture, [], Array.from({ length: 4097 }, (_, index) => ({ identityKey: String(index), centroid: basis() })), galleryId, 'large-owner');
     let count = 0;
     for await (const candidate of internals.loadUserIdentities('large-owner')) {
       expect(candidate.identityKey).toBe(String(count++));
     }
     expect(count).toBe(4097);
-    expect(query.cursor).toHaveBeenCalledWith({ batchSize: 64 });
-    expect(cursor.close).toHaveBeenCalledTimes(1);
+    expect(qdrant.retrieve.mock.calls.every(call => call[1].ids.length <= 128)).toBe(true);
     expect(internals.identityCache.get('large-owner')).toBeUndefined();
   });
 

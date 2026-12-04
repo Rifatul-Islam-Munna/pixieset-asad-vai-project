@@ -17,8 +17,7 @@ export class FacePerson {
   @Prop({ index: true })
   identityKey?: string;
 
-  @Prop({ required: true, type: [Number] })
-  centroid: number[];
+  // Recognition/group centroid vectors live exclusively in Qdrant.
 
   @Prop({ required: true })
   representativeImageId: string;

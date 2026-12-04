@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { QdrantClient } from '@qdrant/js-client-rest';
@@ -51,7 +51,13 @@ type DetectedFace = {
 type AssignedFace = DetectedFace & { personId: string; identityKey: string };
 type IdentityCandidate = { identityKey: string; centroid: number[]; faceCount: number; representativeArea: number; representativeQuality?: number };
 type PersonCandidate = IdentityCandidate & { personKey: string };
-const IDENTITY_CACHE_LIMIT = 1024;
+type GroupKind = 'person' | 'identity';
+type GroupVectorPoint = { id: string; vector: number[]; payload: { kind: GroupKind; scope: string; key: string } };
+const GROUP_VECTOR_BATCH = 128;
+const IDENTITY_CACHE_LIMIT = 4096;
+const COLLECTION_PEOPLE_CACHE_LIMIT = 4096;
+const GROUPING_CURSOR_BATCH_SIZE = 256;
+const GROUPING_CACHE_TTL_MS = 60_000;
 type FaceGroup = {
   representative: FacePoint;
   points: FacePoint[];
@@ -64,6 +70,13 @@ const DEFAULT_INSIGHT_COLLECTION = 'album_faces_insightface';
 // v9 forces one slow background rebuild of older face rows so images that
 // were incorrectly marked complete during an image-model/Qdrant outage are retried.
 const FACE_INDEX_VERSION = 9;
+const FACELIVTV2_INDEX_VERSION = 1001;
+const FACELIVTV2_INT8_INDEX_VERSION = 1002;
+// Profile keys select both model and embedding precision. Existing FP32
+// profile names remain stable for already indexed galleries.
+type RecognitionModel = 'buffalo_s' | 'facelivtv2_m' | 'facelivtv2_m_int8';
+const FACELIVTV2_EMBEDDING_VERSION = 'facelivtv2_m_fp32_b556d40d_v1';
+const FACELIVTV2_INT8_EMBEDDING_VERSION = 'facelivtv2_m_int8_dynamic_b556d40d_v1';
 const DEFAULT_MIN_SIDEBAR_PHOTOS = 2;
 const MAX_SIDEBAR_PAGE_SIZE = 128;
 const FACE_SEARCH_POLICY_VERSION = 3;
@@ -93,7 +106,12 @@ export class FaceSearchService implements OnModuleInit {
   private readonly backfilledUsers = new BoundedTtlCache<boolean>(128, 128);
   // Identity values contain 512-number vectors. A TTL alone does not release
   // inactive users, and a key limit alone does not bound large owners.
-  private readonly identityCache = new BoundedTtlCache<IdentityCandidate[]>(8, 2048);
+  private readonly identityCache = new BoundedTtlCache<IdentityCandidate[]>(8, 8192);
+  // Only the serialized indexing worker uses this cache. The durable gallery
+  // revision guards it against another API process requesting a rebuild.
+  private readonly collectionPeopleCache = new BoundedTtlCache<{
+    revision: string; people: Map<string, PersonCandidate>;
+  }>(8, 8192);
   private readonly faceSidebarCache = new BoundedTtlCache<Record<string, any>>(64, 4096);
   // Exact searches can return many vector pages; keep simultaneous heavy reads bounded.
   private readonly faceQueryPool = new AsyncTaskPool(2);
@@ -104,16 +122,54 @@ export class FaceSearchService implements OnModuleInit {
   private nextReadinessRefreshAt = 0;
   private backgroundSweepRunning = false;
   private nextBackgroundSweepAt = 0;
+  private legacyCentroidMigrationComplete = false;
 
   constructor(
     private readonly configService: ConfigService,
     @InjectModel(Collection.name) private readonly collectionModel: Model<CollectionDocument>,
     @InjectModel(CollectionImage.name) private readonly imageModel: Model<CollectionImageDocument>,
-    @InjectModel(FaceIdentity.name) private readonly faceIdentityModel: Model<FaceIdentityDocument>,
-    @InjectModel(FacePerson.name) private readonly facePersonModel: Model<FacePersonDocument>,
+    @InjectModel(FaceIdentity.name) private readonly legacyFaceIdentityModel: Model<FaceIdentityDocument>,
+    @InjectModel(FacePerson.name) private readonly legacyFacePersonModel: Model<FacePersonDocument>,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     private readonly imagorService: ImagorService,
+    @Optional() @InjectModel('FaceIdentityFaceLiVTv2M') private readonly facelivtv2IdentityModel?: Model<FaceIdentityDocument>,
+    @Optional() @InjectModel('FacePersonFaceLiVTv2M') private readonly facelivtv2PersonModel?: Model<FacePersonDocument>,
+    @Optional() @InjectModel('FaceIdentityFaceLiVTv2MInt8') private readonly facelivtv2Int8IdentityModel?: Model<FaceIdentityDocument>,
+    @Optional() @InjectModel('FacePersonFaceLiVTv2MInt8') private readonly facelivtv2Int8PersonModel?: Model<FacePersonDocument>,
   ) {}
+
+  private groupingModels(model: RecognitionModel = this.expectedImageModelName()) {
+    if (model === 'buffalo_s') return { people: this.legacyFacePersonModel, identities: this.legacyFaceIdentityModel };
+    if (model === 'facelivtv2_m_int8') {
+      if (!this.facelivtv2Int8PersonModel || !this.facelivtv2Int8IdentityModel) {
+        throw new Error('FaceLiVTv2 INT8 metadata collections are not configured');
+      }
+      return { people: this.facelivtv2Int8PersonModel, identities: this.facelivtv2Int8IdentityModel };
+    }
+    if (!this.facelivtv2PersonModel || !this.facelivtv2IdentityModel) {
+      throw new Error('FaceLiVTv2 model-specific MongoDB collections are not configured');
+    }
+    return { people: this.facelivtv2PersonModel, identities: this.facelivtv2IdentityModel };
+  }
+
+  private get facePersonModel() { return this.groupingModels().people; }
+  private get faceIdentityModel() { return this.groupingModels().identities; }
+
+  private faceIndexVersion() {
+    const model = this.expectedImageModelName();
+    return model === 'buffalo_s' ? FACE_INDEX_VERSION : model === 'facelivtv2_m_int8' ? FACELIVTV2_INT8_INDEX_VERSION : FACELIVTV2_INDEX_VERSION;
+  }
+
+  private collectionUsesModel(collection: { faceEmbeddingModel?: string }) {
+    return (collection.faceEmbeddingModel || 'buffalo_s') === this.expectedImageModelName();
+  }
+
+  private configuredModels(): RecognitionModel[] {
+    const models: RecognitionModel[] = ['buffalo_s'];
+    if (this.facelivtv2PersonModel && this.facelivtv2IdentityModel) models.push('facelivtv2_m');
+    if (this.facelivtv2Int8PersonModel && this.facelivtv2Int8IdentityModel) models.push('facelivtv2_m_int8');
+    return models;
+  }
 
   async onModuleInit() {
     this.logger.log(
@@ -126,6 +182,7 @@ export class FaceSearchService implements OnModuleInit {
   pruneFaceCaches() {
     // Run on every API instance, even when its background worker is disabled.
     this.identityCache.prune();
+    this.collectionPeopleCache.prune();
     this.backfilledUsers.prune();
     this.faceSidebarCache.prune();
   }
@@ -146,6 +203,16 @@ export class FaceSearchService implements OnModuleInit {
         return;
       }
 
+      // One designated worker copies old vectors and verifies them in Qdrant
+      // before removing Mongo fields. Do not index against a half-migrated store.
+      if (!this.legacyCentroidMigrationComplete) {
+        const migrationStarted = Date.now();
+        for (let batch = 0; batch < 8 && Date.now() - migrationStarted < 5000; batch++) {
+          this.legacyCentroidMigrationComplete = await this.migrateLegacyCentroidBatch();
+          if (this.legacyCentroidMigrationComplete) break;
+        }
+        if (!this.legacyCentroidMigrationComplete) return;
+      }
       const started = Date.now();
       const batchSize = Math.floor(this.configNumber('FACE_BACKGROUND_BATCH_SIZE', 4, 1, 32));
       const batchBudget = this.configNumber('FACE_BACKGROUND_BATCH_MAX_MS', 20000, 1000, 120000);
@@ -162,7 +229,7 @@ export class FaceSearchService implements OnModuleInit {
         const pendingFilter: Record<string, any> = {
           mediaType: { $ne: 'video' },
           $and: [
-            { $or: [{ faceIndexedAt: { $exists: false } }, { faceIndexVersion: { $ne: FACE_INDEX_VERSION } }] },
+            { $or: [{ faceIndexedAt: { $exists: false } }, { faceIndexVersion: { $ne: this.faceIndexVersion() } }] },
             { $or: [{ faceIndexNextAttemptAt: { $exists: false } }, { faceIndexNextAttemptAt: { $lte: now } }] },
           ],
         };
@@ -195,9 +262,6 @@ export class FaceSearchService implements OnModuleInit {
           break;
         }
         const collectionId = String(image.collectionId);
-        if ((image as any).faceIndexedAt && Number((image as any).faceIndexVersion ?? 0) !== FACE_INDEX_VERSION) {
-          await this.prepareCollectionFaceReindex(collectionId);
-        }
         await this.collectionModel.updateOne({ _id: image.collectionId, faceReindexStatus: 'queued' }, { $set: { faceReindexStatus: 'processing' } });
         const scanStarted = Date.now();
         const faces = await this.indexImage(image as IndexedImage, activeIds.includes(collectionId) || recentIds.includes(collectionId));
@@ -269,8 +333,22 @@ export class FaceSearchService implements OnModuleInit {
     if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     const collectionId = String(image.collectionId || '');
     const snapshot = await this.collectionModel.findOne({ _id: collectionId })
-      .select('faceReindexStatus faceReindexRequestedAt faceReindexRunId').lean();
+      .select('faceReindexStatus faceReindexRequestedAt faceReindexRunId faceEmbeddingModel').lean();
     if (!snapshot || snapshot.faceReindexStatus === 'preparing') return 0;
+    const storedImage = image as IndexedImage & { faceIndexedAt?: Date; faceIndexVersion?: number };
+    if (!this.collectionUsesModel(snapshot) || (storedImage.faceIndexedAt && storedImage.faceIndexVersion !== this.faceIndexVersion())) {
+      // Use the existing durable preparation lane, never mix a partially
+      // rebuilt gallery with its previous model or index revision.
+      const now = new Date();
+      await this.collectionModel.updateOne({
+        _id: collectionId, faceReindexStatus: { $ne: 'preparing' },
+        ...(snapshot.faceReindexRunId ? { faceReindexRunId: snapshot.faceReindexRunId } : { faceReindexRunId: { $exists: false } }),
+      }, {
+        $set: { faceReindexStatus: 'preparing', faceReindexRequestedAt: now, faceReindexRunId: randomUUID(), faceIndexPriorityAt: now },
+        $unset: { faceReindexCompletedAt: 1, faceIndexLastServedAt: 1 },
+      });
+      return 0;
+    }
     const runId = this.scanRevision(snapshot);
     const controller = new AbortController();
     const scanId = randomUUID();
@@ -282,8 +360,8 @@ export class FaceSearchService implements OnModuleInit {
     const check = async () => {
       controller.signal.throwIfAborted();
       const current = await this.collectionModel.findOne({ _id: collectionId })
-        .select('faceReindexStatus faceReindexRequestedAt faceReindexRunId').maxTimeMS(2000).lean();
-      if (!current || current.faceReindexStatus === 'preparing' || this.scanRevision(current) !== runId) cancel();
+        .select('faceReindexStatus faceReindexRequestedAt faceReindexRunId faceEmbeddingModel').maxTimeMS(2000).lean();
+      if (!current || current.faceReindexStatus === 'preparing' || !this.collectionUsesModel(current) || this.scanRevision(current) !== runId) cancel();
       controller.signal.throwIfAborted();
     };
     this.activeFaceScan = { collectionId, runId, cancel };
@@ -444,6 +522,7 @@ export class FaceSearchService implements OnModuleInit {
       this.logger.warn('Face index persistence failed for ' + imageId + ': ' + message);
 
       this.identityCache.delete(String(image.userId));
+      this.collectionPeopleCache.delete(collectionId);
       this.ready = false;
       // A persistence failure may leave partial grouping writes. Queue a clean
       // rebuild instead of continuing with inconsistent derived metadata.
@@ -471,7 +550,7 @@ export class FaceSearchService implements OnModuleInit {
         $set: {
           faceIndexedAt: new Date(),
           faceCount,
-          faceIndexVersion: FACE_INDEX_VERSION,
+          faceIndexVersion: this.faceIndexVersion(),
           faceIndexAttempts: 0,
           faceIndexLastError: '',
         },
@@ -501,8 +580,17 @@ export class FaceSearchService implements OnModuleInit {
       return;
     }
 
-    await this.qdrant
-      .delete(this.vectorCollection(), {
+    for (const model of strict ? [this.expectedImageModelName()] : this.configuredModels()) {
+      const namespace = this.vectorCollection(model);
+      if (model !== this.expectedImageModelName()) {
+        const exists = await this.qdrant.collectionExists(namespace).catch(error => {
+          this.logger.warn('Inactive face index check failed: ' + (error?.message ?? error));
+          return null;
+        });
+        if (!exists?.exists) continue;
+      }
+      await this.qdrant
+      .delete(namespace, {
         wait: true,
         filter: {
           must: [
@@ -515,14 +603,29 @@ export class FaceSearchService implements OnModuleInit {
         this.logger.warn('Qdrant face delete failed: ' + (error?.message ?? error));
         if (strict) throw error;
       });
+    }
   }
 
   async deleteCollectionFaces(collectionId: string, strict = false) {
+    this.collectionPeopleCache.delete(collectionId);
     if (strict && (!this.ready || !this.qdrant)) throw new BadRequestException('Face search is not ready');
     this.faceSidebarCache.delete(collectionId);
-    if (this.ready && this.qdrant) {
+    for (const model of strict ? [this.expectedImageModelName()] : this.configuredModels()) {
+      await this.deleteCollectionFacesFromModel(collectionId, model, strict);
+    }
+  }
+
+  private async deleteCollectionFacesFromModel(collectionId: string, model: RecognitionModel, strict: boolean) {
+    const { people, identities } = this.groupingModels(model);
+    const namespace = this.vectorCollection(model);
+    const exists = this.ready && this.qdrant && (model === this.expectedImageModelName() ||
+      (await this.qdrant.collectionExists(namespace).catch(error => {
+        this.logger.warn('Inactive face index check failed: ' + (error?.message ?? error));
+        return null;
+      }))?.exists);
+    if (exists && this.qdrant) {
       await this.qdrant
-        .delete(this.vectorCollection(), {
+        .delete(namespace, {
           wait: true,
           filter: {
             must: [{ key: 'collectionId', match: { value: collectionId } }],
@@ -534,9 +637,20 @@ export class FaceSearchService implements OnModuleInit {
         });
     }
 
+    if (this.qdrant) {
+      const groupCollection = this.groupVectorCollection(model);
+      const groupExists = model === this.expectedImageModelName() || (await this.qdrant.collectionExists(groupCollection).catch(() => null))?.exists;
+      if (groupExists) await this.qdrant.delete(groupCollection, {
+        wait: true,
+        filter: { must: [{ key: 'kind', match: { value: 'person' } }, { key: 'scope', match: { value: collectionId } }] },
+      }).catch(error => {
+        this.logger.warn('Qdrant group deletion failed: ' + (error?.message ?? error));
+        if (strict) throw error;
+      });
+    }
     const [owner, linkedPeople] = await Promise.all([
       this.collectionModel.findById(collectionId).select('userId').lean(),
-      this.facePersonModel.find({ collectionId }).select('identityKey faceCount imageCount').lean(),
+      people.find({ collectionId }).select('identityKey faceCount imageCount').lean(),
     ]);
     if (owner?.userId && linkedPeople.length) {
       const totals = new Map<string, { faces: number; images: number }>();
@@ -561,10 +675,10 @@ export class FaceSearchService implements OnModuleInit {
       // If an earlier attempt partially succeeded, its already-unlinked
       // identities no longer match the filter. Keep other galleries intact.
       for (let offset = 0; offset < writes.length; offset += 128) {
-        await this.faceIdentityModel.bulkWrite(writes.slice(offset, offset + 128), { ordered: true });
+        await identities.bulkWrite(writes.slice(offset, offset + 128), { ordered: true });
       }
     }
-    await this.facePersonModel.deleteMany({ collectionId }).catch((error) => { if (strict) throw error; });
+    await people.deleteMany({ collectionId }).catch((error) => { if (strict) throw error; });
   }
 
   async reindexCollectionFaces(collectionId: string) {
@@ -669,7 +783,7 @@ export class FaceSearchService implements OnModuleInit {
 
   async getCollectionFaceReindexStatus(userId: string, collectionId: string) {
     const collection = await this.collectionModel.findOne({ _id: collectionId, userId })
-      .select('faceReindexStatus faceReindexRequestedAt faceReindexCompletedAt').lean();
+      .select('faceReindexStatus faceReindexRequestedAt faceReindexCompletedAt faceEmbeddingModel').lean();
     if (!collection) throw new NotFoundException('Collection not found');
     const cooldownMs = this.reindexCooldownMs();
     return {
@@ -688,7 +802,7 @@ export class FaceSearchService implements OnModuleInit {
     });
     if (requestedAt) {
       // A newer request received during cleanup stays preparing.
-      await this.collectionModel.updateOne({ _id: collectionId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requestedAt, ...(runId ? { faceReindexRunId: runId } : {}) }, { $set: { faceReindexStatus: 'queued' } });
+      await this.collectionModel.updateOne({ _id: collectionId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requestedAt, ...(runId ? { faceReindexRunId: runId } : {}) }, { $set: { faceReindexStatus: 'queued', faceEmbeddingModel: this.expectedImageModelName() } });
     }
   }
 
@@ -708,7 +822,7 @@ export class FaceSearchService implements OnModuleInit {
         mediaType: { $ne: 'video' },
         $or: [
           { faceIndexedAt: { $exists: false } },
-          { faceIndexVersion: { $ne: FACE_INDEX_VERSION } },
+          { faceIndexVersion: { $ne: this.faceIndexVersion() } },
         ],
       });
       if (pending) continue;
@@ -731,7 +845,7 @@ export class FaceSearchService implements OnModuleInit {
       'aiFaceSearch',
       'AI Face Search',
     );
-    if (collection.faceReindexStatus === 'preparing') throw new HttpException('Gallery face index is restarting. Please retry shortly.', HttpStatus.CONFLICT);
+    if (collection.faceReindexStatus === 'preparing' || !this.collectionUsesModel(collection)) throw new HttpException('Gallery face index is rebuilding for the selected model. Please retry shortly.', HttpStatus.CONFLICT);
     if (!file?.buffer?.length) {
       throw new BadRequestException('Face image is required');
     }
@@ -771,8 +885,20 @@ export class FaceSearchService implements OnModuleInit {
     // Each earlier face can exclude at most one candidate. Keeping only N+1
     // ranked candidates per face preserves exact matching and the runner-up
     // margin without retaining every vector in a large gallery or account.
-    const working = await this.rankCandidates(this.loadCollectionPeople(collectionId), vectors, scan?.signal);
-    const globalPeople = await this.rankCandidates(this.loadUserIdentities(userId), vectors, scan?.signal);
+    const cacheRevision = scan && this.activeFaceScan?.collectionId === collectionId
+      ? this.activeFaceScan.runId : undefined;
+    const candidateStarted = Date.now();
+    // Independent projected reads can overlap their database round trips.
+    // Wait for both cursor scans to close on errors before advancing the lane.
+    const [localRank, globalRank] = await Promise.allSettled([
+      this.rankStoredGroupCandidates('person', collectionId, vectors, cacheRevision, scan?.signal),
+      this.rankStoredGroupCandidates('identity', userId, vectors, undefined, scan?.signal),
+    ]);
+    if (localRank.status === 'rejected') throw localRank.reason;
+    if (globalRank.status === 'rejected') throw globalRank.reason;
+    const working = localRank.value;
+    const globalPeople = globalRank.value;
+    const candidateReadMs = Date.now() - candidateStarted;
     const minSimilarity = this.personSimilarity();
     const usedPersonIds = new Set<string>();
     const usedIdentityKeys = new Set<string>();
@@ -780,6 +906,7 @@ export class FaceSearchService implements OnModuleInit {
     const personWrites: any[] = [];
     const identityWrites: any[] = [];
     const cacheUpdates: IdentityCandidate[] = [];
+    const peopleCacheUpdates: PersonCandidate[] = [];
 
     for (const [index, face] of faces.entries()) {
       scan?.signal.throwIfAborted();
@@ -819,7 +946,6 @@ export class FaceSearchService implements OnModuleInit {
             collectionId,
             personKey,
             identityKey,
-            centroid: nextCentroid,
             ...(replaceRepresentative
               ? {
                 ...(qualityRank !== undefined ? { representativeQuality: qualityRank } : {}),
@@ -839,6 +965,13 @@ export class FaceSearchService implements OnModuleInit {
         upsert: true,
       } });
 
+      peopleCacheUpdates.push({
+        personKey, identityKey, centroid: nextCentroid, faceCount: nextFaceCount,
+        representativeArea: replaceRepresentative ? area : oldRepresentativeArea,
+        representativeQuality: replaceRepresentative && qualityRank !== undefined
+          ? qualityRank : match?.representativeQuality,
+      });
+
       const globalFaceCount = (globalMatch?.faceCount ?? 0) + 1;
       const globalCentroid = globalMatch
         ? this.normalizeVector(globalMatch.centroid.map((value, vectorIndex) =>
@@ -852,7 +985,6 @@ export class FaceSearchService implements OnModuleInit {
           $set: {
             userId,
             identityKey,
-            centroid: globalCentroid,
             lastSeenAt: new Date(),
             ...(!globalMatch || area >= globalRepresentativeArea
               ? {
@@ -883,9 +1015,30 @@ export class FaceSearchService implements OnModuleInit {
     }
 
     await scan?.check();
-    if (personWrites.length) await this.facePersonModel.bulkWrite(personWrites, { ordered: true });
-    if (identityWrites.length) await this.faceIdentityModel.bulkWrite(identityWrites, { ordered: true });
-    for (const candidate of cacheUpdates) this.updateCachedIdentity(userId, candidate);
+    const writeStarted = Date.now();
+    // Keep write order: recovery relies on local membership being written first.
+    // Publish cache changes only after BOTH durable writes have succeeded.
+    try {
+      // Vector writes are bounded and use wait=true before publishing metadata.
+      // The durable indexing recovery lane rebuilds on a partial persistence
+      // failure; metadata lookups exclude orphaned Qdrant group points.
+      await this.writeGroupVectors([
+        ...peopleCacheUpdates.map(candidate => this.groupVectorPoint('person', collectionId, candidate.personKey, candidate.centroid)),
+        ...cacheUpdates.map(candidate => this.groupVectorPoint('identity', userId, candidate.identityKey, candidate.centroid)),
+      ]);
+      if (personWrites.length) await this.facePersonModel.bulkWrite(personWrites, { ordered: true });
+      if (identityWrites.length) await this.faceIdentityModel.bulkWrite(identityWrites, { ordered: true });
+    } catch (error) {
+      this.collectionPeopleCache.delete(collectionId);
+      this.identityCache.delete(userId);
+      throw error;
+    }
+    this.updateCachedIdentities(userId, cacheUpdates);
+    this.updateCachedCollectionPeople(collectionId, cacheRevision, peopleCacheUpdates);
+    const groupingWriteMs = Date.now() - writeStarted;
+    if (candidateReadMs + groupingWriteMs > 500) {
+      this.logger.log('Face grouping timing: candidateReadMs=' + candidateReadMs + ' groupingWriteMs=' + groupingWriteMs + ' faces=' + assigned.length);
+    }
     return assigned;
   }
 
@@ -893,7 +1046,8 @@ export class FaceSearchService implements OnModuleInit {
     userId: string,
     options: { page?: number; limit?: number; search?: string } = {},
   ) {
-    await this.backfillLegacyFacePersons(userId);
+    // Listing metadata is read-only. Legacy linking runs in the designated
+    // indexing lane, not concurrently on arbitrary HTTP API workers.
     const page = Math.max(1, Math.floor(Number(options.page) || 1));
     const limit = Math.max(1, Math.min(60, Math.floor(Number(options.limit) || 20)));
     const search = String(options.search ?? '').trim().slice(0, 100);
@@ -983,26 +1137,55 @@ export class FaceSearchService implements OnModuleInit {
     return { identityKey: identity.identityKey, name: identity.name ?? '' };
   }
 
-  private identityCandidate(identity: any): IdentityCandidate {
+  private identityCandidate(identity: any, vector: number[]): IdentityCandidate {
     return {
       identityKey: String(identity.identityKey ?? ''),
-      centroid: this.normalizeVector(identity.centroid) ?? identity.centroid,
+      centroid: vector,
       faceCount: Number(identity.faceCount || 0),
       representativeArea: Number(identity.representativeArea ?? this.boxArea(identity.representativeBox)),
       ...(Number.isFinite(identity.representativeQuality) ? { representativeQuality: Number(identity.representativeQuality) } : {}),
     };
   }
 
-  private async *loadCollectionPeople(collectionId: string): AsyncGenerator<PersonCandidate> {
-    const cursor = this.facePersonModel.find({ collectionId })
-      .select('personKey identityKey centroid faceCount representativeBox representativeQuality').lean().cursor({ batchSize: 64 });
-    try {
-      for await (const person of cursor) {
-        yield { ...this.identityCandidate(person), personKey: String(person.personKey) };
-      }
-    } finally {
-      await cursor.close();
+  private async *loadCollectionPeople(collectionId: string, revision?: string): AsyncGenerator<PersonCandidate> {
+    const cached = revision === undefined ? undefined : this.collectionPeopleCache.get(collectionId);
+    if (cached?.revision === revision && cached) {
+      yield* cached.people.values();
+      return;
     }
+    if (cached) this.collectionPeopleCache.delete(collectionId);
+    const retained = new Map<string, PersonCandidate>();
+    let oversized = revision === undefined;
+    const source = this.streamStoredGroupCandidates('person', collectionId);
+    for await (const candidate of source) {
+      if (!('personKey' in candidate)) throw new Error('Invalid collection group vector');
+        if (!oversized) {
+          if (retained.size < COLLECTION_PEOPLE_CACHE_LIMIT) retained.set(candidate.personKey, candidate);
+          else { retained.clear(); oversized = true; }
+        }
+        yield candidate;
+    }
+    if (!oversized && revision !== undefined) {
+      this.collectionPeopleCache.set(collectionId, { revision, people: retained }, GROUPING_CACHE_TTL_MS, retained.size);
+    }
+  }
+
+  private updateCachedCollectionPeople(collectionId: string, revision: string | undefined, updates: PersonCandidate[]) {
+    if (revision === undefined) {
+      this.collectionPeopleCache.delete(collectionId);
+      return;
+    }
+    const cached = this.collectionPeopleCache.get(collectionId);
+    if (!cached || cached.revision !== revision) return;
+    for (const candidate of updates) {
+      if (!cached.people.has(candidate.personKey) && cached.people.size >= COLLECTION_PEOPLE_CACHE_LIMIT) {
+        this.collectionPeopleCache.delete(collectionId);
+        return;
+      }
+      // Keep the DB read order for existing keys; append new groups.
+      cached.people.set(candidate.personKey, candidate);
+    }
+    this.collectionPeopleCache.update(collectionId, cached, cached.people.size);
   }
 
   private async *loadUserIdentities(userId: string): AsyncGenerator<IdentityCandidate> {
@@ -1010,38 +1193,251 @@ export class FaceSearchService implements OnModuleInit {
     if (cached) { yield* cached; return; }
     const retained: IdentityCandidate[] = [];
     let oversized = false;
-    const cursor = this.faceIdentityModel.find({ userId })
-      .select('identityKey centroid faceCount representativeBox').lean().cursor({ batchSize: 64 });
-    try {
-      for await (const identity of cursor) {
-        const candidate = this.identityCandidate(identity);
+    for await (const candidate of this.streamStoredGroupCandidates('identity', userId)) {
         if (!oversized) {
           if (retained.length < IDENTITY_CACHE_LIMIT) retained.push(candidate);
           else { retained.length = 0; oversized = true; }
         }
         yield candidate;
-      }
-      if (!oversized) this.identityCache.set(userId, retained, 60_000, retained.length);
-    } finally {
-      await cursor.close();
     }
+    if (!oversized) this.identityCache.set(userId, retained, GROUPING_CACHE_TTL_MS, retained.length);
   }
 
   private updateCachedIdentity(userId: string, candidate: IdentityCandidate) {
+    this.updateCachedIdentities(userId, [candidate]);
+  }
+
+  private updateCachedIdentities(userId: string, candidates: IdentityCandidate[]) {
     const cached = this.identityCache.get(userId);
     if (!cached) return;
-    const index = cached.findIndex(item => item.identityKey === candidate.identityKey);
-    if (index >= 0) cached[index] = candidate;
-    else if (cached.length < IDENTITY_CACHE_LIMIT) cached.push(candidate);
-    else { this.identityCache.delete(userId); return; }
-    this.identityCache.set(userId, cached, 60_000, cached.length);
+    const positions = new Map(cached.map((candidate, index) => [candidate.identityKey, index]));
+    for (const candidate of candidates) {
+      const index = positions.get(candidate.identityKey);
+      if (index !== undefined) cached[index] = candidate;
+      else if (cached.length < IDENTITY_CACHE_LIMIT) {
+        positions.set(candidate.identityKey, cached.length);
+        cached.push(candidate);
+      } else { this.identityCache.delete(userId); return; }
+    }
+    this.identityCache.update(userId, cached, cached.length);
+  }
+
+  private groupVectorCollection(model: RecognitionModel = this.expectedImageModelName()) {
+    return this.vectorCollection(model) + '__groups_v1';
+  }
+
+  private groupVectorId(kind: GroupKind, scope: string, key: string) {
+    const hex = createHash('sha256').update(JSON.stringify([kind, scope, key])).digest('hex').slice(0, 32);
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+
+  private groupVectorPoint(kind: GroupKind, scope: string, key: string, vector: number[]): GroupVectorPoint {
+    const normalized = Array.isArray(vector) && vector.length === INSIGHT_VECTOR_SIZE ? this.normalizeVector(vector) : undefined;
+    if (!scope || !key || !normalized) throw new Error('Invalid group vector');
+    return { id: this.groupVectorId(kind, scope, key), vector: normalized, payload: { kind, scope, key } };
+  }
+
+  private async writeGroupVectors(points: GroupVectorPoint[], model: RecognitionModel = this.expectedImageModelName()) {
+    if (!this.qdrant) throw new Error('Qdrant group store unavailable');
+    for (let offset = 0; offset < points.length; offset += GROUP_VECTOR_BATCH) {
+      await this.qdrant.upsert(this.groupVectorCollection(model), { wait: true, points: points.slice(offset, offset + GROUP_VECTOR_BATCH) });
+    }
+  }
+
+  private readGroupPoint(point: any, kind: GroupKind, scope: string) {
+    const key = String(point.payload?.key ?? '');
+    const raw = this.pointVector(point);
+    const vector = raw.length === INSIGHT_VECTOR_SIZE ? this.normalizeVector(raw) : undefined;
+    if (!key || point.payload?.kind !== kind || point.payload?.scope !== scope ||
+        String(point.id) !== this.groupVectorId(kind, scope, key) || !vector) return undefined;
+    return { key, vector };
+  }
+
+  private async readGroupVectors(kind: GroupKind, scope: string, keys: string[]) {
+    if (!this.qdrant) throw new Error('Qdrant group store unavailable');
+    const found = new Map<string, number[]>();
+    for (let offset = 0; offset < keys.length; offset += GROUP_VECTOR_BATCH) {
+      const batch = keys.slice(offset, offset + GROUP_VECTOR_BATCH);
+      const requested = new Set(batch);
+      const points = await this.qdrant.retrieve(this.groupVectorCollection(), {
+        ids: batch.map(key => this.groupVectorId(kind, scope, key)), with_payload: true, with_vector: true,
+      });
+      for (const point of points) {
+        const parsed = this.readGroupPoint(point, kind, scope);
+        if (parsed && requested.has(parsed.key)) found.set(parsed.key, parsed.vector);
+      }
+    }
+    return found;
+  }
+
+  private groupMetadataQuery(kind: GroupKind, scope: string, keys?: string[]) {
+    const model = kind === 'person' ? this.facePersonModel : this.faceIdentityModel;
+    const field = kind === 'person' ? 'personKey' : 'identityKey';
+    return (model as Model<any>).find({
+      [kind === 'person' ? 'collectionId' : 'userId']: scope,
+      ...(keys ? { [field]: { $in: keys } } : {}),
+    }).select('personKey identityKey faceCount representativeBox representativeQuality').lean();
+  }
+
+  private groupCandidate(kind: GroupKind, row: any, vector: number[]): PersonCandidate | IdentityCandidate {
+    const candidate = this.identityCandidate(row, vector);
+    return kind === 'person' ? { ...candidate, personKey: String(row.personKey) } : candidate;
+  }
+
+  // Exact fallback, bounded by projected metadata pages. Never reads an
+  // embedding from MongoDB. Only existing metadata rows can be candidates.
+  private async *streamStoredGroupCandidates(kind: GroupKind, scope: string): AsyncGenerator<PersonCandidate | IdentityCandidate> {
+    const field = kind === 'person' ? 'personKey' : 'identityKey';
+    const cursor = this.groupMetadataQuery(kind, scope).cursor({ batchSize: GROUPING_CURSOR_BATCH_SIZE });
+    let rows: any[] = [];
+    const read = async (batch: any[]) => {
+      const vectors = await this.readGroupVectors(kind, scope, batch.map(row => String(row[field])));
+      return batch.flatMap(row => {
+        const vector = vectors.get(String(row[field]));
+        // A missing centroid must not turn into a fabricated match.
+        if (!vector) {
+          this.logger.warn('Missing Qdrant ' + kind + ' centroid in scope=' + scope);
+          return [];
+        }
+        return [this.groupCandidate(kind, row, vector)];
+      });
+    };
+    try {
+      for await (const row of cursor) {
+        rows.push(row);
+        if (rows.length >= GROUPING_CURSOR_BATCH_SIZE) {
+          yield* await read(rows);
+          rows = [];
+        }
+      }
+      if (rows.length) yield* await read(rows);
+    } finally { await cursor.close(); }
+  }
+
+  private async rankStoredGroupCandidates(kind: 'person', scope: string, vectors: (number[] | undefined)[], revision?: string, signal?: AbortSignal): Promise<PersonCandidate[][]>;
+  private async rankStoredGroupCandidates(kind: 'identity', scope: string, vectors: (number[] | undefined)[], revision?: string, signal?: AbortSignal): Promise<IdentityCandidate[][]>;
+  private async rankStoredGroupCandidates(kind: GroupKind, scope: string, vectors: (number[] | undefined)[], revision?: string, signal?: AbortSignal): Promise<IdentityCandidate[][]> {
+    if (!this.qdrant) throw new Error('Qdrant group store unavailable');
+    const cached = kind === 'person'
+      ? (revision !== undefined ? this.collectionPeopleCache.get(scope) : undefined)
+      : this.identityCache.get(scope);
+    if (cached) {
+      if (Array.isArray(cached)) return this.rankCandidates(cached, vectors, signal);
+      if (cached.revision === revision) return this.rankCandidates(cached.people.values(), vectors, signal);
+      this.collectionPeopleCache.delete(scope);
+    }
+    const valid = vectors.flatMap((vector, index) => vector ? [{ vector, index }] : []);
+    const ranked: IdentityCandidate[][] = vectors.map(() => []);
+    if (!valid.length) return ranked;
+    const limit = vectors.length + 1;
+    const results: any[][] = [];
+    // Bound both query count and the maximum returned points per HTTP call.
+    const queryBatch = Math.min(16, Math.max(1, Math.floor(1024 / limit)));
+    // For very crowded images, exclude only scores that could never win
+    // or affect the acceptance margin. Do not treat these as complete scopes.
+    const scoreFloor = vectors.length > 64 ? Math.max(-1,
+      (kind === 'person' ? this.personSimilarity() : this.globalPersonSimilarity()) -
+      this.configNumber('FACE_MATCH_MARGIN', 0.06, 0, 0.3) - 0.00001) : undefined;
+    for (let offset = 0; offset < valid.length; offset += queryBatch) {
+      signal?.throwIfAborted();
+      const response = await this.qdrant.searchBatch(this.groupVectorCollection(), {
+        searches: valid.slice(offset, offset + queryBatch).map(({ vector }) => ({
+          vector, limit, params: { exact: true }, with_payload: true, with_vector: true,
+          ...(scoreFloor !== undefined ? { score_threshold: scoreFloor } : {}),
+          filter: { must: [{ key: 'kind', match: { value: kind } }, { key: 'scope', match: { value: scope } }] },
+        })),
+      });
+      if (response.length !== Math.min(queryBatch, valid.length - offset)) throw new Error('Incomplete Qdrant group search');
+      results.push(...response);
+    }
+    signal?.throwIfAborted();
+    const all = new Map<string, number[]>();
+    let invalid = false;
+    const keysByQuery = results.map(points => points.flatMap(point => {
+      const parsed = this.readGroupPoint(point, kind, scope);
+      if (!parsed) { invalid = true; return []; }
+      all.set(parsed.key, parsed.vector);
+      return [parsed.key];
+    }));
+    const field = kind === 'person' ? 'personKey' : 'identityKey';
+    const rows: any[] = [];
+    const keys = [...all.keys()];
+    for (let offset = 0; offset < keys.length; offset += 512) {
+      signal?.throwIfAborted();
+      rows.push(...await this.groupMetadataQuery(kind, scope, keys.slice(offset, offset + 512)));
+    }
+    const candidates = new Map(rows.flatMap(row => {
+      const key = String(row[field]);
+      const vector = all.get(key);
+      return vector ? [[key, this.groupCandidate(kind, row, vector)] as const] : [];
+    }));
+    if (invalid || candidates.size !== all.size) {
+      // A stale/orphaned point can consume a top-K slot. Fall back to the
+      // exact metadata-backed scan rather than losing the real runner-up.
+      return this.rankCandidates(this.streamStoredGroupCandidates(kind, scope), vectors, signal);
+    }
+    for (let index = 0; index < valid.length; index++) {
+      const candidatesForQuery = keysByQuery[index].map(key => candidates.get(key)!);
+      // Recompute ordering in Node using the normalized actual vectors.
+      ranked[valid[index].index] = (await this.rankCandidates(candidatesForQuery, [valid[index].vector], signal, limit))[0];
+    }
+    // Cache only provably complete scopes (every exact query returned fewer
+    // than the requested limit). Updates extend the snapshot, not its TTL.
+    if (scoreFloor === undefined && results.every(points => points.length < limit)) {
+      if (kind === 'person' && revision !== undefined && candidates.size <= COLLECTION_PEOPLE_CACHE_LIMIT) {
+        this.collectionPeopleCache.set(scope, { revision, people: candidates as Map<string, PersonCandidate> }, GROUPING_CACHE_TTL_MS, candidates.size);
+      } else if (kind === 'identity' && candidates.size <= IDENTITY_CACHE_LIMIT) {
+        this.identityCache.set(scope, [...candidates.values()], GROUPING_CACHE_TTL_MS, candidates.size);
+      }
+    }
+    return ranked;
+  }
+
+  private async migrateLegacyCentroidBatch() {
+    if (!this.qdrant) throw new Error('Qdrant group store unavailable');
+    for (const model of this.configuredModels()) {
+      const stores = this.groupingModels(model);
+      for (const kind of ['person', 'identity'] as const) {
+        const collection = (kind === 'person' ? stores.people : stores.identities).collection as any;
+        // Raw cursor is intentional: the current schemas no longer contain
+        // centroid fields. Never expose the legacy vector in application APIs.
+        const scopeField = kind === 'person' ? 'collectionId' : 'userId';
+        const keyField = kind === 'person' ? 'personKey' : 'identityKey';
+        const rows: any[] = await collection.find({ centroid: { $exists: true } }, {
+          projection: { _id: 1, centroid: 1, [scopeField]: 1, [keyField]: 1 },
+        }).sort({ _id: 1 }).limit(GROUP_VECTOR_BATCH).toArray();
+        if (!rows.length) continue;
+        const points = rows.filter(row => !(Array.isArray(row.centroid) && row.centroid.length === 0))
+          .map(row => this.groupVectorPoint(kind, String(row[scopeField] || ''), String(row[keyField] || ''), row.centroid));
+        await this.writeGroupVectors(points, model);
+        const stored = points.length ? await this.qdrant.retrieve(this.groupVectorCollection(model), {
+          ids: points.map(point => point.id), with_payload: true, with_vector: true,
+        }) : [];
+        const verified = new Map(stored.map(point => [String(point.id), point]));
+        for (const point of points) {
+          const actual = this.readGroupPoint(verified.get(point.id) || {}, kind, point.payload.scope);
+          if (!actual || actual.key !== point.payload.key || this.cosine(point.vector, actual.vector) < .99999) {
+            throw new Error('Legacy centroid verification failed; MongoDB values retained');
+          }
+        }
+        // Match the original vector as well, so a concurrent legacy writer
+        // cannot cause a newer value to be dropped. Stop old workers first.
+        await collection.bulkWrite(rows.map(row => ({
+          updateOne: { filter: { _id: row._id, centroid: row.centroid }, update: { $unset: { centroid: '' } } },
+        })), { ordered: true });
+        this.logger.log('Migrated ' + rows.length + ' ' + model + ' ' + kind + ' centroids to Qdrant');
+        return false;
+      }
+    }
+    this.logger.log('Legacy MongoDB centroid migration complete; grouping vectors are stored in Qdrant');
+    return true;
   }
 
   private async rankCandidates<T extends { centroid: number[] }>(
-    source: AsyncIterable<T> | Iterable<T>, vectors: (number[] | undefined)[], signal?: AbortSignal,
+    source: AsyncIterable<T> | Iterable<T>, vectors: (number[] | undefined)[], signal?: AbortSignal, limitOverride?: number,
   ): Promise<T[][]> {
     const ranked: { candidate: T; score: number }[][] = vectors.map(() => []);
-    const limit = vectors.length + 1;
+    const limit = limitOverride ?? vectors.length + 1;
     let processed = 0;
     for await (const candidate of source) {
       signal?.throwIfAborted();
@@ -1075,14 +1471,14 @@ export class FaceSearchService implements OnModuleInit {
       const legacy = this.facePersonModel.find({
         collectionId: { $in: collectionIds },
         $or: [{ identityKey: { $exists: false } }, { identityKey: '' }],
-      }).select('collectionId personKey centroid faceCount imageCount representativeImageId representativeFaceId representativeUrl representativeBox').lean().cursor({ batchSize: 32 });
+      }).select('collectionId personKey faceCount imageCount representativeImageId representativeFaceId representativeUrl representativeBox').lean().cursor({ batchSize: 32 });
       try {
       for await (const person of legacy) {
         signal?.throwIfAborted();
-        const vector = this.normalizeVector(person.centroid);
-        if (!vector) continue;
         const collectionId = String(person.collectionId);
-        const [candidates] = await this.rankCandidates(this.loadUserIdentities(userId), [vector], signal);
+        const vector = (await this.readGroupVectors('person', collectionId, [person.personKey])).get(person.personKey);
+        if (!vector) throw new Error('Missing migrated legacy group vector');
+        const [candidates] = await this.rankStoredGroupCandidates('identity', userId, [vector], undefined, signal);
         signal?.throwIfAborted();
         const best = candidates[0];
         const match = best && this.cosine(vector, best.centroid) >= this.globalPersonSimilarity() ? best : undefined;
@@ -1096,13 +1492,13 @@ export class FaceSearchService implements OnModuleInit {
           : vector;
         const area = this.boxArea(person.representativeBox);
 
+        await this.writeGroupVectors([this.groupVectorPoint('identity', userId, identityKey, centroid)]);
         await this.faceIdentityModel.updateOne(
           { userId, identityKey },
           {
             $set: {
               userId,
               identityKey,
-              centroid,
               lastSeenAt: new Date(),
               ...(!match || area >= match.representativeArea ? {
                 representativeImageId: person.representativeImageId,
@@ -1141,7 +1537,7 @@ export class FaceSearchService implements OnModuleInit {
     const timeoutMs = this.configNumber('FACE_PROGRESS_QUERY_TIMEOUT_MS', 8000, 1000, 30000);
     // One collection-scoped snapshot, including photos with zero detected faces.
     const indexed = { $and: [
-      { $eq: ['$faceIndexVersion', FACE_INDEX_VERSION] },
+      { $eq: ['$faceIndexVersion', this.faceIndexVersion()] },
       { $ne: [{ $ifNull: ['$faceIndexedAt', null] }, null] },
     ] };
     try {
@@ -1172,17 +1568,17 @@ export class FaceSearchService implements OnModuleInit {
     }
   }
 
-  private async faceProgressSnapshot(collection: { _id: unknown; faceReindexStatus?: string; faceReindexRequestedAt?: Date }) {
+  private async faceProgressSnapshot(collection: { _id: unknown; faceReindexStatus?: string; faceReindexRequestedAt?: Date; faceEmbeddingModel?: string }) {
     const collectionId = String(collection._id);
     const progress = await this.collectionFaceIndexProgress(collectionId);
     const storedStatus = collection.faceReindexStatus || '';
-    const status = storedStatus === 'queued' && progress.indexedImages > 0 ? 'processing' : storedStatus;
+    const status = !this.collectionUsesModel(collection) ? 'preparing' : storedStatus === 'queued' && progress.indexedImages > 0 ? 'processing' : storedStatus;
     const counts = status === 'preparing' ? {
       ...progress, indexedImages: 0, missingImages: progress.totalImages,
       retryingImages: 0, failedImages: 0, lastIndexedAt: undefined,
     } : progress;
     return {
-      collectionId, ...counts, status, requestedAt: collection.faceReindexRequestedAt,
+      collectionId, ...counts, status, model: this.expectedImageModelName(), requestedAt: collection.faceReindexRequestedAt,
       indexing: ['preparing', 'queued', 'processing'].includes(status) || counts.missingImages > 0,
     };
   }
@@ -1342,7 +1738,7 @@ export class FaceSearchService implements OnModuleInit {
     // This is a reference revision, not a biometric identifier. A re-indexed
     // face can reuse its point ID; the old card must not select a new point.
     return createHash('sha256').update(JSON.stringify([
-      String(point.id), payload.collectionId, payload.imageId,
+      ...(this.expectedImageModelName() === 'buffalo_s' ? [] : [this.expectedEmbeddingVersion()]), String(point.id), payload.collectionId, payload.imageId,
       box.x, box.y, box.width, box.height, payload.referenceVersion ?? '',
     ])).digest('hex').slice(0, 32);
   }
@@ -1416,7 +1812,7 @@ export class FaceSearchService implements OnModuleInit {
       collectionIdOrSlug, 'advancedFaceSearch', 'Advanced Face Search',
     );
     const collectionId = collection._id.toString();
-    if (collection.faceReindexStatus === 'preparing') throw new HttpException('Gallery face index is restarting. Please retry shortly.', HttpStatus.CONFLICT);
+    if (collection.faceReindexStatus === 'preparing' || !this.collectionUsesModel(collection)) throw new HttpException('Gallery face index is rebuilding for the selected model. Please retry shortly.', HttpStatus.CONFLICT);
     if (!(await this.ensureReady()) || !this.qdrant) {
       throw new BadRequestException('Face search is not ready');
     }
@@ -1436,8 +1832,24 @@ export class FaceSearchService implements OnModuleInit {
     if (reference !== undefined && reference !== this.faceReference(target)) {
       throw new HttpException('Face reference changed. Refresh the face list and select it again.', HttpStatus.CONFLICT);
     }
+    const personKey = target.payload?.personId;
+    let groupReference: { personKey: string; vector: number[] } | undefined;
+    if (personKey) {
+      try {
+        const centroid = (await this.readGroupVectors('person', collectionId, [personKey])).get(personKey);
+        const selected = this.normalizeVector(vector);
+        // A second reference is allowed only for the selected group's own
+        // members, and only if its centroid agrees with the selected crop.
+        // Never include a photo simply because it was put into a group.
+        if (centroid && selected && this.cosine(selected, centroid) >= this.matchSimilarity()) {
+          groupReference = { personKey, vector: centroid };
+        }
+      } catch (error) {
+        this.logger.warn('Group reference unavailable; using the selected crop only');
+      }
+    }
     const result = await this.searchByVectors(
-      collectionId, [vector], collection, target.payload?.imageId,
+      collectionId, [vector], collection, target.payload?.imageId, groupReference,
     );
     if (!result.images.some(image => String(image._id) === target.payload?.imageId)) {
       throw new HttpException('Face reference changed. Refresh the face list and select it again.', HttpStatus.CONFLICT);
@@ -1585,12 +1997,14 @@ export class FaceSearchService implements OnModuleInit {
 
   private searchByVectors(
     collectionId: string, vectors: number[][], collection?: any, selectedImageId?: string,
+    groupReference?: { personKey: string; vector: number[] },
   ) {
-    return this.faceQueryPool.run(() => this.searchByVectorsNow(collectionId, vectors, collection, selectedImageId));
+    return this.faceQueryPool.run(() => this.searchByVectorsNow(collectionId, vectors, collection, selectedImageId, groupReference));
   }
 
   private async searchByVectorsNow(
     collectionId: string, vectors: number[][], collection?: any, selectedImageId?: string,
+    groupReference?: { personKey: string; vector: number[] },
   ) {
     if (!this.qdrant) throw new BadRequestException('Face search is not ready');
     const minSimilarity = this.matchSimilarity();
@@ -1616,7 +2030,11 @@ export class FaceSearchService implements OnModuleInit {
     // The selected point itself is a verified reference from this gallery.
     if (selectedImageId) similarityMap.set(String(selectedImageId), 1);
 
-    for (const vector of queries) {
+    const searchQueries = [
+      ...queries.map(vector => ({ vector, personKey: undefined as string | undefined })),
+      ...(groupReference ? [{ vector: groupReference.vector, personKey: groupReference.personKey }] : []),
+    ];
+    for (const { vector, personKey } of searchQueries) {
       let limit = Math.min(512, exact ? maxResults : approximateLimit);
       let offset = 0;
       while (true) {
@@ -1624,9 +2042,12 @@ export class FaceSearchService implements OnModuleInit {
           vector, limit, score_threshold: minSimilarity,
           ...(exact && offset > 0 ? { offset } : {}),
           params: exact ? { exact: true } : { hnsw_ef: 128 },
-          with_payload: ['collectionId', 'imageId', 'box'],
+          with_payload: ['collectionId', 'imageId', 'box', ...(personKey ? ['personId'] : [])],
           with_vector: true,
-          filter: { must: [{ key: 'collectionId', match: { value: collectionId } }] },
+          filter: { must: [
+            { key: 'collectionId', match: { value: collectionId } },
+            ...(personKey ? [{ key: 'personId', match: { value: personKey } }] : []),
+          ] },
         });
         for (const item of results) {
           const point = item as FacePoint;
@@ -1635,10 +2056,15 @@ export class FaceSearchService implements OnModuleInit {
           // Native search is candidate retrieval, not the final acceptance check.
           // Refuse malformed points and recompute the same metric using the actual vector.
           if (!imageId || payload?.collectionId !== collectionId || !this.faceReference(point) ||
+              (personKey && payload.personId !== personKey) ||
               !Number.isFinite(item.score) || item.score < minSimilarity) continue;
           const raw = this.pointVector(point);
           const candidate = raw.length === INSIGHT_VECTOR_SIZE ? this.normalizeVector(raw) : undefined;
           if (!candidate) continue;
+          // Group support may recover a borderline reference match, but cannot
+          // override strongly conflicting evidence from the selected crop.
+          if (personKey && this.cosine(queries[0], candidate) <
+              minSimilarity - this.configNumber('FACE_MATCH_MARGIN', 0.06, 0, 0.3)) continue;
           const score = Number(Math.min(1, this.cosine(vector, candidate)).toFixed(6));
           if (!Number.isFinite(score) || score < minSimilarity) continue;
           similarityMap.set(imageId, Math.max(similarityMap.get(imageId) ?? 0, score));
@@ -1915,8 +2341,9 @@ export class FaceSearchService implements OnModuleInit {
     return Math.max(0, Number(box?.width ?? 0)) * Math.max(0, Number(box?.height ?? 0));
   }
 
-  private vectorCollection() {
-    return this.configService.get<string>('IMAGE_MODEL_QDRANT_COLLECTION')?.trim() || DEFAULT_INSIGHT_COLLECTION;
+  private vectorCollection(model: RecognitionModel = this.expectedImageModelName()) {
+    const base = this.configService.get<string>('IMAGE_MODEL_QDRANT_COLLECTION')?.trim() || DEFAULT_INSIGHT_COLLECTION;
+    return model === 'buffalo_s' ? base : base + '__' + model + '_v1';
   }
 
   private vectorSize() {
@@ -1944,7 +2371,16 @@ export class FaceSearchService implements OnModuleInit {
       checkCompatibility: false,
     });
 
-    const collection = this.vectorCollection();
+    await this.ensureQdrantCollection(this.vectorCollection(), ['collectionId', 'personId', 'imageId', 'identityKey']);
+    if (!this.qdrant) return;
+    for (const model of this.configuredModels()) {
+      await this.ensureQdrantCollection(this.groupVectorCollection(model), ['kind', 'scope', 'key']);
+      if (!this.qdrant) return;
+    }
+  }
+
+  private async ensureQdrantCollection(collection: string, fields: string[]) {
+    if (!this.qdrant) return;
     const exists = await this.qdrant.collectionExists(collection).catch((error) => {
       this.qdrant = undefined;
       this.logger.error(`Qdrant connection failed: ${error?.message ?? error}`);
@@ -1994,7 +2430,7 @@ export class FaceSearchService implements OnModuleInit {
     // deployments only indexed collectionId, which made personId-based clicks
     // degrade into payload scans on large galleries.
     await Promise.all(
-      ['collectionId', 'personId', 'imageId', 'identityKey'].filter(field => !info?.payload_schema?.[field]).map((field_name) =>
+      fields.filter(field => !info?.payload_schema?.[field]).map((field_name) =>
         this.qdrant!
           .createPayloadIndex(collection, {
             field_name,
@@ -2016,8 +2452,25 @@ export class FaceSearchService implements OnModuleInit {
     return vector.size === INSIGHT_VECTOR_SIZE && vector.distance === 'Cosine';
   }
 
-  private expectedImageModelName() {
-    return this.configService.get<string>('FACE_MODEL_EXPECTED_NAME')?.trim() || 'buffalo_s';
+  private expectedImageModelName(): RecognitionModel {
+    const model = this.configService.get<string>('FACE_MODEL_EXPECTED_NAME')?.trim() || 'buffalo_s';
+    const precision = this.configService.get<string>('FACE_MODEL_EXPECTED_PRECISION')?.trim().toLowerCase() || 'fp32';
+    if (model !== 'buffalo_s' && model !== 'facelivtv2_m') throw new Error('FACE_MODEL_EXPECTED_NAME must be buffalo_s or facelivtv2_m');
+    if (precision !== 'fp32' && precision !== 'int8') throw new Error('FACE_MODEL_EXPECTED_PRECISION must be fp32 or int8');
+    if (precision === 'int8' && model !== 'facelivtv2_m') throw new Error('INT8 is only supported for facelivtv2_m');
+    return precision === 'int8' ? 'facelivtv2_m_int8' : model;
+  }
+
+  private expectedEmbeddingVersion() {
+    const expected = this.expectedImageModelName();
+    return expected === 'buffalo_s' ? 'buffalo_s' : expected === 'facelivtv2_m_int8' ? FACELIVTV2_INT8_EMBEDDING_VERSION : FACELIVTV2_EMBEDDING_VERSION;
+  }
+
+  private matchesModelContract(payload: any, allowLegacy = false) {
+    const expected = this.expectedImageModelName();
+    if (expected === 'buffalo_s') return payload?.model === expected || (allowLegacy && !payload?.model);
+    return payload?.model === 'facelivtv2_m' && payload?.embeddingModelVersion === this.expectedEmbeddingVersion() &&
+      (payload?.modelPrecision === undefined || payload.modelPrecision === (expected === 'facelivtv2_m_int8' ? 'int8' : 'fp32'));
   }
 
   private async checkImageModel() {
@@ -2049,7 +2502,7 @@ export class FaceSearchService implements OnModuleInit {
 
     const health = await response.json().catch(() => null);
     const expectedModel = this.expectedImageModelName();
-    if (!health?.ok || health.model !== expectedModel) {
+    if (!health?.ok || !this.matchesModelContract(health)) {
       this.ready = false;
       this.logger.error(`Face model mismatch or unhealthy model; expected ${expectedModel}. Use the existing embedding model until a separate index has been rebuilt.`);
       return;
@@ -2093,7 +2546,7 @@ export class FaceSearchService implements OnModuleInit {
     if (!Array.isArray(payload?.faces)) throw new Error('Invalid face model response');
     // Older model deployments omit this response field, but must still pass
     // the model-name check at /health. New deployments verify every response.
-    if (payload.model && payload.model !== this.expectedImageModelName()) {
+    if (!this.matchesModelContract(payload, true)) {
       this.ready = false;
       throw new Error('Face embedding model changed; do not mix incompatible vectors');
     }
@@ -2214,7 +2667,7 @@ export class FaceSearchService implements OnModuleInit {
     const query = /^[a-f\d]{24}$/i.test(identifier) ? { _id: identifier } : { $or: [{ slug: identifier }, { name: identifier }] };
     const collection = await this.collectionModel
       .findOne(query)
-      .select('_id userId imageCacheStatus imageCacheVersion faceReindexStatus faceReindexRequestedAt')
+      .select('_id userId imageCacheStatus imageCacheVersion faceReindexStatus faceReindexRequestedAt faceEmbeddingModel')
       .maxTimeMS(1500)
       .lean();
     if (!collection) throw new BadRequestException('Collection not found');
@@ -2238,7 +2691,8 @@ export class FaceSearchService implements OnModuleInit {
   }
 
   private pointId(value: string) {
-    const hex = createHash('sha1').update(value).digest('hex').slice(0, 32);
+    const namespace = this.expectedImageModelName() === 'buffalo_s' ? value : this.expectedEmbeddingVersion() + ':' + value;
+    const hex = createHash('sha1').update(namespace).digest('hex').slice(0, 32);
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 

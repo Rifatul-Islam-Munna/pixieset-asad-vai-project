@@ -423,6 +423,7 @@ export function PublicGallery({
     faceListInFlightRef.current = null;
     setFaceResults(null);
     setSelectedFace(null);
+    lastFaceSearchRef.current = null;
     setFaceScope(null);
     setFaceMatchThreshold(null);
     setFaces([]);
@@ -471,6 +472,7 @@ export function PublicGallery({
   const matchesBySet = useMemo(() => faceMatchesBySet(faceResults), [faceResults]);
   const [faceMatchThreshold, setFaceMatchThreshold] = useState<number | null>(null);
   const faceSearchInFlightRef = useRef<AbortController | null>(null);
+  const lastFaceSearchRef = useRef<{ selection: string; progress: string; startedAt: number } | null>(null);
   const faceListInFlightRef = useRef<AbortController | null>(null);
   const [faceListLoading, setFaceListLoading] = useState(false);
   const [faces, setFaces] = useState<PublicFace[]>([]);
@@ -921,6 +923,7 @@ export function PublicGallery({
     setFaceError("");
     setFaceResults(null);
     setSelectedFace(null);
+    lastFaceSearchRef.current = null;
     setFaceScope(null);
     setFavoritesPanelOpen(false);
     setFaceMatchThreshold(null);
@@ -1294,6 +1297,10 @@ export function PublicGallery({
       }
     }
   };
+  const faceSearchProgressKey = (progress: FaceIndexProgress | null) => JSON.stringify([
+    progress?.model ?? '', progress?.requestedAt ?? '', progress?.indexedImages ?? -1,
+    progress?.lastIndexedAt ?? '', progress?.indexing ?? true,
+  ]);
   const runFaceSearch = async (
     request: (signal: AbortSignal) => Promise<Response>,
     timeoutMs: number,
@@ -1303,6 +1310,11 @@ export function PublicGallery({
     if (faceSearchInFlightRef.current) return;
     const controller = new AbortController();
     faceSearchInFlightRef.current = controller;
+    if (options.selected) lastFaceSearchRef.current = {
+      selection: options.selected.id + ":" + options.selected.reference,
+      progress: faceSearchProgressKey(faceProgressRef.current), startedAt: Date.now(),
+    };
+    else lastFaceSearchRef.current = null;
     // An empty result array is an active filter, not the unfiltered gallery.
     // Never leave a previous person's results visible during a new request.
     manualSetSelectionRef.current = true;
@@ -1343,8 +1355,10 @@ export function PublicGallery({
       }
       setFaceMatchThreshold(threshold);
       setFaceResults(data.images);
-      setSlideshowIndex(null);
-      setActiveImage(null);
+      if (!options.refresh) {
+        setSlideshowIndex(null);
+        setActiveImage(null);
+      }
       if (payload.data.truncated) setFaceError("The search reached its configured result limit.");
       if (fromSidebar && !options.refresh) setFaceSheetOpen(false);
     } catch (error) {
@@ -1356,6 +1370,10 @@ export function PublicGallery({
         faceSearchInFlightRef.current = null;
         setFaceBusy(false);
         if (refreshReference) {
+          lastFaceSearchRef.current = null;
+          setSelectedFace(null);
+          setFaceMatchThreshold(null);
+          setFaceResults([]);
           setFaces([]);
           void loadFaces(true, false);
         }
@@ -1404,8 +1422,21 @@ export function PublicGallery({
         if (!response.ok || !validFaceIndexProgress(payload?.data, collectionId)) throw new Error("Progress unavailable");
         if (stopped) return;
         const previous = faceProgressRef.current;
-        const newRun = previous && String(previous.requestedAt || "") !== String(payload.data.requestedAt || "");
+        const newRun = previous && (String(previous.requestedAt || "") !== String(payload.data.requestedAt || "") ||
+          String(previous.model || "") !== String(payload.data.model || ""));
         if (newRun || (payload.data.status === "preparing" && previous?.status !== "preparing")) {
+          // A model switch or rebuild invalidates the old reference. Keep an
+          // active empty filter rather than silently displaying all photos.
+          if (faceFilterActive || faceSearchInFlightRef.current) {
+            faceSearchInFlightRef.current?.abort();
+            faceSearchInFlightRef.current = null;
+            lastFaceSearchRef.current = null;
+            setSelectedFace(null);
+            setFaceResults([]);
+            setFaceMatchThreshold(null);
+            setFaceBusy(false);
+            setFaceError("The face index changed. Select a face again after the list refreshes.");
+          }
           faceListInFlightRef.current?.abort();
           faceListInFlightRef.current = null;
           setFaceListLoading(false);
@@ -1432,6 +1463,25 @@ export function PublicGallery({
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [faceSheetOpen, faceFilterActive, advancedFaceSearchEnabled, collection?._id, apiBase]);
+
+  // Keep a selected reference current as new photos are indexed. Coalesce
+  // progress updates and never run multiple full searches simultaneously.
+  // On completion, refresh the final result without resetting the set scope.
+  useEffect(() => {
+    if (!selectedFace || !faceProgress || faceProgressStale || faceProgress.status === "preparing" ||
+      !faceFilterActive || faceBusy || faceMatchThreshold === null || !advancedFaceSearchEnabled) return;
+    const last = lastFaceSearchRef.current;
+    const selection = selectedFace.id + ":" + selectedFace.reference;
+    const progress = faceSearchProgressKey(faceProgress);
+    if (!last || last.selection !== selection || last.progress === progress) return;
+    const delay = Math.max(0, (faceProgress.indexing ? 10000 : 1500) - (Date.now() - last.startedAt));
+    const timer = window.setTimeout(() => {
+      if (!faceSearchInFlightRef.current && lastFaceSearchRef.current === last &&
+        faceProgressRef.current?.status !== "preparing") void filterBySavedFace(selectedFace, true);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [selectedFace, faceProgress?.model, faceProgress?.requestedAt, faceProgress?.indexedImages, faceProgress?.lastIndexedAt,
+    faceProgress?.indexing, faceProgress?.status, faceProgressStale, faceFilterActive, faceBusy, faceMatchThreshold, advancedFaceSearchEnabled]);
 
   // Refresh as soon as a completed scan changes the authoritative revision,
   // without waiting for the whole gallery or interrupting an active search.
@@ -1943,7 +1993,7 @@ export function PublicGallery({
                   (faceScope !== null || favoritesPanelOpen ? " in this view (" + faceResults.length + " across all sets)" : " across all sets")}
               {selectedFace && faceMatchThreshold !== null && !faceBusy && (
                 <p className="mt-1 text-xs text-[#777]">
-                  Selected group: {selectedFace.photoCount.toLocaleString()} grouped photos. Last search returned {faceResults.length.toLocaleString()} photos across all sets.
+                  {faceResults.length.toLocaleString()} verified matches across all sets. {faceProgress?.indexing ? "Matches update as new photos are indexed." : "Search completed."}
                 </p>
               )}
               {ownerPreview && faceMatchThreshold !== null && <span className="ml-2 text-xs opacity-70">(Cosine threshold: {faceMatchThreshold.toFixed(2)})</span>}
@@ -2340,7 +2390,7 @@ export function PublicGallery({
               </p>
             )}
             {faces.length > 0 && <p className="mt-4 text-xs leading-5 text-[#777]">
-              Group counts describe indexed groups. Selecting a card runs a separate search, so the returned count may differ.
+              Select a group to see its verified photo matches. Unselected cards show indexed group candidates; the selected card shows its latest verified count.
             </p>}
             <div className="mt-8 grid grid-cols-3 gap-3 sm:gap-5">
               {(faceProgress?.status === "preparing" ? [] : faces).map((face) => (
