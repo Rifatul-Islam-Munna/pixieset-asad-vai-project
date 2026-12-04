@@ -1,6 +1,6 @@
 # Browser-side one-click photo downloads
 
-Public gallery download requests create a short-lived authorization record and send the same frontend URL to the client and by email. The email button opens:
+Bulk public gallery download requests create a short-lived authorization record and send the same frontend URL to the client and by email. The email button opens:
 
 `https://gallerista.app/download/:token`
 
@@ -8,7 +8,7 @@ The download page asks the backend for a paginated manifest. The backend re-chec
 
 The browser fetches one photo at a time and writes a ZIP64 archive with ZIP compression disabled (photo files are already compressed). On browsers with the File System Access API, ZIP output is streamed directly to the visitor's chosen file on disk. The browser therefore does not need to hold the gallery or the completed ZIP in RAM. Safari and Firefox use a streamed backend ZIP for public gallery delivery links. The separate owner-preview ZIP flow still has a 96 MB in-memory fallback when a direct-to-disk save picker is unavailable; published mobile galleries have a native backend ZIP fallback too.
 
-Single-photo requests redirect directly to the signed file URL rather than creating a ZIP. Old backend download URLs remain compatible and redirect to the frontend download page.
+New single-photo requests return a short-lived signed original-file attachment URL directly. Open galleries do not require email; gallery email access, contact-only downloads and per-email limits still require a valid email, and enabled PINs still apply. Single-photo email tracking uses an already-provided address and does not itself prompt or send an email. Explicit restricted-size settings still apply. Old backend download URLs remain compatible and redirect to the frontend download page.
 
 ## Production environment
 

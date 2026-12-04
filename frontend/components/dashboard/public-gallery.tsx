@@ -1,8 +1,9 @@
 "use client";
 
 import { promptAction } from "@/lib/app-dialog";
-import { startGalleryDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
-import { downloadClientFile, downloadClientZip, reserveClientZipDestination } from "@/lib/client-zip-download";
+import { startGalleryDownload, startSinglePhotoDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
+import { downloadClientZip, reserveClientZipDestination } from "@/lib/client-zip-download";
+import { downloadOwnerOriginal } from "@/lib/owner-original-download";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Masonry, { ResponsiveMasonry } from "react-responsive-masonry";
 import { Camera, Check, ChevronLeft, ChevronRight, Copy, Download, Ellipsis, EyeOff, Loader2, Lock, Play, Printer, Search, Share2, ShoppingBag, Star, X } from "lucide-react";
@@ -10,6 +11,7 @@ import { Camera, Check, ChevronLeft, ChevronRight, Copy, Download, Ellipsis, Eye
 import { CoverPreview } from "@/components/dashboard/cover-designs";
 import { ScreenCaptureGuard } from "@/components/privacy/screen-capture-guard";
 import { ProgressivePhotoPreview } from "@/components/ui/progressive-photo-preview";
+import { PhotoViewerArrows } from "@/components/ui/photo-viewer-arrows";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -545,7 +547,6 @@ export function PublicGallery({
   const videoDownloadsEnabled = boolSetting(download.videoDownload);
   const galleryDownloadEnabled = download.galleryDownload !== false;
   const singlePhotoDownloadEnabled = download.singlePhotoDownload !== false;
-  const restrictedSinglePhotoDownloadSize = Boolean(download.restrictedSinglePhotoDownloadSize);
   const preferences = collection?.preferences ?? {};
   const showFilenames =
     String(preferences.filenameDisplay ?? "show").toLowerCase() !== "hide";
@@ -682,7 +683,7 @@ export function PublicGallery({
     if (pending?.type === "all") void downloadAllImages(email, pending.scope);
   };
   const ensureDownloadEmail = (pending: typeof pendingDownload, emailOverride = "") => {
-    const existing = emailOverride || savedDownloadEmail();
+    const existing = emailOverride || accessSettings?.email || savedDownloadEmail();
     if (!existing.trim() || !existing.includes("@")) {
       openDownloadEmail(pending);
       return "";
@@ -704,6 +705,7 @@ export function PublicGallery({
         setId: scope === "set" ? activeSetId : undefined,
         imageIds,
         pin: accessPin || undefined,
+        downloadPin: enteredPin || undefined,
       }),
     }).catch(() => null);
     const payload = response ? await response.json().catch(() => null) : null;
@@ -713,32 +715,45 @@ export function PublicGallery({
   const downloadPhoto = async (photo: PublicImage, index = 0, emailOverride = "") => {
     if (!canDownloadMedia(photo)) return;
     if (ownerPreview) {
-      const downloadSource = restrictedSinglePhotoDownloadSize
-        ? imageSrc(photo.thumbnailUrl || photo.url)
-        : imageSrc(photo.url);
-      void downloadClientFile({
-        url: downloadSource,
-        name: photo.originalName || `photo-${index + 1}`,
-        sizeBytes: photo.sizeBytes,
-      }).catch((error) => setShareNotice(error instanceof Error ? error.message : "Download failed"));
-      onDownload();
+      if (!collection?._id || !isPersistedImageId(photo._id)) {
+        setShareNotice("This photo is not ready for download yet");
+        return;
+      }
+      try {
+        await downloadOwnerOriginal(collection._id, photo._id);
+        onDownload();
+      } catch (error) {
+        setShareNotice(error instanceof Error ? error.message : "Original download failed");
+      }
       return;
     }
-    const email = ensureDownloadEmail({ type: "single", photo, index }, emailOverride);
-    if (!email) return;
+    // The email-tracking toggle is not a gallery access requirement.
+    const requiresEmail = Boolean(accessSettings?.emailRequired) ||
+      (!accessSettings?.pinRequired && emailRegistrationEnabled) ||
+      boolSetting(download.restrictDownloads) ||
+      (boolSetting(download.limitDownloads) && maxDownloads > 0);
+    const knownEmail = emailOverride || accessSettings?.email ||
+      (visitorEmailSaved ? visitorEmail : "") || downloadEmail;
+    const email = requiresEmail
+      ? ensureDownloadEmail({ type: "single", photo, index }, knownEmail)
+      : boolSetting(download.singlePhotoDownloadEmailTracking) ? knownEmail : "";
+    if (requiresEmail && !email) return;
     if (!isPersistedImageId(photo._id)) {
       setShareNotice("This photo is not ready for download yet");
       return;
     }
-    const downloadTab = openGalleryDownloadTab();
     try {
       const result = await requestDownloadDelivery(email, "single", [photo._id]);
-      setReadyDownloadUrl(result?.downloadUrl || "");
-      startGalleryDownload(result?.downloadUrl, downloadTab);
+      if (result?.directDownload) {
+        startSinglePhotoDownload(result.downloadUrl, result.filename);
+      } else {
+        // Compatibility with older backends during deployment.
+        setReadyDownloadUrl(result?.downloadUrl || "");
+        startGalleryDownload(result?.downloadUrl);
+      }
       setShareNotice(galleryDownloadNotice(result?.emailStatus));
       onDownload();
     } catch (error) {
-      closeGalleryDownloadTab(downloadTab);
       setShareNotice(error instanceof Error ? error.message : "Download request failed");
     }
   };
@@ -2064,13 +2079,23 @@ export function PublicGallery({
       </Dialog>
 
       {activeImage && (
-        <div className="fixed inset-0 z-50 isolate flex items-center justify-center overflow-hidden bg-black px-2 pb-4 pt-16 sm:p-4" role="dialog" aria-modal="true" aria-label={`Preview ${displayFilename(activeImage) || "photo"}`}>
+        <div className="fixed inset-0 z-50 isolate flex items-center justify-center overflow-hidden bg-black px-2 pb-4 pt-16 sm:p-4" role="dialog" data-photo-viewer aria-modal="true" aria-label={`Preview ${displayFilename(activeImage) || "photo"}`}>
           <button className="polished-icon-button absolute left-3 top-3 z-30 sm:left-5 sm:top-5" onClick={() => setActiveImage(null)} aria-label="Back to gallery" title="Back">
             <ChevronLeft className="size-5" />
           </button>
+          <PhotoViewerArrows
+            key={activeSetId}
+            items={visibleImages}
+            activeId={activeImage._id}
+            onSelect={setActiveImage}
+            hasMore={canLoadMoreImages}
+            loadingMore={imagesLoadingMore}
+            loadMore={() => loadMoreImages(activeSetId)}
+            keyboardEnabled={!downloadEmailOpen && !pinDialogOpen && !shareTarget && !downloadScopeOpen && !popupOpen && !faceSheetOpen}
+          />
           {photoOptions(activeImage, Math.max(0, visibleImages.findIndex((photo) => photo._id === activeImage._id)))}
           {isVideo(activeImage) ? (
-            <video src={imageSrc(activeImage.url)} className="relative z-0 max-h-full max-w-full object-contain" controls autoPlay />
+            <video key={activeImage._id} src={imageSrc(activeImage.url)} className="relative z-0 max-h-full max-w-full object-contain" controls autoPlay />
           ) : (
             <ProgressivePhotoPreview
               key={activeImage._id}

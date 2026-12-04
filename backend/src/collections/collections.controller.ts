@@ -216,6 +216,7 @@ export class PublicCollectionsController {
       setId?: string;
       imageIds?: string[];
       pin?: string;
+      downloadPin?: string;
     },
     @Query('siteSlug') siteSlug?: string,
   ) {
@@ -649,6 +650,17 @@ export class CollectionsController {
       setId,
     );
     return { data };
+  }
+
+  @Get(':id/images/:imageId/original-download')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  async ownerOriginalDownload(
+    @Param('id') id: string,
+    @Param('imageId') imageId: string,
+    @Req() req: ExpressRequest,
+  ) {
+    return { data: await this.collectionsService.ownerOriginalDownload(req.user.id, id, imageId) };
   }
 
   @Get(':id/images/:imageId/metadata')

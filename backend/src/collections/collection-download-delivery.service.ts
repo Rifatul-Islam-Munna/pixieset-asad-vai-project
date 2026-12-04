@@ -8,6 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Interval } from '@nestjs/schedule';
 import { Model, Types } from 'mongoose';
 import { MinioService } from 'src/lib/minio.service';
+import { resolveCollectionDownloadSource } from './collection-download-source';
 
 import { BrandingEmailService } from 'src/mail/branding-email.service';
 import { DashboardSetting, DashboardSettingDocument, DashboardSettingType } from 'src/settings/entities/dashboard-setting.entity';
@@ -30,6 +31,7 @@ type DownloadRequest = {
   setId?: string;
   imageIds?: string[];
   pin?: string;
+  downloadPin?: string;
 };
 
 @Injectable()
@@ -56,17 +58,57 @@ export class CollectionDownloadDeliveryService {
 
   async request(identifier: string, body: DownloadRequest, siteSlug?: string) {
     const email = this.cleanEmail(body.email);
-    if (!email) throw new BadRequestException('Enter a valid email address for the download link');
     const scope = this.scope(body.scope);
     const collection = await this.findPublicCollection(identifier, siteSlug);
     const owner = await this.userModel.findById(collection.userId).select('planFeatures').lean();
     if (!owner?.planFeatures?.downloads) throw new BadRequestException('Downloads are not available on this plan');
 
     const settings = await this.downloadAndAccessSettings(collection);
+    const download = settings.download;
+    const needsEmail = scope !== 'single' ||
+      (!this.bool(settings.access?.pinEnabled) && this.bool(settings.general?.emailRegistration)) ||
+      this.bool(download.restrictDownloads) ||
+      (this.bool(download.limitDownloads) && Number(download.limitPinUsage) > 0);
+    if (needsEmail && !email) {
+      throw new BadRequestException('Enter a valid email address for this download');
+    }
     this.assertGalleryAccess(collection, settings, email, body.pin);
+    if (this.bool(download.downloadPin)) {
+      const supplied = String(body.downloadPin ?? '').trim();
+      if (!supplied || supplied !== String(download.downloadPinCode ?? '').trim())
+        throw new BadRequestException('A valid download PIN is required');
+    }
+    if (this.bool(download.restrictDownloads)) {
+      const allowed = this.cleanEmailList(settings.access?.allowedEmails);
+      if (!allowed.includes(email))
+        throw new BadRequestException('Downloads are restricted to gallery contacts');
+    }
     const resolvedImages = await this.resolveRequestedImages(collection, settings.download, scope, body, email);
     const images = await this.applyDownloadLimit(collection, settings.download, scope, resolvedImages, email, body);
     if (!images.length) throw new BadRequestException('No downloadable files matched this request');
+
+    // Single photos are a native attachment download, not an emailed ZIP job.
+    // Tracking uses an already-provided address only; open galleries stay anonymous.
+    if (scope === 'single') {
+      const image = images[0];
+      const source = this.imageSource(image, this.bool(download.restrictedSinglePhotoDownloadSize));
+      const downloadUrl = await this.minioService.createBrowserDownloadUrl(
+        source.reference, source.filename, 300, source.privateObject,
+      );
+      await this.recordActivity(collection,
+        needsEmail || this.bool(download.singlePhotoDownloadEmailTracking) ? email : '',
+        images, scope);
+      return {
+        status: 'ready',
+        directDownload: true,
+        downloadUrl,
+        filename: source.filename,
+        emailStatus: 'not_required',
+        fileCount: 1,
+        expiresInSeconds: 300,
+        message: 'Your photo is ready to download.',
+      };
+    }
 
     const token = randomBytes(32).toString('hex');
     const downloadUrl = this.deliveryLink(token);
@@ -79,7 +121,7 @@ export class CollectionDownloadDeliveryService {
       scope,
       setId: scope === 'set' ? String(body.setId || '') : undefined,
       imageIds: images.map((image) => String(image._id)),
-      preferThumbnails: scope === 'single' && this.bool(settings.download.restrictedSinglePhotoDownloadSize),
+      preferThumbnails: false,
       token,
       downloadUrl,
       status: 'ready',
@@ -188,7 +230,7 @@ export class CollectionDownloadDeliveryService {
         .select('imageId').lean();
       const hiddenIds = new Set(hidden.map((row) => String(row.imageId)));
       const images = await this.imageModel.find({ collectionId: job.collectionId, _id: { $in: ids } })
-        .select(`${IMAGE_FIELDS} +originalObjectKey +originalFilename metadata.imageCache.urls.small`).lean();
+        .select(`${IMAGE_FIELDS} +originalObjectKey +originalFilename metadata.imageCache.urls metadata.directUploadObjectKey metadata.storageMode`).lean();
       const byId = new Map(images.map((image) => [String(image._id), image]));
       for (const id of ids) {
         signal.throwIfAborted();
@@ -223,15 +265,7 @@ export class CollectionDownloadDeliveryService {
   }
 
   private imageSource(image: any, preferThumbnails: boolean) {
-    const filename = image.originalFilename || image.originalName || image.filename || 'photo';
-    if (!preferThumbnails && image.originalObjectKey) {
-      return { reference: image.originalObjectKey, filename, privateObject: !image.originalObjectKey.startsWith('direct/') };
-    }
-    const cachedSmall = image.metadata?.imageCache?.urls?.small;
-    const reference = preferThumbnails ? cachedSmall || image.thumbnailUrl || image.url : image.url;
-    const extension = String(reference).split(/[?#]/)[0].match(/\.(avif|webp|png|jpe?g)$/i)?.[0];
-    const downloadName = extension ? filename.replace(/\.[^.]+$/, '') + extension : filename;
-    return { reference, filename: downloadName, privateObject: false };
+    return resolveCollectionDownloadSource(image, preferThumbnails);
   }
 
   async manifest(token: string, offsetValue = 0, limitValue = 50) {
@@ -248,7 +282,7 @@ export class CollectionDownloadDeliveryService {
         status: 'approved',
       }).select('imageId').lean(),
       this.imageModel.find({ collectionId: job.collectionId, _id: { $in: ids } })
-        .select(`${IMAGE_FIELDS} +originalObjectKey +originalFilename +originalMimeType +originalSizeBytes metadata.imageCache.urls.small`)
+        .select(`${IMAGE_FIELDS} +originalObjectKey +originalFilename +originalMimeType +originalSizeBytes metadata.imageCache.urls metadata.directUploadObjectKey metadata.storageMode`)
         .lean(),
     ]);
     const hiddenIds = new Set(hidden.map((row) => String(row.imageId)));
@@ -325,7 +359,7 @@ export class CollectionDownloadDeliveryService {
     const hidden = await this.privatePhotoModel.exists({ collectionId: job.collectionId, imageId, status: 'approved' });
     if (hidden) throw new NotFoundException('Photo not found');
     const image = await this.imageModel.findOne({ _id: imageId, collectionId: job.collectionId })
-      .select(`${IMAGE_FIELDS} +originalObjectKey +originalFilename metadata.imageCache.urls.small`).lean();
+      .select(`${IMAGE_FIELDS} +originalObjectKey +originalFilename metadata.imageCache.urls metadata.directUploadObjectKey metadata.storageMode`).lean();
     if (!image) throw new NotFoundException('Photo not found');
     const expiresIn = Math.floor((new Date(job.expiresAt).getTime() - Date.now()) / 1000);
     if (expiresIn < 1) throw new GoneException('This download link expired');
@@ -550,7 +584,7 @@ export class CollectionDownloadDeliveryService {
       const image = await this.imageModel.findOne({
         _id: validRequestedIds[0], collectionId,
         ...(hiddenIds.length ? { _id: { $eq: validRequestedIds[0], $nin: hiddenIds } } : {}),
-      }).select(IMAGE_FIELDS).lean();
+      }).select(IMAGE_FIELDS + ' +originalObjectKey +originalFilename metadata.directUploadObjectKey metadata.storageMode metadata.imageCache.urls').lean();
       if (!image) throw new NotFoundException('Photo not found');
       const allowed = image.mediaType === 'video'
         ? this.bool(download.videoDownload)

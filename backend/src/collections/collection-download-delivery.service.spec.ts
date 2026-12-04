@@ -116,6 +116,80 @@ describe('browser-side gallery downloads', () => {
     expect(service.deliveryModel.create.mock.calls[0][0].downloadUrl).toBe(result.downloadUrl);
   });
 
+  function singleRequestFixture(downloadOverrides: Record<string, unknown> = {}, general: Record<string, unknown> = {}, access: Record<string, unknown> = {}) {
+    const { service, image } = fixture();
+    const collection = { _id: imageId, userId: 'owner', name: 'Gallery' };
+    service.findPublicCollection = jest.fn().mockResolvedValue(collection);
+    service.userModel = { findById: () => query({ planFeatures: { downloads: true } }) };
+    service.downloadAndAccessSettings = jest.fn().mockResolvedValue({
+      general, access,
+      download: { photoDownload: true, singlePhotoDownload: true, singlePhotoDownloadEmailTracking: true, ...downloadOverrides },
+    });
+    service.activityModel = {
+      bulkWrite: jest.fn().mockResolvedValue({}),
+      aggregate: jest.fn().mockResolvedValue([]),
+    };
+    service.deliveryModel.create = jest.fn();
+    image.url = 'https://storage.test/cached.avif';
+    return { service, body: { scope: 'single' as const, imageIds: [imageId] } };
+  }
+
+  it('downloads an original anonymously even when the legacy email tracking default is enabled', async () => {
+    const { service, body } = singleRequestFixture();
+    const result = await service.request('gallery', body);
+    expect(result).toMatchObject({
+      directDownload: true, downloadUrl: 'https://storage.test/signed',
+      filename: 'photo.jpg', emailStatus: 'not_required',
+    });
+    expect(service.minioService.createBrowserDownloadUrl).toHaveBeenCalledWith(
+      'private-direct/owner/photo.jpg', 'photo.jpg', 300, true,
+    );
+    expect(service.deliveryModel.create).not.toHaveBeenCalled();
+    expect(service.brandingEmailService.sendBranded).not.toHaveBeenCalled();
+    expect(service.activityModel.bulkWrite.mock.calls[0][0][0].updateOne.filter.email).toBe('');
+  });
+
+  it('does not require a second email for an already authorized gallery visitor', async () => {
+    const { service, body } = singleRequestFixture({}, { emailRegistration: true }, { allowedEmails: ['visitor@test.dev'] });
+    await expect(service.request('gallery', body)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.request('gallery', { ...body, email: 'other@test.dev' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(service.minioService.createBrowserDownloadUrl).not.toHaveBeenCalled();
+    await expect(service.request('gallery', { ...body, email: 'visitor@test.dev' })).resolves.toMatchObject({ directDownload: true });
+  });
+
+  it('does not require email for a PIN-only gallery, but verifies both PINs', async () => {
+    const { service, body } = singleRequestFixture({ downloadPin: true, downloadPinCode: '2468' }, {}, { pinEnabled: true, pinCode: '1357' });
+    await expect(service.request('gallery', { ...body, pin: '1357' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.request('gallery', { ...body, downloadPin: '2468' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(service.minioService.createBrowserDownloadUrl).not.toHaveBeenCalled();
+    await expect(service.request('gallery', { ...body, pin: '1357', downloadPin: '2468' })).resolves.toMatchObject({ directDownload: true });
+  });
+
+  it('still requires an assigned contact for contact-restricted downloads', async () => {
+    const { service, body } = singleRequestFixture({ restrictDownloads: true }, {}, { allowedEmails: ['contact@test.dev'] });
+    await expect(service.request('gallery', body)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.request('gallery', { ...body, email: 'other@test.dev' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(service.minioService.createBrowserDownloadUrl).not.toHaveBeenCalled();
+    await expect(service.request('gallery', { ...body, email: 'contact@test.dev' })).resolves.toMatchObject({ directDownload: true });
+  });
+
+  it('does not bypass the per-email download limit or disabled download settings', async () => {
+    const { service, body } = singleRequestFixture({ limitDownloads: true, limitPinUsage: '1' });
+    await expect(service.request('gallery', body)).rejects.toBeInstanceOf(BadRequestException);
+    service.activityModel.aggregate.mockResolvedValue([{ total: 1 }]);
+    await expect(service.request('gallery', { ...body, email: 'visitor@test.dev' })).rejects.toBeInstanceOf(BadRequestException);
+    const disabled = singleRequestFixture({ singlePhotoDownload: false });
+    await expect(disabled.service.request('gallery', disabled.body)).rejects.toBeInstanceOf(BadRequestException);
+    expect(service.minioService.createBrowserDownloadUrl).not.toHaveBeenCalled();
+    expect(disabled.service.minioService.createBrowserDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('continues requiring an email for bulk ZIP delivery', async () => {
+    const { service } = singleRequestFixture();
+    await expect(service.request('gallery', { scope: 'all' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(service.deliveryModel.create).not.toHaveBeenCalled();
+  });
+
   it('redirects old backend download links to the frontend page without streaming a server ZIP', async () => {
     const { service } = fixture();
     const res = response();
@@ -255,6 +329,43 @@ describe('browser-side gallery downloads', () => {
     expect(args[2]).toBeGreaterThan(86390);
     expect(args[2]).toBeLessThanOrEqual(86400);
     expect(args[3]).toBe(true);
+  });
+
+  it('recovers a missing original key from legacy direct-upload metadata instead of downloading the cached preview', async () => {
+    const { service, job } = fixture();
+    job.scope = 'single';
+    const image = {
+      _id: imageId,
+      originalName: 'camera.jpg',
+      url: 'https://storage.test/view.avif',
+      metadata: {
+        storageMode: 'original-imagor',
+        directUploadObjectKey: 'private-direct/owner/camera.jpg',
+        imageCache: { urls: { view: 'https://storage.test/view.avif' } },
+      },
+    };
+    service.imageModel.findOne.mockReturnValue(query(image));
+    service.imageModel.find.mockReturnValue(query([image]));
+    await service.fileLink(token, imageId);
+    await service.manifest(token);
+    expect(service.minioService.createBrowserDownloadUrl).toHaveBeenCalledTimes(2);
+    for (const args of service.minioService.createBrowserDownloadUrl.mock.calls) {
+      expect(args[0]).toBe('private-direct/owner/camera.jpg');
+      expect(args[1]).toBe('camera.jpg');
+      expect(args[3]).toBe(true);
+    }
+  });
+
+  it('never silently downloads a known cached derivative when the original reference is missing', async () => {
+    const { service, job } = fixture();
+    job.scope = 'single';
+    service.imageModel.findOne.mockReturnValue(query({
+      originalName: 'camera.jpg',
+      url: 'https://storage.test/view.avif',
+      metadata: { storageMode: 'original-imagor' },
+    }));
+    await expect(service.fileLink(token, imageId)).rejects.toBeInstanceOf(NotFoundException);
+    expect(service.minioService.createBrowserDownloadUrl).not.toHaveBeenCalled();
   });
 
   it('keeps restricted single-photo downloads on the small cached variant', async () => {

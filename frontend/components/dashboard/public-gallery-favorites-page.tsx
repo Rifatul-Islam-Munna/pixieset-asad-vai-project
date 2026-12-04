@@ -1,7 +1,7 @@
 "use client";
 
 import { promptAction } from "@/lib/app-dialog";
-import { startGalleryDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
+import { startGalleryDownload, startSinglePhotoDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -36,7 +36,12 @@ type FavoritePageCollection = {
   coverImage?: string;
   eventDate?: string;
   images?: FavoritePageImage[];
-  settings?: { general?: { language?: string }; favorite?: { autoShareToPrintShop?: boolean } };
+  settings?: {
+    general?: { language?: string; emailRegistration?: boolean | string };
+    favorite?: { autoShareToPrintShop?: boolean };
+    access?: { emailRequired?: boolean; pinRequired?: boolean; email?: string };
+    download?: { downloadPin?: boolean | string; restrictDownloads?: boolean | string; limitDownloads?: boolean | string; limitPinUsage?: string | number; singlePhotoDownloadEmailTracking?: boolean | string };
+  };
 };
 
 type StoredFavorites = {
@@ -156,14 +161,28 @@ export function PublicGalleryFavoritesPage({
   };
 
   const requestDownload = async (scope: "single" | "favorites", imageIds: string[]) => {
-    const clientEmail = await ensureDownloadEmail();
-    if (!clientEmail) return null;
+    const settings = collection.settings;
+    const enabled = (value: unknown) => value === true || ["true", "1", "yes", "on", "enabled"].includes(String(value ?? "").toLowerCase());
+    const requiresEmail = scope === "favorites" || settings?.access?.emailRequired ||
+      (!settings?.access?.pinRequired && enabled(settings?.general?.emailRegistration)) ||
+      enabled(settings?.download?.restrictDownloads) ||
+      (enabled(settings?.download?.limitDownloads) && Number(settings?.download?.limitPinUsage) > 0);
+    const accessEmail = settings?.access?.email || window.localStorage.getItem("collection-access-email:" + galary) || "";
+    const clientEmail = requiresEmail
+      ? accessEmail || await ensureDownloadEmail()
+      : enabled(settings?.download?.singlePhotoDownloadEmailTracking) ? email : "";
+    if (requiresEmail && !clientEmail) return null;
+    let downloadPin = "";
+    if (enabled(settings?.download?.downloadPin)) {
+      downloadPin = (await promptAction("Enter the download PIN", ""))?.trim() || "";
+      if (!downloadPin) return null;
+    }
     const apiBase = process.env.NEXT_PUBLIC_BASE_URL || "https://ai-photo-book-moment-backend.wrtsxa.easypanel.host";
     const pin = window.sessionStorage.getItem(`collection-access-pin:${galary}`) || "";
     const response = await fetch(`${apiBase}/public/collections/${encodeURIComponent(collection.slug || galary)}/download-request?siteSlug=${encodeURIComponent(name)}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: clientEmail, scope, imageIds, pin: pin || undefined }),
+      body: JSON.stringify({ email: clientEmail, scope, imageIds, pin: pin || undefined, downloadPin: downloadPin || undefined }),
       cache: "no-store",
     }).catch(() => null);
     const payload = response ? await response.json().catch(() => null) : null;
@@ -175,18 +194,17 @@ export function PublicGalleryFavoritesPage({
     void _index;
     if (zipBusy) return;
     setZipBusy(true);
-    const downloadTab = openGalleryDownloadTab();
     try {
       const data = await requestDownload("single", [image._id]);
-      if (!data) {
-        closeGalleryDownloadTab(downloadTab);
-        return;
+      if (!data) return;
+      if (data.directDownload) {
+        startSinglePhotoDownload(data.downloadUrl, data.filename);
+      } else {
+        setReadyDownloadUrl(data.downloadUrl || "");
+        startGalleryDownload(data.downloadUrl);
       }
-      setReadyDownloadUrl(data.downloadUrl || "");
-      startGalleryDownload(data.downloadUrl, downloadTab);
       setNotice(galleryDownloadNotice(data.emailStatus));
     } catch (error) {
-      closeGalleryDownloadTab(downloadTab);
       setNotice(error instanceof Error ? error.message : "Download request failed");
     } finally {
       setZipBusy(false);

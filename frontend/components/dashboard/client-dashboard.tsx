@@ -23,6 +23,8 @@ import UnderlineExtension from "@tiptap/extension-underline";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { toast } from "sonner";
+import { downloadOwnerOriginal } from "@/lib/owner-original-download";
+import { PhotoViewerArrows } from "@/components/ui/photo-viewer-arrows";
 import { customerFacingStorageMessage } from "@/lib/customer-facing-storage-message";
 import { resolveCoverSmallTitle } from "@/lib/cover-small-title";
 import { ReactSortable } from "react-sortablejs";
@@ -4237,10 +4239,11 @@ function FavoriteCollectionsPanel() {
         open={Boolean(previewImage)}
         onOpenChange={(open) => !open && setPreviewImage(null)}
       >
-        <DialogContent className="max-h-[94dvh] overflow-y-auto rounded-none border-0 p-0 sm:max-w-[92vw]">
+        <DialogContent data-photo-viewer className="max-h-[94dvh] overflow-y-auto rounded-none border-0 p-0 sm:max-w-[92vw]">
           {previewImage && (
             <div className="grid bg-white lg:grid-cols-[minmax(0,1fr)_320px]">
-              <div className="flex min-h-[62dvh] items-center justify-center bg-[#111] p-4 lg:min-h-[86dvh]">
+              <div className="relative flex min-h-[62dvh] items-center justify-center bg-[#111] p-4 lg:min-h-[86dvh]">
+                <PhotoViewerArrows items={photoFavorites} activeId={previewImage._id} onSelect={setPreviewImage} />
                 <img
                   src={imageSrc(previewImage.url)}
                   alt={collectionImageCaption(previewImage)}
@@ -4662,7 +4665,7 @@ function LibraryPanel({ onNewCollection }: { onNewCollection: () => void }) {
         open={Boolean(previewImage)}
         onOpenChange={(open) => !open && setPreviewImage(null)}
       >
-        <DialogContent className="max-h-[92dvh] overflow-y-auto rounded-none sm:max-w-[92vw]">
+        <DialogContent data-photo-viewer className="max-h-[92dvh] overflow-y-auto rounded-none sm:max-w-[92vw]">
           <DialogHeader>
             <DialogTitle>View Image</DialogTitle>
             <DialogDescription>
@@ -4679,7 +4682,8 @@ function LibraryPanel({ onNewCollection }: { onNewCollection: () => void }) {
                   <span className="shrink-0">{imagePixelSize(previewImage)}</span>
                 )}
               </div>
-              <div className="flex h-[58dvh] min-h-64 items-center justify-center overflow-hidden bg-[#f3f3f3] sm:h-[68dvh] sm:min-h-80">
+              <div className="relative flex h-[58dvh] min-h-64 items-center justify-center overflow-hidden bg-[#f3f3f3] sm:h-[68dvh] sm:min-h-80">
+                <PhotoViewerArrows items={visiblePhotos} activeId={previewImage._id} onSelect={setPreviewImage} />
                 <ProgressivePhotoPreview
                   key={previewImage._id}
                   src={imageSrc(previewImage.url)}
@@ -7889,7 +7893,10 @@ function PresetDownloadPanel({
                     })
                   }
                 />
-                Single Photo Download Email Tracking
+                <span>
+                  Single Photo Download Email Tracking
+                  <span className="mt-1 block text-xs text-[#666]">Track an email when already provided. Open galleries never require email just for a single photo.</span>
+                </span>
               </label>
               <label
                 className={cn(
@@ -14890,12 +14897,9 @@ function CollectionDetailView({
     toast.success("Filename copied");
   };
   const downloadImageFile = (image: CollectionImageRecord) => {
-    const link = document.createElement("a");
-    link.href = imageSrc(image.url);
-    link.download = image.originalName || "image";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    void downloadOwnerOriginal(collectionId, image._id).catch((error) =>
+      toast.error(error instanceof Error ? error.message : "Original download failed"),
+    );
   };
   const loadMoreCollectionImages = async () => {
     if (!collectionId || imagesLoadingMore || !imagesHasMore) return;
@@ -18441,7 +18445,7 @@ function CollectionDetailView({
                   </DialogContent>
                 </Dialog>
                 <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-                  <DialogContent className="max-h-[92dvh] overflow-y-auto rounded-none sm:max-w-[92vw]">
+                  <DialogContent data-photo-viewer className="max-h-[92dvh] overflow-y-auto rounded-none sm:max-w-[92vw]">
                     <DialogHeader>
                       <DialogTitle>View Image</DialogTitle>
                       <DialogDescription>
@@ -18458,7 +18462,19 @@ function CollectionDetailView({
                             <span className="shrink-0">{imagePixelSize(activeImage)}</span>
                           )}
                         </div>
-                        <div className="flex h-[58dvh] min-h-64 items-center justify-center overflow-hidden bg-[#f3f3f3] sm:h-[68dvh] sm:min-h-80">
+                        <div className="relative flex h-[58dvh] min-h-64 items-center justify-center overflow-hidden bg-[#f3f3f3] sm:h-[68dvh] sm:min-h-80">
+                          <PhotoViewerArrows
+                            key={activeSetId}
+                            items={displayedSetImages}
+                            activeId={activeImage._id}
+                            onSelect={(image) => setActiveImageId(image._id)}
+                            hasMore={activeSetImagesHasMore}
+                            loadingMore={activeSetImagesLoadingMore}
+                            loadMore={() => loadMoreActiveSetImages(activeSetId)}
+                          />
+                          {activeImage.mediaType === "video" ? (
+                            <video key={activeImage._id} src={imageSrc(activeImage.url)} className="max-h-full max-w-full object-contain" controls autoPlay />
+                          ) : (
                           <ProgressivePhotoPreview
                             key={activeImage._id}
                             src={imageSrc(activeImage.url)}
@@ -18476,6 +18492,7 @@ function CollectionDetailView({
                             theme="light"
                             className="h-full w-full"
                             />
+                          )}
                         </div>
                       </div>
                     )}

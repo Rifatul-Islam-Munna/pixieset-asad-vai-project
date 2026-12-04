@@ -20,6 +20,7 @@ import type { MobileGalleryApp, MobileGalleryImage, MobileGalleryProfile } from 
 import { ScreenCaptureGuard } from "@/components/privacy/screen-capture-guard";
 import { downloadClientZip, reserveClientZipDestination } from "@/lib/client-zip-download";
 import { FallbackImage } from "@/components/ui/fallback-image";
+import { PhotoViewerArrows } from "@/components/ui/photo-viewer-arrows";
 import { MobileGalleryCover, mobileGalleryThemes } from "./mobile-gallery-cover";
 
 type DeferredPrompt = Event & {
@@ -514,12 +515,21 @@ export function MobileGalleryPublic({
       </nav>
 
       {activeImage && (
-        <div className={`${embedded ? "absolute" : "fixed"} inset-0 z-50 flex items-center justify-center bg-black/90 p-4`}>
+        <div className={`${embedded ? "absolute" : "fixed"} inset-0 z-50 flex items-center justify-center bg-black/90 p-4`} role="dialog" data-photo-viewer aria-modal="true" aria-label="Photo preview">
           <button type="button" onClick={() => setActiveImage(null)} className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white"><X className="size-6" /></button>
+          <PhotoViewerArrows
+            items={visibleImages}
+            activeId={activeImage._id}
+            onSelect={setActiveImage}
+            hasMore={tab === "home" && imagesHasMore}
+            loadingMore={imagesLoadingMore}
+            loadMore={loadMoreImages}
+            keyboardEnabled={!installOpen}
+          />
           {isVideo(activeImage) ? (
-            <video src={activeImage.url} className="max-h-[82vh] max-w-full object-contain" controls autoPlay />
+            <video key={activeImage._id} src={activeImage.url} className="max-h-[82vh] max-w-full object-contain" controls autoPlay />
           ) : (
-            <FallbackImage src={activeImage.url} fallbackSrc={activeImage.thumbnailUrl} alt={activeImage.originalName || "Photo"} className="max-h-[82vh] max-w-full object-contain" />
+            <FallbackImage key={activeImage._id} src={activeImage.url} fallbackSrc={activeImage.thumbnailUrl} alt={activeImage.originalName || "Photo"} className="max-h-[82vh] max-w-full object-contain" />
           )}
           <div className="absolute bottom-6 flex gap-3">
             <button type="button" onClick={() => toggleFavorite(activeImage._id)} className="rounded-full bg-white p-3 text-black"><Heart className={`size-5 ${favorites.includes(activeImage._id) ? "fill-red-500 text-red-500" : ""}`} /></button>

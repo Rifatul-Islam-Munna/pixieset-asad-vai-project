@@ -50,6 +50,7 @@ import {
   HomepageDocument,
 } from 'src/homepage/entities/homepage.entity';
 import { CreateCollectionDto } from './dto/create-collection.dto';
+import { resolveCollectionDownloadSource } from './collection-download-source';
 import { applyStudioCoverTitle, needsStudioCoverTitle } from './collection-cover-small-title';
 import { UpdateCollectionDto } from './dto/update-collection.dto';
 import { Collection, CollectionDocument } from './entities/collection.entity';
@@ -1039,6 +1040,25 @@ export class CollectionsService implements OnModuleInit {
     }
 
     return this.findImagesPage(query, limit, offset);
+  }
+
+  /** Owner-only original file download, independent of preview derivatives. */
+  async ownerOriginalDownload(userId: string, collectionId: string, imageId: string) {
+    if (!Types.ObjectId.isValid(collectionId) || !Types.ObjectId.isValid(imageId))
+      throw new NotFoundException('Photo not found');
+    const collection = await this.collectionModel
+      .findOne({ _id: collectionId, userId }).select('_id').lean();
+    if (!collection) throw new NotFoundException('Collection not found');
+    const image = await this.imageModel
+      .findOne({ _id: imageId, collectionId })
+      .select('url originalName filename +originalObjectKey +originalFilename metadata.directUploadObjectKey metadata.storageMode metadata.imageCache.urls')
+      .lean();
+    if (!image) throw new NotFoundException('Photo not found');
+    const source = resolveCollectionDownloadSource(image);
+    const url = await this.minioService.createBrowserDownloadUrl(
+      source.reference, source.filename, 300, source.privateObject,
+    );
+    return { url, name: source.filename };
   }
 
   async findImageMetadata(userId: string, collectionId: string, imageId: string) {
