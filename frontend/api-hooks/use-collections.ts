@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import type { FaceIndexProgress } from "@/lib/face-index-progress";
+import { validFaceIndexProgress, type FaceIndexProgress } from "@/lib/face-index-progress";
 import { customerFacingStorageMessage } from "@/lib/customer-facing-storage-message";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
@@ -343,11 +343,16 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
   const faceReindexStatusQuery = useQuery({
     enabled: Boolean(collectionId) && includeFaceReindexStatus,
     queryKey: ["collections", collectionId, "face-reindex-status"],
-    queryFn: () => GetRequestNormal<ListResponse<FaceIndexProgress & {
-      completedAt?: string;
-      nextAllowedAt: string | null;
-      cooldownMinutes: number;
-    }>>("/collections/" + encodeURIComponent(collectionId || "") + "/face-reindex-status"),
+    queryFn: async () => {
+      const id = collectionId || "";
+      const response = await GetRequestNormal<ListResponse<FaceIndexProgress & {
+        completedAt?: string;
+        nextAllowedAt: string | null;
+        cooldownMinutes: number;
+      }>>("/collections/" + encodeURIComponent(id) + "/face-reindex-status", 0);
+      if (!validFaceIndexProgress(response?.data, id)) throw new Error("Invalid collection indexing progress");
+      return response;
+    },
     refetchInterval: (query) => query.state.data?.data?.indexing ? 2000 : 3000,
     refetchOnWindowFocus: true,
     refetchIntervalInBackground: false,

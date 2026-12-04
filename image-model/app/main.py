@@ -9,7 +9,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request as UrlRequest, urlopen
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +22,7 @@ os.environ.setdefault("ORT_NUM_THREADS", "3")
 import cv2
 import numpy as np
 import onnxruntime as ort
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, status
 from PIL import Image, ImageOps
 from pydantic import BaseModel
 from insightface.app import FaceAnalysis
@@ -30,6 +30,7 @@ from insightface.utils import face_align
 
 from .model_precision import configure_model_precision
 from .face_quality import assess_face
+from .scan_cancellation import ScanCancelled, ScanRegistry, ScanRegistryError, check_cancelled
 from .scan_batch import Candidate, PendingFace, effective_model_precision, embed_crops, iou, unique_detection_crops
 
 
@@ -69,6 +70,7 @@ LOGGER = logging.getLogger("uvicorn.error")
 face_apps: list[FaceAnalysis] = []
 worker_queue: asyncio.Queue[FaceAnalysis] | None = None
 request_gate: asyncio.Semaphore | None = None
+scan_registry = ScanRegistry()
 
 
 
@@ -103,18 +105,22 @@ def read_faces(
     offset_x: int = 0,
     offset_y: int = 0,
     mirrored: bool = False,
+    check=lambda: None,
 ) -> list[PendingFace]:
+    check()
     output: list[PendingFace] = []
     source_width = image.shape[1]
     # FaceAnalysis.get runs recognition separately for every detection, including
     # overlaps and mirrored copies. Detect first, then embed the retained crops.
     boxes, landmarks = app.det_model.detect(image, max_num=0, metric="default")
+    check()
     if landmarks is None:
         if len(boxes):
             raise RuntimeError("Face detector did not provide alignment landmarks")
         return output
     recognition = app.models["recognition"]
     for index, row in enumerate(boxes):
+        check()
         bbox = np.asarray(row[:4], dtype=np.float32).copy()
         kps = np.asarray(landmarks[index], dtype=np.float32).copy()
         assessed = assess_face(image, bbox, kps, float(row[4]), SETTINGS.min_face_size,
@@ -162,10 +168,11 @@ def selected_tiles(width: int, height: int) -> list[tuple[int, int, int, int]]:
     return [tiles[index] for index in sorted(set(positions.tolist()))]
 
 
-def deduplicate(candidates: list[Candidate]) -> list[Candidate]:
+def deduplicate(candidates: list[Candidate], check=lambda: None) -> list[Candidate]:
     # Faces found on the full image and overlapping tiles often appear twice.
     unique: list[Candidate] = []
     for candidate in sorted(candidates, key=lambda item: item.score, reverse=True):
+        check()
         if any(same_physical_face(candidate, accepted) for accepted in unique):
             continue
         unique.append(candidate)
@@ -198,29 +205,37 @@ def yield_cpu() -> None:
         time.sleep(SETTINGS.scan_yield_ms / 1000.0)
 
 
-def read_with_mirror(app: FaceAnalysis, image: np.ndarray, offset_x: int = 0, offset_y: int = 0, mirror: bool = True) -> list[PendingFace]:
-    candidates = read_faces(app, image, offset_x=offset_x, offset_y=offset_y)
+def read_with_mirror(app: FaceAnalysis, image: np.ndarray, offset_x: int = 0, offset_y: int = 0, mirror: bool = True, check=lambda: None) -> list[PendingFace]:
+    candidates = read_faces(app, image, offset_x=offset_x, offset_y=offset_y, check=check)
     yield_cpu()
     if SETTINGS.mirror_scan and mirror:
         mirrored = cv2.flip(image, 1)
-        candidates.extend(read_faces(app, mirrored, offset_x=offset_x, offset_y=offset_y, mirrored=True))
+        candidates.extend(read_faces(app, mirrored, offset_x=offset_x, offset_y=offset_y, mirrored=True, check=check))
         yield_cpu()
     return candidates
 
 
-def analyze_image(app: FaceAnalysis, image: np.ndarray) -> list[Candidate]:
-    candidates = read_with_mirror(app, image)
+def analyze_image(app: FaceAnalysis, image: np.ndarray, check=lambda: None) -> list[Candidate]:
+    candidates = read_with_mirror(app, image, check=check)
     image_height, image_width = image.shape[:2]
 
     # A full-image pass catches large faces. Sequential tiles keep small faces visible
     # in large group photos without trying to use more than the VPS can handle.
     if SETTINGS.group_scan and (image_width > SETTINGS.tile_size or image_height > SETTINGS.tile_size):
         for x, y, width, height in selected_tiles(image_width, image_height):
+            check()
             tile = image[y : y + height, x : x + width]
-            candidates.extend(read_with_mirror(app, tile, offset_x=x, offset_y=y, mirror=SETTINGS.tile_mirror_scan))
+            candidates.extend(read_with_mirror(app, tile, offset_x=x, offset_y=y, mirror=SETTINGS.tile_mirror_scan, check=check))
 
+    check()
     detections = unique_detection_crops(candidates)
-    return deduplicate(embed_crops(app.models["recognition"], detections, SETTINGS.recognition_batch_size, yield_cpu))
+    def batch_done():
+        check()
+        yield_cpu()
+    check()
+    result = deduplicate(embed_crops(app.models["recognition"], detections, SETTINGS.recognition_batch_size, batch_done, check), check)
+    check()
+    return result
 
 
 def candidate_response(
@@ -274,7 +289,8 @@ async def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
-def fetch_source_url(source_url: str) -> bytes:
+def fetch_source_url(source_url: str, check=lambda: None) -> bytes:
+    check()
     parsed = urlparse(source_url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise HTTPException(status_code=400, detail="A valid http(s) image URL is required")
@@ -282,7 +298,7 @@ def fetch_source_url(source_url: str) -> bytes:
         raise HTTPException(status_code=400, detail="URL credentials are not allowed")
 
     max_bytes = SETTINGS.max_upload_mb * 1024 * 1024
-    request = Request(
+    request = UrlRequest(
         source_url,
         headers={
             "User-Agent": "gallerista-face-index/1.0",
@@ -300,8 +316,16 @@ def fetch_source_url(source_url: str) -> bytes:
                     status_code=413,
                     detail=f"Source image exceeds {SETTINGS.max_upload_mb} MB limit",
                 )
-            content = response.read(max_bytes + 1)
-    except HTTPException:
+            chunks = bytearray()
+            while len(chunks) <= max_bytes:
+                check()
+                block = response.read(min(65536, max_bytes + 1 - len(chunks)))
+                if not block:
+                    break
+                chunks.extend(block)
+            content = bytes(chunks)
+            check()
+    except (HTTPException, ScanCancelled):
         raise
     except Exception as exc:
         raise HTTPException(
@@ -319,7 +343,9 @@ def fetch_source_url(source_url: str) -> bytes:
     return content
 
 
-async def analyze_content(content: bytes) -> dict[str, Any]:
+async def analyze_content(content: bytes, event=None) -> dict[str, Any]:
+    check = lambda: check_cancelled(event)
+    check()
     if not content:
         raise HTTPException(status_code=400, detail="Image file is required")
     if len(content) > SETTINGS.max_upload_mb * 1024 * 1024:
@@ -331,16 +357,19 @@ async def analyze_content(content: bytes) -> dict[str, Any]:
     started = time.perf_counter()
     image, original_width, original_height, scale_x, scale_y = await asyncio.to_thread(decode_image, content)
     decoded = time.perf_counter()
+    check()
     if worker_queue is None:
         raise HTTPException(status_code=503, detail="Face model is not ready")
 
-    worker = await worker_queue.get()
+    worker = await acquire_cancellable(worker_queue.get, event)
     inference_started = time.perf_counter()
     try:
-        candidates = await asyncio.to_thread(analyze_image, worker, image)
+        check()
+        candidates = await asyncio.to_thread(analyze_image, worker, image, check)
     finally:
         worker_queue.put_nowait(worker)
 
+    check()
     results = [
         candidate_response(candidate, original_width, original_height, scale_x, scale_y)
         for candidate in candidates
@@ -447,27 +476,76 @@ def health() -> dict[str, Any]:
     }
 
 
+async def acquire_cancellable(acquire, event):
+    while True:
+        check_cancelled(event)
+        try:
+            return await asyncio.wait_for(acquire(), timeout=0.15)
+        except asyncio.TimeoutError:
+            pass
+
+
+@asynccontextmanager
+async def scan_scope(request: Request, scan_id: str | None):
+    try:
+        with scan_registry.register(scan_id) as event:
+            async def watch_disconnect():
+                while not event.is_set():
+                    if await request.is_disconnected():
+                        event.set()
+                        break
+                    await asyncio.sleep(0.15)
+            monitor = asyncio.create_task(watch_disconnect())
+            try:
+                check_cancelled(event)
+                yield event
+            finally:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
+    except ScanCancelled as exc:
+        LOGGER.info("Face scan cancelled")
+        raise HTTPException(status_code=409, detail="Face scan cancelled") from exc
+    except ScanRegistryError as exc:
+        raise HTTPException(status_code=400, detail="Invalid or busy scan ID") from exc
+
+
+@app.post("/v1/faces/cancel/{scan_id}", dependencies=[Depends(require_api_key)])
+async def cancel_face_scan(scan_id: str):
+    try:
+        return {"cancelled": scan_registry.cancel(scan_id)}
+    except ScanRegistryError as exc:
+        raise HTTPException(status_code=400, detail="Invalid scan ID") from exc
+
+
 @app.post("/v1/faces", dependencies=[Depends(require_api_key)])
-async def faces(file: UploadFile = File(...)) -> dict[str, Any]:
+async def faces(request: Request, file: UploadFile = File(...), x_face_scan_id: str | None = Header(default=None)) -> dict[str, Any]:
     if request_gate is None:
         raise HTTPException(status_code=503, detail="Face model is not ready")
-    async with request_gate:
-        content = await file.read((SETTINGS.max_upload_mb * 1024 * 1024) + 1)
-        return await analyze_content(content)
+    async with scan_scope(request, x_face_scan_id) as event:
+        await acquire_cancellable(request_gate.acquire, event)
+        try:
+            check_cancelled(event)
+            content = await file.read((SETTINGS.max_upload_mb * 1024 * 1024) + 1)
+            return await analyze_content(content, event)
+        finally:
+            request_gate.release()
 
 
 @app.post("/v1/faces/url", dependencies=[Depends(require_api_key)])
-async def faces_from_url(payload: SourceUrlRequest) -> dict[str, Any]:
-    # Keep heavy image fetch/decode requests behind an app-level gate so health
-    # checks always remain responsive even when many face jobs arrive together.
-    # The inference queue below still controls actual model concurrency.
+async def faces_from_url(request: Request, payload: SourceUrlRequest, x_face_scan_id: str | None = Header(default=None)) -> dict[str, Any]:
     if request_gate is None:
         raise HTTPException(status_code=503, detail="Face model is not ready")
     request_started = time.perf_counter()
-    async with request_gate:
-        fetch_started = time.perf_counter()
-        content = await asyncio.to_thread(fetch_source_url, payload.url)
-        fetched = time.perf_counter()
-        result = await analyze_content(content)
-        LOGGER.info("Face URL request: gate=%.2fs sourceFetch=%.2fs bytes=%d total=%.2fs", fetch_started - request_started, fetched - fetch_started, len(content), time.perf_counter() - request_started)
-        return result
+    async with scan_scope(request, x_face_scan_id) as event:
+        await acquire_cancellable(request_gate.acquire, event)
+        try:
+            check = lambda: check_cancelled(event)
+            check()
+            fetch_started = time.perf_counter()
+            content = await asyncio.to_thread(fetch_source_url, payload.url, check)
+            fetched = time.perf_counter()
+            result = await analyze_content(content, event)
+            LOGGER.info("Face URL request: gate=%.2fs sourceFetch=%.2fs bytes=%d total=%.2fs", fetch_started - request_started, fetched - fetch_started, len(content), time.perf_counter() - request_started)
+            return result
+        finally:
+            request_gate.release()

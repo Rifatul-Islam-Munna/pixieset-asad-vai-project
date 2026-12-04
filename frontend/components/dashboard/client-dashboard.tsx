@@ -18365,7 +18365,7 @@ function CollectionDetailView({
                               advancedFaceSearchAccess.locked
                             }
                             onClick={async () => {
-                              if (faceReindexActive && !(await confirmAction("Restart this gallery's face re-index? The current scan can finish, then the gallery index will rebuild from the beginning."))) return;
+                              if (faceReindexActive && !(await confirmAction("Restart this gallery's face re-index? The current job will be cancelled and this gallery's old face index cleared before scanning from the beginning. Original photos will not be deleted."))) return;
                               try {
                                 const response = await reindexFaces.mutateAsync();
                                 void faceReindexStatusQuery.refetch();

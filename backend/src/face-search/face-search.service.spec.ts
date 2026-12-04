@@ -358,6 +358,48 @@ describe('Face-search accuracy safeguards', () => {
     expect(setup().internals.faceIndexGapMs(false)).toBe(100);
   });
 
+  it('gives a waiting manual gallery its own turn rather than selecting the oldest photo across galleries', async () => {
+    const { internals } = setup();
+    const newJob = { _id: 'new-gallery', faceReindexRequestedAt: new Date() };
+    const oldJob = { _id: 'old-gallery', faceReindexRequestedAt: new Date(0) };
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({ matchedCount: 1 });
+    const pick = jest.fn(async (ids: string[]) => ({ collectionId: ids[0] }));
+    expect(await internals.pickManualReindexImage([newJob, oldJob], pick)).toEqual({ collectionId: 'new-gallery' });
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'new-gallery', faceReindexRequestedAt: newJob.faceReindexRequestedAt }),
+      { $set: { faceIndexLastServedAt: expect.any(Date) } },
+    );
+    expect(await internals.pickManualReindexImage([oldJob, newJob], pick)).toEqual({ collectionId: 'old-gallery' });
+  });
+
+  it('rotates retry-only or superseded manual jobs and proceeds to an eligible gallery', async () => {
+    const { internals } = setup();
+    internals.collectionModel.updateOne = jest.fn()
+      .mockResolvedValueOnce({ matchedCount: 1 })
+      .mockResolvedValueOnce({ matchedCount: 0 })
+      .mockResolvedValueOnce({ matchedCount: 1 });
+    const pick = jest.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ collectionId: 'superseded' })
+      .mockResolvedValueOnce({ collectionId: 'eligible' });
+    expect(await internals.pickManualReindexImage(
+      [{ _id: 'retry' }, { _id: 'superseded' }, { _id: 'eligible' }], pick,
+    )).toEqual({ collectionId: 'eligible' });
+    expect(pick.mock.calls.map(call => call[0])).toEqual([['retry'], ['superseded'], ['eligible']]);
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a queued job as processing when durable indexed photos already exist', async () => {
+    const { internals } = setup();
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({
+      totalImages: 274, indexedImages: 3, missingImages: 271, retryingImages: 0, failedImages: 0,
+    });
+    expect(await internals.faceProgressSnapshot({ _id: galleryId, faceReindexStatus: 'queued' })).toMatchObject({
+      status: 'processing', indexedImages: 3, totalImages: 274, indexing: true,
+    });
+  });
+
   it('reserves a durable rebuild without deleting vectors on the request thread', async () => {
     const { service, internals } = setup({ FACE_REINDEX_COOLDOWN_MINUTES: '1' });
     const query = (value: any) => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(value) });
@@ -382,6 +424,103 @@ describe('Face-search accuracy safeguards', () => {
     expect(cleanup).toHaveBeenCalledWith(galleryId, true);
     expect(internals.imageModel.updateMany).toHaveBeenCalledWith({ collectionId: galleryId, mediaType: { $ne: 'video' } }, expect.objectContaining({ $unset: expect.objectContaining({ faceIndexedAt: 1, faceIndexVersion: 1 }) }));
     expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested }, { $set: { faceReindexStatus: 'queued' } });
+  });
+
+  it('cancels the previous same-gallery run when a restart is accepted but does not cancel another gallery', async () => {
+    const { service, internals } = setup({ FACE_REINDEX_COOLDOWN_MINUTES: '0' });
+    const query = (value: any) => ({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(value) });
+    internals.collectionModel.findOne = jest.fn().mockReturnValue(query({ _id: galleryId, userId: 'owner-a', faceReindexRunId: 'old-run', faceReindexStatus: 'processing' }));
+    internals.collectionModel.findOneAndUpdate = jest.fn().mockReturnValue(query({ _id: galleryId }));
+    internals.imageModel.countDocuments = jest.fn().mockResolvedValue(100);
+    const cancel = jest.fn();
+    internals.activeFaceScan = { collectionId: galleryId, runId: 'old-run', cancel };
+    const result = await service.requestCollectionFaceReindex('owner-a', galleryId);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: 'preparing', indexedImages: 0, totalImages: 100 });
+    expect(internals.collectionModel.findOneAndUpdate.mock.calls[0][1].$set.faceReindexRunId).not.toBe('old-run');
+    internals.activeFaceScan = { collectionId: 'other-gallery', runId: 'old-run', cancel };
+    await service.requestCollectionFaceReindex('owner-a', galleryId);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    internals.activeFaceScan = { collectionId: galleryId, runId: 'newer-run', cancel };
+    internals.cancelSupersededScan(galleryId, 'old-run');
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('detects a restart reserved on another API process and aborts the running scan', async () => {
+    jest.useFakeTimers();
+    try {
+      const { internals } = setup();
+      let revision = { faceReindexStatus: 'processing', faceReindexRunId: 'old-run' };
+      internals.collectionModel.findOne = jest.fn(() => ({
+        select: jest.fn().mockReturnThis(), maxTimeMS: jest.fn().mockReturnThis(),
+        lean: jest.fn(async () => revision),
+      }));
+      const cancelRemote = jest.spyOn(internals, 'cancelImageModelScan').mockResolvedValue(undefined);
+      const started = jest.fn();
+      jest.spyOn(internals, 'indexImageNow').mockImplementation((_image: any, scan: any) => {
+        started();
+        return new Promise((_resolve, reject) => scan.signal.addEventListener('abort', () => reject(scan.signal.reason), { once: true }));
+      });
+      const pending = internals.runQueuedFaceIndex({ _id: 'photo', collectionId: galleryId }, true);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(started).toHaveBeenCalledTimes(1);
+      revision = { faceReindexStatus: 'preparing', faceReindexRunId: 'new-run' };
+      await jest.advanceTimersByTimeAsync(500);
+      await expect(pending).resolves.toBe(0);
+      expect(cancelRemote).toHaveBeenCalledTimes(1);
+      expect(internals.activeFaceScan).toBeUndefined();
+      expect(internals.nextFaceIndexAt).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('discards cancelled inference without persisting vectors, progress, or a failed attempt', async () => {
+    const { internals, imageModel } = setup();
+    const controller = new AbortController();
+    const scan = { signal: controller.signal, scanId: 'scan', check: async () => controller.signal.throwIfAborted() };
+    jest.spyOn(internals, 'extractFacesFromImageUrl').mockImplementation(async () => {
+      controller.abort(new Error('superseded'));
+      return [{ vector: basis(), box }];
+    });
+    const cleanup = jest.spyOn(internals, 'deleteImageFaces').mockResolvedValue(undefined);
+    const assign = jest.spyOn(internals, 'assignPersonIds');
+    await expect(internals.indexImageNow({ _id: 'photo', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/photo.jpg' }, scan)).rejects.toThrow('superseded');
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(imageModel.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('does not write vectors or progress if the run changes during grouping', async () => {
+    const { internals, qdrant, imageModel } = setup();
+    const controller = new AbortController();
+    const scan = { signal: controller.signal, scanId: 'scan', check: async () => controller.signal.throwIfAborted() };
+    jest.spyOn(internals, 'extractFacesFromImageUrl').mockResolvedValue([{ vector: basis(), box }]);
+    jest.spyOn(internals, 'deleteImageFaces').mockResolvedValue(undefined);
+    jest.spyOn(internals, 'assignPersonIds').mockImplementation(async () => {
+      controller.abort(new Error('superseded'));
+      return [{ vector: basis(), box, personId: 'person', identityKey: 'identity' }];
+    });
+    (qdrant as any).upsert = jest.fn();
+    await expect(internals.indexImageNow({ _id: 'photo', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/photo.jpg' }, scan)).rejects.toThrow('superseded');
+    expect((qdrant as any).upsert).not.toHaveBeenCalled();
+    expect(imageModel.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('clears only the requested collection vectors before resetting image progress, and fences cleanup by run ID', async () => {
+    const { internals, qdrant, facePersonModel, faceIdentityModel } = setup();
+    (qdrant as any).delete = jest.fn().mockResolvedValue({});
+    internals.collectionModel.findById = jest.fn().mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue({ userId: 'owner-a' }) });
+    facePersonModel.find.mockReturnValue({ select: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([{ identityKey: 'shared', faceCount: 2, imageCount: 2 }]) });
+    (facePersonModel as any).deleteMany = jest.fn().mockResolvedValue({});
+    internals.imageModel.updateMany = jest.fn().mockResolvedValue({});
+    internals.collectionModel.updateOne = jest.fn().mockResolvedValue({});
+    const requested = new Date();
+    await internals.prepareCollectionFaceReindex(galleryId, requested, 'new-run');
+    expect((qdrant as any).delete).toHaveBeenCalledWith(expect.any(String), { wait: true, filter: { must: [{ key: 'collectionId', match: { value: galleryId } }] } });
+    expect(faceIdentityModel.bulkWrite).toHaveBeenCalledWith([{ updateOne: { filter: { userId: 'owner-a', identityKey: 'shared', collectionIds: galleryId }, update: { $pull: { collectionIds: galleryId }, $inc: { faceCount: -2, imageCount: -2 } } } }], { ordered: true });
+    expect((facePersonModel as any).deleteMany).toHaveBeenCalledWith({ collectionId: galleryId });
+    expect(internals.collectionModel.updateOne).toHaveBeenCalledWith({ _id: galleryId, faceReindexStatus: 'preparing', faceReindexRequestedAt: requested, faceReindexRunId: 'new-run' }, { $set: { faceReindexStatus: 'queued' } });
+    expect((qdrant as any).delete.mock.invocationCallOrder[0]).toBeLessThan(internals.imageModel.updateMany.mock.invocationCallOrder[0]);
   });
 
   it('does not retry a timed-out inference as a second byte-upload scan', async () => {

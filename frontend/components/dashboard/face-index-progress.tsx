@@ -13,9 +13,12 @@ export function FaceIndexProgressBar({ progress, stale = false, scanned = false 
       <div className="h-full rounded-full bg-[#6337d8] transition-[width] duration-300" style={{width: percent + "%"}} />
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#777]">
-      <span>{progress.status === "preparing" ? "Preparing re-index..." : progress.indexing ? progress.status === "queued" ? "Queued for scanning" : "Indexing photos" : "Indexing complete"}</span>
+      <span>{progress.status === "preparing" ? "Preparing re-index..." : progress.indexing ? progress.status === "queued" ? "Waiting for indexing worker" : "Indexing photos" : "Indexing complete"}</span>
       <span>{progress.missingImages.toLocaleString()} remaining</span>
     </div>
+    {progress.status === "queued" && <p className="text-xs leading-5 text-[#777]">This gallery is queued. The worker may be scanning another gallery; no photos from this job have finished yet.</p>}
+    {progress.lastIndexedAt && <p className="text-xs text-[#777]">Last saved photo: {new Date(progress.lastIndexedAt).toLocaleTimeString()}</p>}
+    {progress.failedImages > 0 && <p className="text-xs text-amber-700">{progress.failedImages.toLocaleString()} photos have had an indexing error and are not yet indexed.</p>}
     {progress.retryingImages > 0 && <p className="text-xs text-amber-700">{progress.retryingImages.toLocaleString()} photos awaiting retry.</p>}
     {stale && <p className="text-xs text-amber-700">Progress connection interrupted. Retrying; last confirmed counts shown.</p>}
   </div>;

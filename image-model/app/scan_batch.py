@@ -58,7 +58,7 @@ def unique_detection_crops(candidates: list[PendingFace]) -> list[PendingFace]:
     return unique
 
 
-def embed_crops(recognition: Any, candidates: list[PendingFace], configured_batch: int, on_batch: Callable[[], None] = lambda: None) -> list[Candidate]:
+def embed_crops(recognition: Any, candidates: list[PendingFace], configured_batch: int, on_batch: Callable[[], None] = lambda: None, check: Callable[[], None] = lambda: None) -> list[Candidate]:
     if not candidates:
         return []
     shape = getattr(recognition, "input_shape", None)
@@ -79,6 +79,7 @@ def embed_crops(recognition: Any, candidates: list[PendingFace], configured_batc
     output: list[Candidate] = []
     start = 0
     while start < len(candidates):
+        check()
         chunk = candidates[start:start + batch_size]
         crops = [item.crop for item in chunk]
         if not dynamic and fixed_batch > len(crops):
@@ -86,6 +87,7 @@ def embed_crops(recognition: Any, candidates: list[PendingFace], configured_batc
         try:
             embeddings = infer(crops)
         except Exception:
+            check()
             # Some nominally dynamic exports contain a fixed reshape. Fall back
             # once per worker, never repeatedly retry a failed multi-face batch.
             if not dynamic or batch_size == 1:
@@ -94,6 +96,7 @@ def embed_crops(recognition: Any, candidates: list[PendingFace], configured_batc
             logging.getLogger("uvicorn.error").warning("Recognition graph rejected batching; using one crop per inference")
             batch_size = 1
             continue
+        check()
         for item, raw in zip(chunk, embeddings):
             embedding = normalize_embedding(raw)
             if embedding is None:

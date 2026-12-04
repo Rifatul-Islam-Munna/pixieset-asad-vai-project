@@ -61,10 +61,16 @@ export class Collection {
   faceReindexRequestedAt?: Date;
 
   @Prop()
+  faceReindexRunId?: string;
+
+  @Prop()
   faceReindexCompletedAt?: Date;
 
   @Prop({ index: true })
   faceIndexPriorityAt?: Date;
+
+  @Prop()
+  faceIndexLastServedAt?: Date;
 
   @Prop({ type: String, enum: ['', 'preparing', 'queued', 'processing', 'completed'], default: '', index: true })
   faceReindexStatus?: 'preparing' | 'queued' | 'processing' | 'completed' | '';
@@ -83,3 +89,4 @@ export const CollectionSchema = SchemaFactory.createForClass(Collection);
 CollectionSchema.index({ userId: 1, createdAt: -1 });
 CollectionSchema.index({ slug: 1 });
 CollectionSchema.index({ name: 1 });
+CollectionSchema.index({ faceReindexStatus: 1, faceIndexLastServedAt: 1, faceReindexRequestedAt: -1 });
