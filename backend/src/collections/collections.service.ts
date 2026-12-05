@@ -4346,7 +4346,7 @@ export class CollectionsService implements OnModuleInit {
         collectionId: job.collectionId,
         setId: resolvedSetId,
         url: promoted.url,
-        thumbnailUrl: '',
+        thumbnailUrl: promoted.url,
         blurDataUrl: '',
         originalName: job.name,
         filename: promoted.objectKey,
@@ -5880,11 +5880,8 @@ export class CollectionsService implements OnModuleInit {
     let originalTempPath = '';
     let processedPath = '';
     let galleryPath = '';
-    let previewPath = '';
     let watermarked = false;
-    let thumbnailUrl = '';
     let url = '';
-    let blurDataUrl = '';
     let originalStored = false;
 
     try {
@@ -5928,30 +5925,20 @@ export class CollectionsService implements OnModuleInit {
         size: gallery.size,
       } as Express.Multer.File;
 
-      const preview = await this.createImagePreview(galleryFile);
-      previewPath = preview.path;
-      blurDataUrl = preview.blurDataUrl;
-      [thumbnailUrl, url] = await Promise.all([
-        this.minioService.uploadFile({
-          ...galleryFile,
-          path: preview.path,
-          filename: preview.filename,
-          size: preview.size,
-        }),
-        this.minioService.uploadFile(galleryFile),
-      ]);
+      // The legacy gallery image doubles as its thumbnail. No extra R2 object.
+      const blurDataUrl = await this.createBlurDataUrl(
+        sharp(galleryFile.path).timeout({ seconds: 12 }).rotate(),
+      );
+      url = await this.minioService.uploadFile(galleryFile);
 
-      const storedBytes =
-        Math.max(0, original.size) +
-        Math.max(0, gallery.size) +
-        Math.max(0, preview.size);
+      const storedBytes = Math.max(0, original.size) + Math.max(0, gallery.size);
       const image = await this.imageModel.create({
         _id: imageId,
         userId,
         collectionId,
         setId,
         url,
-        thumbnailUrl,
+        thumbnailUrl: url,
         blurDataUrl,
         originalName: file.originalname,
         filename: gallery.filename,
@@ -5974,9 +5961,6 @@ export class CollectionsService implements OnModuleInit {
     } catch (error) {
       await Promise.allSettled([
         ...(url ? [this.minioService.deleteService(url)] : []),
-        ...(thumbnailUrl
-          ? [this.minioService.deleteService(thumbnailUrl)]
-          : []),
         ...(originalStored
           ? [this.minioService.deletePrivateFile(originalObjectKey)]
           : []),
@@ -5987,7 +5971,6 @@ export class CollectionsService implements OnModuleInit {
       if (originalTempPath) await this.safeUnlink(originalTempPath);
       if (processedPath) await this.safeUnlink(processedPath);
       if (galleryPath) await this.safeUnlink(galleryPath);
-      if (previewPath) await this.safeUnlink(previewPath);
     }
   }
 
@@ -6269,7 +6252,10 @@ export class CollectionsService implements OnModuleInit {
       };
     }
 
-    return safe;
+    // A legacy row with no thumbnail can display its existing gallery URL immediately.
+    return safe.mediaType !== 'video' && !safe.thumbnailUrl && safe.url
+      ? { ...safe, thumbnailUrl: safe.url }
+      : safe;
   }
 
   private async currentCollectionCover(collection: any) {
@@ -6642,43 +6628,17 @@ export class CollectionsService implements OnModuleInit {
     return Math.floor(parsed);
   }
 
-  private async createImagePreview(file: Express.Multer.File) {
-    return this.createImagePreviewFromSharp(
-      sharp(file.path).timeout({ seconds: 12 }).rotate(),
-    );
-  }
-
-  private async createImagePreviewFromSharp(image: Sharp) {
-    const filename = `thumb-${Date.now()}-${Math.round(Math.random() * 1e9)}.jpg`;
-    const outputPath = join(cwd(), 'uploads', filename);
-    const blurDataUrl = await image
-      .clone()
-      .resize({
-        width: 24,
-        height: 24,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
+  private async createBlurDataUrl(image: Sharp) {
+    return image
+      .resize({ width: 24, height: 24, fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 35 })
       .toBuffer()
-      .then((buffer) => `data:image/jpeg;base64,${buffer.toString('base64')}`)
+      .then((buffer) => 'data:image/jpeg;base64,' + buffer.toString('base64'))
       .catch(() => '');
-
-    const info = await image
-      .resize({
-        width: 900,
-        height: 900,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .jpeg({ quality: 74, mozjpeg: true })
-      .toFile(outputPath);
-
-    return { path: outputPath, filename, blurDataUrl, size: info.size };
   }
 
   private async ensureCollectionPreviews(collectionId: string) {
-    // Gallery requests must not start overlapping full-image decodes.
+    // Gallery requests must not start overlapping legacy reference repairs.
     if (this.previewWorkerRunning) return;
     this.previewWorkerRunning = true;
     try {
@@ -6696,6 +6656,7 @@ export class CollectionsService implements OnModuleInit {
         collectionId,
         mediaType: { $ne: 'video' },
         thumbnailUrl: { $in: [null, ''] },
+        url: { $type: 'string', $ne: '' },
         ...(this.imagorService.isEnabled()
           ? {
               $or: [
@@ -6710,42 +6671,18 @@ export class CollectionsService implements OnModuleInit {
       .lean()
       .catch(() => []);
 
-    for (const image of images) {
-      const buffer = await this.readImageBuffer(image.url).catch(() => null);
-      if (!buffer) continue;
-      let previewPath = '';
-      try {
-        const preview = await this.createImagePreviewFromSharp(
-          sharp(buffer).timeout({ seconds: 12 }).rotate(),
-        );
-        previewPath = preview.path;
-        const thumbnailUrl = await this.minioService.uploadFile({
-          path: preview.path,
-          filename: preview.filename,
-          mimetype: 'image/jpeg',
-          originalname: preview.filename,
-          size: 0,
-        } as Express.Multer.File);
-        await this.imageModel.updateOne(
-          { _id: image._id },
-          { $set: { thumbnailUrl, blurDataUrl: preview.blurDataUrl } },
-        );
-      } catch {
-        continue;
-      } finally {
-        if (previewPath) await this.safeUnlink(previewPath);
-      }
-    }
-  }
-
-  private async readImageBuffer(url: string) {
-    if (url.startsWith('/uploads/')) {
-      const localPath = join(cwd(), url.replace(/^\/uploads\//, 'uploads/'));
-      return existsSync(localPath) && (await stat(localPath)).size <= 32 * 1024 * 1024 ? readFile(localPath) : null;
-    }
-    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
-    if (!response?.ok) return null;
-    return readLimitedBody(response, 32 * 1024 * 1024);
+    // Backfill only the reference; never download, resize or upload an object.
+    // The filter also protects a URL/thumbnail changed by a concurrent request.
+    if (!images.length) return;
+    await this.imageModel.bulkWrite(
+      images.map((image) => ({
+        updateOne: {
+          filter: { _id: image._id, url: image.url, thumbnailUrl: { $in: [null, ''] } },
+          update: { $set: { thumbnailUrl: image.url } },
+        },
+      })),
+      { ordered: false },
+    );
   }
 
   private async extractMetadata(file: Express.Multer.File) {
