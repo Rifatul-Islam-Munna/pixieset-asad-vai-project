@@ -3,6 +3,7 @@
 import {useRef,useState,type PointerEvent} from "react";
 import {Eraser,ImagePlus,Loader2,PenLine,Type,Upload} from "lucide-react";
 import {toast} from "sonner";
+import {useStudioLanguage} from "./studio-language-provider";
 import {uploadMobileGalleryAsset} from "@/api-hooks/use-mobile-gallery";
 
 export type StudioSignature =
@@ -28,9 +29,10 @@ export function signatureComplete(signature:StudioSignature|null|undefined){
 export function SignatureDisplay({signature,name="",label="Signature",signedAt}:{
   signature?:StudioSignature|null;name?:string;label?:string;signedAt?:string;
 }){
+  const {t:__studioT,locale:__studioLocale}=useStudioLanguage();
   if(!signatureComplete(signature))return null;
   return <div className="min-w-0">
-    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{label}</p>
+    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#999]">{__studioT(label)}</p>
     <div className="flex h-28 max-w-[480px] items-center border-b border-[#cfcbd4]">
       {signature?.kind==="typed"?
         <p className="break-words font-serif text-3xl italic leading-relaxed text-[#32264f]">{signature.name}</p>:
@@ -43,7 +45,7 @@ export function SignatureDisplay({signature,name="",label="Signature",signedAt}:
               stroke="#302744" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.7"/>)}
           </svg>}
     </div>
-    <p className="mt-2 text-xs text-[#79727e]">{name||"Signed"}
+    <p className="mt-2 text-xs text-[#79727e]">{name||__studioT("Signed")}
       {signedAt&&" · "+new Date(signedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}</p>
   </div>;
 }
@@ -52,6 +54,7 @@ export function StudioSignaturePad({value,onChange,disabled=false,label="Draw, t
   value:StudioSignature|null;onChange:(value:StudioSignature|null)=>void;
   disabled?:boolean;label?:string;
 }){
+  const {t:__studioT}=useStudioLanguage();
   const [mode,setMode]=useState<"drawn"|"typed"|"image">(value?.kind||"drawn");
   const [uploading,setUploading]=useState(false);
   const active=useRef<number|null>(null);
@@ -61,15 +64,15 @@ export function StudioSignaturePad({value,onChange,disabled=false,label="Draw, t
   const activeMode=value?.kind||mode;
   const uploadImage=async(file?:File)=>{
     if(!file)return;
-    if(!file.type.startsWith("image/")){toast.error("Choose an image file for your signature.");return;}
-    if(file.size>5*1024*1024){toast.error("Signature image must be 5 MB or smaller.");return;}
+    if(!file.type.startsWith("image/")){toast.error(__studioT("Choose an image file for your signature."));return;}
+    if(file.size>5*1024*1024){toast.error(__studioT("Signature image must be 5 MB or smaller."));return;}
     setUploading(true);
     try{
       const url=await uploadMobileGalleryAsset(file);
       if(!url||!safeSignatureImageUrl(url))throw new Error("The uploaded signature image URL is invalid.");
       setMode("image");onChange({kind:"image",url});
-      toast.success("Signature image uploaded");
-    }catch(error){toast.error(error instanceof Error?error.message:"Could not upload signature image");}
+      toast.success(__studioT("Signature image uploaded"));
+    }catch(error){toast.error(error instanceof Error?error.message:__studioT("Could not upload signature image"));}
     finally{setUploading(false);}
   };
   const point=(event:PointerEvent<SVGSVGElement>)=>{
@@ -106,30 +109,26 @@ export function StudioSignaturePad({value,onChange,disabled=false,label="Draw, t
       event.currentTarget.releasePointerCapture(event.pointerId);
   };
   return <div className="space-y-4">
-    <p className="text-sm font-semibold">{label}</p>
+    <p className="text-sm font-semibold">{__studioT(label)}</p>
     <div className="flex items-center gap-2">
       <button type="button" disabled={disabled} onClick={()=>{setMode("drawn");onChange(null)}}
         className={"flex items-center gap-2 border px-4 py-2 text-xs font-medium disabled:opacity-50 "+
           (activeMode==="drawn"?"border-[#6337d8] bg-[#f5f0ff] text-[#6337d8]":"border-[#ddd] text-[#888]")}>
-        <PenLine className="size-4"/>Draw
-      </button>
+        <PenLine className="size-4"/>{__studioT("Draw")}</button>
       <button type="button" disabled={disabled} onClick={()=>{setMode("typed");onChange(null)}}
         className={"flex items-center gap-2 border px-4 py-2 text-xs font-medium disabled:opacity-50 "+
           (activeMode==="typed"?"border-[#6337d8] bg-[#f5f0ff] text-[#6337d8]":"border-[#ddd] text-[#888]")}>
-        <Type className="size-4"/>Type
-      </button>
+        <Type className="size-4"/>{__studioT("Type")}</button>
       <button type="button" disabled={disabled||uploading} onClick={()=>setMode("image")}
         className={"flex items-center gap-2 border px-4 py-2 text-xs font-medium disabled:opacity-50 "+
           (activeMode==="image"?"border-[#6337d8] bg-[#f5f0ff] text-[#6337d8]":"border-[#ddd] text-[#888]")}>
-        <ImagePlus className="size-4"/>Upload image
-      </button>
+        <ImagePlus className="size-4"/>{__studioT("Upload image")}</button>
       {!disabled&&value&&<button type="button" onClick={()=>onChange(null)}
         className="ml-auto flex items-center gap-1 text-xs text-[#777] hover:text-red-600">
-        <Eraser className="size-4"/>Clear
-      </button>}
+        <Eraser className="size-4"/>{__studioT("Clear")}</button>}
     </div>
     {activeMode==="drawn"?<div className="relative border border-[#ded9e3] bg-white">
-      <svg viewBox="0 0 600 160" role="img" aria-label="Signature drawing pad"
+      <svg viewBox="0 0 600 160" role="img" aria-label={__studioT("Signature drawing pad")}
         className={"block aspect-[600/160] w-full "+(disabled?"cursor-not-allowed":"cursor-crosshair touch-none")}
         onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerCancel={end}>
         <path d="M 16 137 H 584" stroke="#e6e1e9" strokeDasharray="5 6"/>
@@ -137,22 +136,19 @@ export function StudioSignaturePad({value,onChange,disabled=false,label="Draw, t
           points={stroke.map(([x,y])=>x+","+y).join(" ")}
           fill="none" stroke="#302744" strokeWidth="2.7" strokeLinecap="round" strokeLinejoin="round"/>)}
       </svg>
-      {!strokes.length&&<span className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-[#b7afb9]">
-        Sign here with your mouse, finger or stylus</span>}
+      {!strokes.length&&<span className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-[#b7afb9]">{__studioT("Sign here with your mouse, finger or stylus")}</span>}
     </div>:activeMode==="typed"?<div className="border border-[#ded9e3] p-5">
       <input type="text" maxLength={120} disabled={disabled} value={typed}
-        placeholder="Type your signature" aria-label="Typed signature"
+        placeholder={__studioT("Type your signature")} aria-label={__studioT("Typed signature")}
         onChange={e=>onChange({kind:"typed",name:e.target.value})}
         className="w-full border-b border-[#ddd] bg-white px-1 py-3 font-serif text-2xl italic outline-none focus:border-[#6337d8] disabled:opacity-60"/>
     </div>:<div className="space-y-3 border border-[#ded9e3] bg-white p-4">
-      {imageUrl?<div className="flex min-h-24 items-center gap-4"><img src={imageUrl} alt="Uploaded signature preview" className="max-h-24 max-w-[260px] object-contain object-left"/><button type="button" disabled={disabled||uploading} onClick={()=>onChange(null)} className="text-xs font-semibold text-red-600">Remove</button></div>:<p className="text-xs text-[#888]">Upload a clear PNG, JPG or WebP image of your signature. Transparent PNG works best.</p>}
+      {imageUrl?<div className="flex min-h-24 items-center gap-4"><img src={imageUrl} alt={__studioT("Uploaded signature preview")} className="max-h-24 max-w-[260px] object-contain object-left"/><button type="button" disabled={disabled||uploading} onClick={()=>onChange(null)} className="text-xs font-semibold text-red-600">{__studioT("Remove")}</button></div>:<p className="text-xs text-[#888]">{__studioT("Upload a clear PNG, JPG or WebP image of your signature. Transparent PNG works best.")}</p>}
       <label className="inline-flex cursor-pointer items-center gap-2 border border-[#ded9e3] px-4 py-2 text-xs font-semibold text-[#51465f] hover:bg-[#f8f5fc]">
-        {uploading?<Loader2 className="size-4 animate-spin"/>:<Upload className="size-4"/>}{uploading?"Uploading…":imageUrl?"Replace image":"Choose signature image"}
+        {uploading?<Loader2 className="size-4 animate-spin"/>:<Upload className="size-4"/>}{uploading?__studioT("Uploading…"):imageUrl?__studioT("Replace image"):__studioT("Choose signature image")}
         <input type="file" accept="image/png,image/jpeg,image/webp,image/avif" disabled={disabled||uploading} className="sr-only" onChange={e=>{void uploadImage(e.target.files?.[0]);e.currentTarget.value="";}}/>
       </label>
     </div>}
-    <p className="text-[11px] leading-5 text-[#9d95a2]">
-      Your signature and consent are recorded with the agreement; this is not a certified digital-signature provider.
-    </p>
+    <p className="text-[11px] leading-5 text-[#9d95a2]">{__studioT("Your signature and consent are recorded with the agreement; this is not a certified digital-signature provider.")}</p>
   </div>;
 }

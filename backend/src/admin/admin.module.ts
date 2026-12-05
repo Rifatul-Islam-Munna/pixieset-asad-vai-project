@@ -6,6 +6,7 @@ import { CollectionImage, CollectionImageSchema } from 'src/collections/entities
 import { User, UserSchema } from 'src/user/entities/user.entity';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { AdminStudioLanguageController, StudioLanguageController, StudioLanguageService, StudioLanguageSettings, StudioLanguageSettingsSchema } from './studio-language.service';
 import { ThumbnailCleanupService } from './thumbnail-cleanup.service';
 import { ThumbnailCleanupJob, ThumbnailCleanupJobSchema } from './entities/thumbnail-cleanup-job.entity';
 import { BillingController } from './billing.controller';
@@ -22,6 +23,7 @@ import { PlanPurchase, PlanPurchaseSchema } from './entities/plan-purchase.entit
     StudioSubscriptionModule,
     MongooseModule.forFeature([
       { name: User.name, schema: UserSchema },
+      { name: StudioLanguageSettings.name, schema: StudioLanguageSettingsSchema },
       { name: Collection.name, schema: CollectionSchema },
       { name: CollectionImage.name, schema: CollectionImageSchema },
       { name: ThumbnailCleanupJob.name, schema: ThumbnailCleanupJobSchema },
@@ -34,7 +36,7 @@ import { PlanPurchase, PlanPurchaseSchema } from './entities/plan-purchase.entit
     FaceSearchModule,
     StoreModule,
   ],
-  controllers: [AdminController, BillingController],
-  providers: [AdminService, ThumbnailCleanupService],
+  controllers: [AdminController, BillingController, StudioLanguageController, AdminStudioLanguageController],
+  providers: [AdminService, ThumbnailCleanupService, StudioLanguageService],
 })
 export class AdminModule {}

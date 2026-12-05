@@ -805,3 +805,6 @@ export async function deleteAdminDynamicPage(id: string) {
   revalidatePath("/", "layout");
   return data;
 }
+
+export async function getAdminStudioLanguage() { return adminRequest<Array<{key:string;value:string}>>("/admin/studio-language"); }
+export async function updateAdminStudioLanguage(changes:Array<{key:string;value:string|null}>) { return adminRequest<Array<{key:string;value:string}>>("/admin/studio-language",{method:"PATCH",body:JSON.stringify({changes})}); }

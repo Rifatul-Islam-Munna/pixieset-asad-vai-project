@@ -1,4 +1,5 @@
 "use client";
+import { useStudioLanguage } from "./studio-language-provider";
 
 import { confirmAction } from "@/lib/app-dialog";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -22,6 +23,7 @@ export function StudioSessionShare({
   service:StudioSessionType;data:StudioBookings;
   onClose:()=>void;onChanged:()=>Promise<void>;
 }) {
+  const {t:__studioT,locale:__studioLocale}=useStudioLanguage();
   const [name,setName]=useState("");
   const [email,setEmail]=useState("");
   const [expiry,setExpiry]=useState(7);
@@ -78,15 +80,15 @@ export function StudioSessionShare({
     try{
       const matches=await studioList("contacts",{search:normalized,limit:20});
       const existing=matches.items.find(item=>item.email?.toLowerCase()===normalized);
-      if(existing){chooseContact(existing);toast.info("This email already exists in Contacts. We selected that contact.");return;}
+      if(existing){chooseContact(existing);toast.info(__studioT("This email already exists in Contacts. We selected that contact."));return;}
       const contact=await studioCreate("contacts",{title:[first,last].filter(Boolean).join(" "),type:"client",status:"client",email:normalized,phone:phone.trim(),details:{firstName:first,lastName:last,source:"booking-invitation"}});
-      chooseContact(contact);toast.success("Contact created and selected");
+      chooseContact(contact);toast.success(__studioT("Contact created and selected"));
     }catch(e){setError(e instanceof Error?e.message:"Could not create contact");}
     finally{setContactBusy(false);}
   };
   const publicLink=typeof window!=="undefined"?bookingSiteUrl(data.publicIdentifier)+"?service="+encodeURIComponent(service._id):"";
   const invites=(data.shareLinks||[]).filter(item=>item.serviceId===service._id);
-  const copy=async(url:string)=>{try{await navigator.clipboard.writeText(url);toast.success("Booking link copied");}catch{setError("Clipboard unavailable — select and copy the URL manually.");}};
+  const copy=async(url:string)=>{try{await navigator.clipboard.writeText(url);toast.success(__studioT("Booking link copied"));}catch{setError("Clipboard unavailable — select and copy the URL manually.");}};
   const create=async(sendByEmail=false)=>{
     if(!selectedContact){setError("Choose a client from Contacts or add a new contact first.");return;}
     if(!validEmail(email.trim())){setError("This contact needs a valid email address before you can create an invitation.");return;}
@@ -107,9 +109,9 @@ export function StudioSessionShare({
       });
       setLink(result.url);
       if(sendByEmail){
-        if(result.emailSent)toast.success("SMTP accepted the invitation. Check Inbox for its send log.");
+        if(result.emailSent)toast.success(__studioT("SMTP accepted the invitation. Check Inbox for its send log."));
         else setError(result.emailError==="SMTP_NOT_CONFIGURED"?"The invitation link was created, but email is not configured on the backend. Set SMTP_HOST and SMTP_FROM, then restart the backend.":"The invitation link was created, but the mail server did not accept the email. Check SMTP settings and backend mail logs.");
-      }else toast.success("Private booking link created");
+      }else toast.success(__studioT("Private booking link created"));
       await onChanged();
     }catch(e){setError(e instanceof Error?e.message:"Could not create invitation");}
     finally{setBusy(false);}
@@ -118,61 +120,60 @@ export function StudioSessionShare({
     setBusy(true);setError("");
     try{
       const result=await studioSendBookingInviteEmail(id,window.location.origin);
-      if(result.emailSent)toast.success("SMTP accepted the invitation. Check Inbox for its send log.");
+      if(result.emailSent)toast.success(__studioT("SMTP accepted the invitation. Check Inbox for its send log."));
       else setError(result.emailError==="SMTP_NOT_CONFIGURED"?"Email is not configured on the backend. Set SMTP_HOST and SMTP_FROM, then restart the backend.":"The mail server did not accept the email. Check SMTP settings and backend mail logs.");
     }catch(e){setError(e instanceof Error?e.message:"Could not send invitation email");}
     finally{setBusy(false);}
   };
   const revoke=async(id:string)=>{
-    if(!(await confirmAction("Revoke this private booking link?")))return;
-    try{await studioDeleteBookingInvite(id);toast.success("Invitation revoked");await onChanged();}
+    if(!(await confirmAction("Revoke this private booking link?", __studioT)))return;
+    try{await studioDeleteBookingInvite(id);toast.success(__studioT("Invitation revoked"));await onChanged();}
     catch(e){setError(e instanceof Error?e.message:"Could not revoke invitation");}
   };
   return <div className="fixed inset-0 z-[110] flex items-center justify-center overflow-y-auto bg-[#1b1722]/55 p-4" role="dialog" aria-modal="true" aria-label={"Share "+service.name}>
     <div className="w-full max-w-2xl bg-white p-7 shadow-2xl sm:p-10">
-      <div className="flex items-start justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#958c9c]">Studio bookings</p><h2 className="mt-2 text-xl font-semibold">Share {service.name}</h2></div><button onClick={onClose} aria-label="Close"><X className="size-5"/></button></div>
+      <div className="flex items-start justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#958c9c]">{__studioT("Studio bookings")}</p><h2 className="mt-2 text-xl font-semibold">{__studioT("Share ")}{service.name}</h2></div><button onClick={onClose} aria-label={__studioT("Close")}><X className="size-5"/></button></div>
       {service.bookingVisibility!=="private"&&<div className="mt-7 border border-[#ece8f0] bg-[#faf9fc] p-5">
-        <h3 className="text-sm font-semibold">Public session link</h3>
+        <h3 className="text-sm font-semibold">{__studioT("Public session link")}</h3>
         <p className="mt-2 break-all text-xs text-[#777]">{publicLink}</p>
-        <button className={OUT+" mt-4"} onClick={()=>void copy(publicLink)}><Copy className="size-4"/> Copy public link</button>
+        <button className={OUT+" mt-4"} onClick={()=>void copy(publicLink)}><Copy className="size-4"/>{__studioT("Copy public link")}</button>
       </div>}
       <div className="mt-7 space-y-5">
-        <div><h3 className="text-sm font-semibold">Create private booking invitation</h3><p className="mt-2 text-xs leading-6 text-[#888]">Choose an existing client from Contacts, or add a new client. The invitation will be saved against that contact.</p></div>
+        <div><h3 className="text-sm font-semibold">{__studioT("Create private booking invitation")}</h3><p className="mt-2 text-xs leading-6 text-[#888]">{__studioT("Choose an existing client from Contacts, or add a new client. The invitation will be saved against that contact.")}</p></div>
         {!selectedContact ? <div ref={contactArea} className="relative space-y-3">
-          <label className="block space-y-2 text-xs font-semibold">Choose a client from Contacts
-            <input className={INPUT} value={contactSearch} onFocus={()=>setContactOpen(true)} onChange={e=>{setContactSearch(e.target.value);setContactOpen(true);setError("");}} placeholder="Search by client name or email…"/>
+          <label className="block space-y-2 text-xs font-semibold">{__studioT("Choose a client from Contacts")}<input className={INPUT} value={contactSearch} onFocus={()=>setContactOpen(true)} onChange={e=>{setContactSearch(e.target.value);setContactOpen(true);setError("");}} placeholder={__studioT("Search by client name or email…")}/>
           </label>
           {contactOpen&&<div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto border border-[#e7e3ed] bg-white shadow-xl">
-            {contactLoading?<p className="p-4 text-xs text-[#888]">Searching contacts…</p>:contactResults.length?contactResults.map(contact=><button type="button" key={contact._id} onClick={()=>chooseContact(contact)} className="flex w-full items-center justify-between gap-3 border-b border-[#f0edf3] px-4 py-3 text-left hover:bg-[#f8f5ff]"><span className="min-w-0"><span className="block truncate text-sm font-medium">{contact.title||"Unnamed contact"}</span><span className="mt-1 block truncate text-xs text-[#888]">{contact.email||"No email saved"}</span></span><span className="text-xs font-semibold text-[#6337d8]">Select</span></button>):<p className="p-4 text-xs text-[#888]">No matching contacts found.</p>}
+            {contactLoading?<p className="p-4 text-xs text-[#888]">{__studioT("Searching contacts…")}</p>:contactResults.length?contactResults.map(contact=><button type="button" key={contact._id} onClick={()=>chooseContact(contact)} className="flex w-full items-center justify-between gap-3 border-b border-[#f0edf3] px-4 py-3 text-left hover:bg-[#f8f5ff]"><span className="min-w-0"><span className="block truncate text-sm font-medium">{contact.title||__studioT("Unnamed contact")}</span><span className="mt-1 block truncate text-xs text-[#888]">{contact.email||__studioT("No email saved")}</span></span><span className="text-xs font-semibold text-[#6337d8]">{__studioT("Select")}</span></button>):<p className="p-4 text-xs text-[#888]">{__studioT("No matching contacts found.")}</p>}
           </div>}
-          <button type="button" className={OUT} onClick={beginNewContact}><Plus className="size-4"/> Add new contact</button>
+          <button type="button" className={OUT} onClick={beginNewContact}><Plus className="size-4"/>{__studioT("Add new contact")}</button>
         </div> : <div className="flex flex-wrap items-center justify-between gap-3 border border-[#e7e3ed] bg-[#faf9fc] p-4">
-          <div className="min-w-0"><p className="text-xs font-semibold text-[#6337d8]">Selected client</p><p className="mt-1 truncate text-sm font-semibold">{selectedContact.title}</p><p className="mt-1 truncate text-xs text-[#888]">{selectedContact.email||"No email saved on this contact"}</p></div>
-          <button type="button" className={OUT} onClick={()=>{setSelectedContact(null);setName("");setEmail("");setContactSearch("");setContactOpen(true);}}>Change client</button>
+          <div className="min-w-0"><p className="text-xs font-semibold text-[#6337d8]">{__studioT("Selected client")}</p><p className="mt-1 truncate text-sm font-semibold">{selectedContact.title}</p><p className="mt-1 truncate text-xs text-[#888]">{selectedContact.email||__studioT("No email saved on this contact")}</p></div>
+          <button type="button" className={OUT} onClick={()=>{setSelectedContact(null);setName("");setEmail("");setContactSearch("");setContactOpen(true);}}>{__studioT("Change client")}</button>
         </div>}
         {showNewContact&&<form onSubmit={createContact} className="space-y-3 border border-[#e7e3ed] bg-[#faf9fc] p-4">
-          <div className="flex items-center justify-between"><h4 className="text-sm font-semibold">Add a new contact</h4><button type="button" onClick={()=>setShowNewContact(false)} className="text-xs text-[#888]">Cancel</button></div>
-          <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-semibold">First name<input className={INPUT} value={firstName} onChange={e=>setFirstName(e.target.value)} required placeholder="Jane"/></label><label className="block space-y-2 text-xs font-semibold">Last name<input className={INPUT} value={lastName} onChange={e=>setLastName(e.target.value)} placeholder="Smith"/></label><label className="block space-y-2 text-xs font-semibold sm:col-span-2">Email address<input className={INPUT} type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="jane@example.com"/></label><label className="block space-y-2 text-xs font-semibold sm:col-span-2">Phone number (optional)<input className={INPUT} value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+1 555 123 4567"/></label></div>
-          <button type="submit" className={BTN} disabled={contactBusy}>{contactBusy?"Saving contact…":"Save & Select Contact"}</button>
+          <div className="flex items-center justify-between"><h4 className="text-sm font-semibold">{__studioT("Add a new contact")}</h4><button type="button" onClick={()=>setShowNewContact(false)} className="text-xs text-[#888]">{__studioT("Cancel")}</button></div>
+          <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-semibold">{__studioT("First name")}<input className={INPUT} value={firstName} onChange={e=>setFirstName(e.target.value)} required placeholder={__studioT("Jane")}/></label><label className="block space-y-2 text-xs font-semibold">{__studioT("Last name")}<input className={INPUT} value={lastName} onChange={e=>setLastName(e.target.value)} placeholder={__studioT("Smith")}/></label><label className="block space-y-2 text-xs font-semibold sm:col-span-2">{__studioT("Email address")}<input className={INPUT} type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder={__studioT("jane@example.com")}/></label><label className="block space-y-2 text-xs font-semibold sm:col-span-2">{__studioT("Phone number (optional)")}<input className={INPUT} value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+1 555 123 4567"/></label></div>
+          <button type="submit" className={BTN} disabled={contactBusy}>{contactBusy?__studioT("Saving contact…"):__studioT("Save & Select Contact")}</button>
         </form>}
         {selectedContact&&<div className="grid gap-4 sm:grid-cols-2">
-          <label className="block space-y-2 text-xs font-semibold">Client name<input className={INPUT} value={name} readOnly/></label>
-          <label className="block space-y-2 text-xs font-semibold">Client email{selectedContact.email?<input className={INPUT} type="email" value={email} readOnly/>:<input className={INPUT} type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="Add an email for this contact"/>}</label>
+          <label className="block space-y-2 text-xs font-semibold">{__studioT("Client name")}<input className={INPUT} value={name} readOnly/></label>
+          <label className="block space-y-2 text-xs font-semibold">{__studioT("Client email")}{selectedContact.email?<input className={INPUT} type="email" value={email} readOnly/>:<input className={INPUT} type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder={__studioT("Add an email for this contact")}/>}</label>
         </div>}
-        <label className="block max-w-xs space-y-2 text-xs font-semibold">Link expiry<select className={INPUT} value={expiry} onChange={e=>setExpiry(Number(e.target.value))}><option value={1}>1 day</option><option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option></select></label>
+        <label className="block max-w-xs space-y-2 text-xs font-semibold">{__studioT("Link expiry")}<select className={INPUT} value={expiry} onChange={e=>setExpiry(Number(e.target.value))}><option value={1}>{__studioT("1 day")}</option><option value={7}>{__studioT("7 days")}</option><option value={14}>{__studioT("14 days")}</option><option value={30}>{__studioT("30 days")}</option></select></label>
         <div className="flex flex-wrap gap-3">
-          <button type="button" className={OUT} disabled={busy||!selectedContact||!validEmail(email.trim())} onClick={()=>void create(false)}><Link2 className="size-4"/> Create link only</button>
-          <button type="button" className={BTN} disabled={busy||!selectedContact||!validEmail(email.trim())} onClick={()=>void create(true)}><Mail className="size-4"/>{busy?"Sending…":"Create & Send Email"}</button>
+          <button type="button" className={OUT} disabled={busy||!selectedContact||!validEmail(email.trim())} onClick={()=>void create(false)}><Link2 className="size-4"/>{__studioT("Create link only")}</button>
+          <button type="button" className={BTN} disabled={busy||!selectedContact||!validEmail(email.trim())} onClick={()=>void create(true)}><Mail className="size-4"/>{busy?__studioT("Sending…"):__studioT("Create & Send Email")}</button>
         </div>
       </div>
-      {link&&<div className="mt-6 border border-[#d8c8f9] bg-[#f9f6ff] p-5"><p className="text-xs font-semibold">New invitation link</p><p className="mt-2 break-all text-xs leading-6 text-[#655280]">{link}</p><button className={OUT+" mt-4"} onClick={()=>void copy(link)}><Copy className="size-4"/> Copy invitation link</button></div>}
-      {invites.length>0&&<div className="mt-9 border-t pt-6"><h3 className="text-sm font-semibold">Existing invitations</h3>
+      {link&&<div className="mt-6 border border-[#d8c8f9] bg-[#f9f6ff] p-5"><p className="text-xs font-semibold">{__studioT("New invitation link")}</p><p className="mt-2 break-all text-xs leading-6 text-[#655280]">{link}</p><button className={OUT+" mt-4"} onClick={()=>void copy(link)}><Copy className="size-4"/>{__studioT("Copy invitation link")}</button></div>}
+      {invites.length>0&&<div className="mt-9 border-t pt-6"><h3 className="text-sm font-semibold">{__studioT("Existing invitations")}</h3>
         <div className="mt-4 divide-y">{invites.map(invite=><div key={invite._id} className="flex items-center justify-between gap-3 py-3 text-xs">
-          <div><p className="font-medium">{invite.recipientName||invite.recipientEmail||"Private link"}</p><p className="mt-1 text-[#999]">{invite.bookingEventId?"Used":new Date(invite.expiresAt)<new Date()?"Expired":"Active"} · Expires {new Date(invite.expiresAt).toLocaleDateString()}</p></div>
-          <div className="flex gap-3"><button onClick={()=>void copy(invite.url)} aria-label="Copy invitation"><Copy className="size-4 text-[#6337d8]"/></button><button disabled={busy||!invite.recipientEmail||Boolean(invite.bookingEventId)||new Date(invite.expiresAt)<new Date()} onClick={()=>void resend(invite._id)} aria-label="Send invitation email" title={invite.recipientEmail?"Send invitation email":"No client email saved"}><Mail className="size-4 text-[#159b86]"/></button><button onClick={()=>void revoke(invite._id)} aria-label="Revoke invitation"><Trash2 className="size-4 text-red-500"/></button></div>
+          <div><p className="font-medium">{invite.recipientName||invite.recipientEmail||__studioT("Private link")}</p><p className="mt-1 text-[#999]">{invite.bookingEventId?__studioT("Used"):new Date(invite.expiresAt)<new Date()?__studioT("Expired"):__studioT("Active")}{__studioT("· Expires ")}{new Date(invite.expiresAt).toLocaleDateString(__studioLocale)}</p></div>
+          <div className="flex gap-3"><button onClick={()=>void copy(invite.url)} aria-label={__studioT("Copy invitation")}><Copy className="size-4 text-[#6337d8]"/></button><button disabled={busy||!invite.recipientEmail||Boolean(invite.bookingEventId)||new Date(invite.expiresAt)<new Date()} onClick={()=>void resend(invite._id)} aria-label={__studioT("Send invitation email")} title={invite.recipientEmail?__studioT("Send invitation email"):__studioT("No client email saved")}><Mail className="size-4 text-[#159b86]"/></button><button onClick={()=>void revoke(invite._id)} aria-label={__studioT("Revoke invitation")}><Trash2 className="size-4 text-red-500"/></button></div>
         </div>)}</div>
       </div>}
-      {error&&<p role="alert" className="mt-5 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {error&&<p role="alert" className="mt-5 bg-red-50 p-3 text-sm text-red-700">{__studioT(error)}</p>}
     </div>
   </div>;
 }

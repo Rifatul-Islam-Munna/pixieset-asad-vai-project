@@ -20,27 +20,29 @@ export function DashboardProductSwitcher({
   active,
   collapsed = false,
   onNavigate,
-  className,
+  className, translateStudio,
 }: {
   active: ProductKey;
   collapsed?: boolean;
   onNavigate?: () => void;
   className?: string;
+  translateStudio?: (value: string) => string;
 }) {
   const current = products.find((product) => product.key === active);
   const Icon = current?.icon ?? LayoutGrid;
   const title = current?.title ?? "Overview";
+  const displayTitle = active==="studio-management" && translateStudio ? translateStudio(title) : title;
   return (
     <Menu.Root>
       <Menu.Trigger asChild>
         <button
           type="button"
-          aria-label={"Switch product: " + title}
-          title={collapsed ? title : undefined}
+          aria-label={"Switch product: " + displayTitle}
+          title={collapsed ? displayTitle : undefined}
           className={cn("flex h-11 min-w-0 items-center rounded-md text-left text-sm font-semibold leading-5 text-[#151515] outline-none transition hover:bg-[#f7f7f7] focus-visible:ring-2 focus-visible:ring-[#6337d8]", collapsed ? "w-11 justify-center" : "gap-3 px-2", className)}
         >
           <span className={cn(iconStyle, "size-8")}><Icon className="size-4" /></span>
-          {!collapsed && <><span className="min-w-0">{title}</span><ChevronDown className="size-3 shrink-0 text-[#777]" /></>}
+          {!collapsed && <><span className="min-w-0">{displayTitle}</span><ChevronDown className="size-3 shrink-0 text-[#777]" /></>}
         </button>
       </Menu.Trigger>
       <Menu.Portal>
@@ -58,8 +60,8 @@ export function DashboardProductSwitcher({
                 <Link href={href} aria-current={active === key ? "page" : undefined} className="flex cursor-pointer items-start gap-4 px-2 py-4 transition-colors hover:bg-[#fafafa] data-[highlighted]:bg-[#f7f7f7]">
                   <span className={cn(iconStyle, "mt-1 grid size-10")}><ProductIcon className="size-5" /></span>
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
-                    <span className="text-sm font-semibold leading-5 text-[#151515]">{title}</span>
-                    <span className="text-xs font-normal leading-5 text-[#777]">{description}</span>
+                    <span className="text-sm font-semibold leading-5 text-[#151515]">{key==="studio-management"&&translateStudio?translateStudio(title):title}</span>
+                    <span className="text-xs font-normal leading-5 text-[#777]">{key==="studio-management"&&translateStudio?translateStudio(description):description}</span>
                   </span>
                 </Link>
               </Menu.Item>

@@ -1,4 +1,5 @@
 "use client";
+import { useStudioLanguage } from "./studio-language-provider";
 
 import {useEffect, useMemo, useState, type FormEvent} from "react";
 import {CalendarDays, Check, Folder, Loader2, Search, UserRound, X} from "lucide-react";
@@ -20,6 +21,7 @@ export function StudioProjectSheet({project,contacts,onClose,onSaved}:{
   onClose:()=>void;
   onSaved:(data:Record<string,unknown>)=>Promise<void>;
 }){
+  const {t:__studioT,locale:__studioLocale}=useStudioLanguage();
   const [title,setTitle]=useState(project.title);
   const [contactId,setContactId]=useState(project.contactId||"");
   const [kind,setKind]=useState(project.type||"portrait");
@@ -97,60 +99,60 @@ export function StudioProjectSheet({project,contacts,onClose,onSaved}:{
     }
   };
   return <div className="fixed inset-0 z-[120] flex justify-end bg-[#1c1528]/50" role="presentation">
-    <button className="min-w-0 flex-1 cursor-default" type="button" aria-label="Close project editor" onClick={close}/>
+    <button className="min-w-0 flex-1 cursor-default" type="button" aria-label={__studioT("Close project editor")} onClick={close}/>
     <section role="dialog" aria-modal="true" aria-label={"Edit "+project.title}
       className="flex h-full w-full max-w-[540px] flex-col bg-white shadow-[-20px_0_60px_rgba(25,16,38,.16)]">
       <header className="flex shrink-0 items-center justify-between border-b border-[#eeeaf1] px-6 py-5 sm:px-8">
         <div className="flex items-center gap-3">
           <span className="grid size-10 place-items-center bg-[#f2edff] text-[#6337d8]"><Folder className="size-5"/></span>
-          <div><p className="text-[10px] font-semibold uppercase tracking-[.15em] text-[#9c95a5]">Studio Manager · Projects</p>
-            <h2 className="mt-1 text-xl font-semibold">Edit project details</h2></div>
+          <div><p className="text-[10px] font-semibold uppercase tracking-[.15em] text-[#9c95a5]">{__studioT("Studio Manager · Projects")}</p>
+            <h2 className="mt-1 text-xl font-semibold">{__studioT("Edit project details")}</h2></div>
         </div>
-        <button type="button" onClick={close} aria-label="Close editor" className="rounded p-2 text-[#777] hover:bg-[#f5f2fa]"><X className="size-5"/></button>
+        <button type="button" onClick={close} aria-label={__studioT("Close editor")} className="rounded p-2 text-[#777] hover:bg-[#f5f2fa]"><X className="size-5"/></button>
       </header>
       <form id="studio-project-edit" onSubmit={e=>void submit(e)}
         className="flex min-h-0 flex-1 flex-col">
         <div className="flex-1 space-y-6 overflow-y-auto px-6 py-7 sm:px-8">
           <div>
-            <label className={LABEL} htmlFor="project-edit-name">Project name *</label>
+            <label className={LABEL} htmlFor="project-edit-name">{__studioT("Project name *")}</label>
             <input id="project-edit-name" autoFocus required maxLength={220} className={INPUT}
               value={title} onChange={e=>setTitle(e.target.value)}/>
           </div>
           <div>
-            <label className={LABEL} htmlFor="project-edit-client">Primary client *</label>
+            <label className={LABEL} htmlFor="project-edit-client">{__studioT("Primary client *")}</label>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-3.5 size-4 text-[#a39cad]"/>
-              <input aria-label="Search existing contacts" className={INPUT+" mb-2 pl-10"}
-                placeholder="Search client name or email" value={clientSearch} onChange={e=>setClientSearch(e.target.value)}/>
+              <input aria-label={__studioT("Search existing contacts")} className={INPUT+" mb-2 pl-10"}
+                placeholder={__studioT("Search client name or email")} value={clientSearch} onChange={e=>setClientSearch(e.target.value)}/>
             </div>
             <select id="project-edit-client" required className={INPUT} value={contactId} onChange={e=>changeClient(e.target.value)}>
-              <option value="">Choose a saved contact</option>
+              <option value="">{__studioT("Choose a saved contact")}</option>
               {options.filter(c=>!clientSearch||c._id===contactId||c.title.toLowerCase().includes(clientSearch.toLowerCase())||c.email?.toLowerCase().includes(clientSearch.toLowerCase())).map(c=>
                 <option value={c._id} key={c._id}>{c.title} · {c.email}</option>)}
             </select>
             {activeClient&&<p className="mt-2 flex items-center gap-2 text-xs text-[#918c97]"><UserRound className="size-3.5"/> {activeClient.email}</p>}
-            {searching&&<p className="mt-1 text-xs text-[#988fa2]">Searching contacts…</p>}
+            {searching&&<p className="mt-1 text-xs text-[#988fa2]">{__studioT("Searching contacts…")}</p>}
           </div>
           <div>
-            <p className={LABEL}>Additional clients</p>
+            <p className={LABEL}>{__studioT("Additional clients")}</p>
             <div className="max-h-40 space-y-3 overflow-y-auto border border-[#ede9f0] p-3">
               {options.filter(c=>c._id!==contactId).map(c=><label key={c._id} className="flex items-center gap-2 text-xs">
                 <input type="checkbox" checked={additional.includes(c._id)}
                   onChange={e=>setAdditional(old=>e.target.checked?[...old,c._id]:old.filter(id=>id!==c._id))}/>
                 <span>{c.title} <span className="text-[#a49dab]">({c.email})</span></span>
               </label>)}
-              {!options.length&&<p className="text-xs text-[#999]">No contacts available.</p>}
+              {!options.length&&<p className="text-xs text-[#999]">{__studioT("No contacts available.")}</p>}
             </div>
           </div>
           <div className="grid gap-5 sm:grid-cols-2">
             <div>
-              <label className={LABEL} htmlFor="project-edit-type">Project type</label>
+              <label className={LABEL} htmlFor="project-edit-type">{__studioT("Project type")}</label>
               <select id="project-edit-type" value={kind} className={INPUT} onChange={e=>setKind(e.target.value)}>
-                {Array.from(new Set([kind,...TYPE_OPTIONS])).map(x=><option key={x} value={x}>{x.charAt(0).toUpperCase()+x.slice(1)}</option>)}
+                {Array.from(new Set([kind,...TYPE_OPTIONS])).map(x=><option key={x} value={x}>{__studioT(x.charAt(0).toUpperCase()+x.slice(1))}</option>)}
               </select>
             </div>
             <div>
-              <label className={LABEL} htmlFor="project-edit-date">Project date</label>
+              <label className={LABEL} htmlFor="project-edit-date">{__studioT("Project date")}</label>
               <div className="relative">
                 <input id="project-edit-date" type="date" className={INPUT+" pr-9"} value={date} onChange={e=>setDate(e.target.value)}/>
                 <CalendarDays className="pointer-events-none absolute right-3 top-3.5 size-4 text-[#999]"/>
@@ -158,20 +160,20 @@ export function StudioProjectSheet({project,contacts,onClose,onSaved}:{
             </div>
           </div>
           <div>
-            <label className={LABEL} htmlFor="project-edit-location">Location</label>
-            <input id="project-edit-location" className={INPUT} maxLength={240} value={location} onChange={e=>setLocation(e.target.value)} placeholder="Studio, venue or address"/>
+            <label className={LABEL} htmlFor="project-edit-location">{__studioT("Location")}</label>
+            <input id="project-edit-location" className={INPUT} maxLength={240} value={location} onChange={e=>setLocation(e.target.value)} placeholder={__studioT("Studio, venue or address")}/>
           </div>
           <div>
-            <label className={LABEL} htmlFor="project-edit-description">Description</label>
+            <label className={LABEL} htmlFor="project-edit-description">{__studioT("Description")}</label>
             <textarea id="project-edit-description" className={INPUT+" min-h-[138px] resize-y p-3"} maxLength={12000}
-              value={description} onChange={e=>setDescription(e.target.value)} placeholder="Notes about this project…"/>
+              value={description} onChange={e=>setDescription(e.target.value)} placeholder={__studioT("Notes about this project…")}/>
           </div>
-          {error&&<p role="alert" className="border-l-2 border-red-500 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
+          {error&&<p role="alert" className="border-l-2 border-red-500 bg-red-50 p-3 text-xs text-red-700">{__studioT(error)}</p>}
         </div>
         <footer className="flex shrink-0 justify-end gap-3 border-t border-[#eeeaf1] px-6 py-5 sm:px-8">
-          <button type="button" disabled={busy} onClick={close} className="h-11 border border-[#e7e3ed] px-5 text-xs font-semibold hover:bg-[#faf9fc]">Cancel</button>
+          <button type="button" disabled={busy} onClick={close} className="h-11 border border-[#e7e3ed] px-5 text-xs font-semibold hover:bg-[#faf9fc]">{__studioT("Cancel")}</button>
           <button type="submit" disabled={busy} className="inline-flex h-11 min-w-[135px] items-center justify-center gap-2 bg-[#6337d8] px-5 text-xs font-semibold text-white hover:bg-[#542abc] disabled:opacity-50">
-            {busy?<Loader2 className="size-4 animate-spin"/>:<Check className="size-4"/>}{busy?"Saving…":"Save Changes"}
+            {busy?<Loader2 className="size-4 animate-spin"/>:<Check className="size-4"/>}{busy?__studioT("Saving…"):__studioT("Save Changes")}
           </button>
         </footer>
       </form>

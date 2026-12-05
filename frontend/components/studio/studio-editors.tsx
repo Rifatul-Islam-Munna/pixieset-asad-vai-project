@@ -1,4 +1,5 @@
 "use client";
+import { useStudioLanguage } from "./studio-language-provider";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, Plus, Trash2, X } from "lucide-react";
@@ -25,9 +26,10 @@ type EditorProps = {
 };
 
 function F({ label, children, note }: { label: string; children: ReactNode; note?: string }) {
+  const {t:__studioT}=useStudioLanguage();
   return (
     <label className="block space-y-2 text-[12px] font-medium text-[#37343e]">
-      <span>{label}</span>
+      <span>{__studioT(label)}</span>
       {children}
       {note && <span className="block text-[11px] font-normal text-[#92909a]">{note}</span>}
     </label>
@@ -61,6 +63,7 @@ const COLLABORATOR_VARIABLES = [
 ] as const;
 
 export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplateExists=false, contacts = [], projects = [], onSave, onClose }: EditorProps) {
+  const {t:__studioT,locale:__studioLocale}=useStudioLanguage();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // The editor is shared by different Studio record kinds with distinct field shapes.
@@ -258,7 +261,7 @@ export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplate
   );
   const selection = (name: string, options: Array<[string, string]>) => (
     <select className={INPUT} value={form[name] ?? ""} onChange={(e) => set(name, e.target.value)}>
-      {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      {options.map(([value, label]) => <option key={value} value={value}>{((name==="contactId"||name==="projectId")&&value?label:__studioT(label))}</option>)}
     </select>
   );
   const contactOptions: Array<[string, string]> = [["", "No linked contact"], ...contacts.map((x) => [x._id, x.title] as [string, string])];
@@ -267,115 +270,115 @@ export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplate
     <div className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-[#16141d]/45 px-3 py-8 sm:px-8" role="dialog" aria-modal="true" aria-label={(initial ? "Edit " : "New ") + formTitle}>
       <div className="w-full max-w-[720px] bg-white shadow-[0_25px_100px_rgba(0,0,0,.19)]">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#eee] bg-white px-6 py-5 sm:px-9">
-          <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#8e8b96]">Studio Manager</p>
-            <h2 className="mt-1 text-xl font-semibold">{initial ? "Edit " : "New "}{formTitle}</h2></div>
-          <button type="button" aria-label="Close" onClick={onClose} className="p-2 text-[#777] hover:bg-[#f5f3f7]"><X className="size-5" /></button>
+          <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#8e8b96]">{__studioT("Studio Manager")}</p>
+            <h2 className="mt-1 text-xl font-semibold">{initial ? __studioT("Edit ") : __studioT("New ")}{__studioT(formTitle)}</h2></div>
+          <button type="button" aria-label={__studioT("Close")} onClick={onClose} className="p-2 text-[#777] hover:bg-[#f5f3f7]"><X className="size-5" /></button>
         </div>
         <form onSubmit={(e) => void submit(e)} className="space-y-6 px-6 py-8 sm:px-9">
-          {!isSettings&&!isContact && <F label="Title / Name *">{field("title", "Enter a title")}</F>}
+          {!isSettings&&!isContact && <F label={__studioT("Title / Name *")}>{field("title", "Enter a title")}</F>}
           {isContact&&<div className="grid gap-4 sm:grid-cols-2">
-            <F label="First name *">{field("firstName", "John")}</F>
-            <F label="Last name">{field("lastName", "Smith")}</F>
+            <F label={__studioT("First name *")}>{field("firstName", "John")}</F>
+            <F label={__studioT("Last name")}>{field("lastName", "Smith")}</F>
           </div>}
           {(isContact || isProject || isDocument || isForm || kind === "payment-links") && (
-            <F label="Type">{selection("type", isContact ? [["client","Client"],["lead","Lead"],["other","Other"]]
+            <F label={__studioT("Type")}>{selection("type", isContact ? [["client","Client"],["lead","Lead"],["other","Other"]]
               : isProject ? [["portrait","Portrait"],["wedding","Wedding"],["event","Event"],["commercial","Commercial"],["other","Other"]]
               : isDocument ? [["contract","Contract"],["questionnaire","Questionnaire"],["quote","Quote"]]
               : isForm ? [["lead","Lead"],["client","Client"]] : [["manual","Manual payment request"]])}</F>
           )}
           {(kind === "documents" || isInvoice || kind === "payment-links") && (
             <div className="grid gap-4 sm:grid-cols-2">
-              <F label="Client">{selection("contactId", contactOptions)}</F>
-              <F label="Project">{selection("projectId", projectOptions)}</F>
+              <F label={__studioT("Client")}>{selection("contactId", contactOptions)}</F>
+              <F label={__studioT("Project")}>{selection("projectId", projectOptions)}</F>
             </div>
           )}
-          {isProject && <F label="Primary client">{selection("contactId", contactOptions)}</F>}
+          {isProject && <F label={__studioT("Primary client")}>{selection("contactId", contactOptions)}</F>}
           {(isContact || isInvoice || isDocument || kind === "payment-links") && (
             <div className="grid gap-4 sm:grid-cols-2">
-              <F label="Email">{field("email", "client@example.com", "email")}</F>
-              {isContact ? <F label="Phone">{field("phone", "+1 234 567 890")}</F> : null}
+              <F label={__studioT("Email")}>{field("email", "client@example.com", "email")}</F>
+              {isContact ? <F label={__studioT("Phone")}>{field("phone", "+1 234 567 890")}</F> : null}
             </div>
           )}
           {isContact && <>
-            <F label="Contact date">{field("contactDate","","date")}</F>
-            <div className="border-t pt-5 space-y-4"><h3 className="text-sm font-semibold">Event details</h3>
-              <div className="grid gap-4 sm:grid-cols-2"><div><p className="mb-2 text-xs font-medium">Event type</p><StudioEventTypeSelect value={form.eventType||""} onChange={value=>set("eventType",value)}/></div><F label="Event date">{field("eventDate","","date")}</F></div>
-              <F label="Period">{field("eventPeriod","e.g. Morning or evening")}</F><StudioMethodSelect kind="contactMethods" value={form.contactMethod||""} onChange={value=>set("contactMethod",value)}/>
+            <F label={__studioT("Contact date")}>{field("contactDate","","date")}</F>
+            <div className="border-t pt-5 space-y-4"><h3 className="text-sm font-semibold">{__studioT("Event details")}</h3>
+              <div className="grid gap-4 sm:grid-cols-2"><div><p className="mb-2 text-xs font-medium">{__studioT("Event type")}</p><StudioEventTypeSelect value={form.eventType||""} onChange={value=>set("eventType",value)}/></div><F label={__studioT("Event date")}>{field("eventDate","","date")}</F></div>
+              <F label={__studioT("Period")}>{field("eventPeriod","e.g. Morning or evening")}</F><StudioMethodSelect kind="contactMethods" value={form.contactMethod||""} onChange={value=>set("contactMethod",value)}/>
             </div>
-            <F label="Company">{field("company", "Company name (optional)")}</F>
-            <F label="Address line 1">{field("address", "Street address")}</F>
-            <F label="Address line 2">{field("address2", "Apartment, suite, etc.")}</F>
+            <F label={__studioT("Company")}>{field("company", "Company name (optional)")}</F>
+            <F label={__studioT("Address line 1")}>{field("address", "Street address")}</F>
+            <F label={__studioT("Address line 2")}>{field("address2", "Apartment, suite, etc.")}</F>
             <div className="grid gap-4 sm:grid-cols-2">
-              <F label="City">{field("city")}</F>
-              <F label="State / Province">{field("state")}</F>
-              <F label="Postcode">{field("postcode")}</F>
-              <F label="Country">{field("country")}</F>
+              <F label={__studioT("City")}>{field("city")}</F>
+              <F label={__studioT("State / Province")}>{field("state")}</F>
+              <F label={__studioT("Postcode")}>{field("postcode")}</F>
+              <F label={__studioT("Country")}>{field("country")}</F>
             </div>
           </>}
           {(isProject || isDocument || isInvoice || isForm || kind === "payment-links") && (
-            <F label={isProject ? "Project description" : isForm ? "Form description" : "Description"}>
-              <textarea className={TEXTAREA} value={form.description || ""} onChange={(e) => set("description", e.target.value)} placeholder="Add a description..." />
+            <F label={isProject ? __studioT("Project description") : isForm ? __studioT("Form description") : __studioT("Description")}>
+              <textarea className={TEXTAREA} value={form.description || ""} onChange={(e) => set("description", e.target.value)} placeholder={__studioT("Add a description...")} />
             </F>
           )}
           {isProject && <div className="grid gap-4 sm:grid-cols-2">
-            <F label="Stage">{selection("status", [["","Inquiry"],["inquiry","Inquiry"],["booked","Booked"],["post-production","Post-production"],["completed","Completed"],["cancelled","Cancelled"]])}</F>
-            <F label="Project date">{field("date", "", "date")}</F>
+            <F label={__studioT("Stage")}>{selection("status", [["","Inquiry"],["inquiry","Inquiry"],["booked","Booked"],["post-production","Post-production"],["completed","Completed"],["cancelled","Cancelled"]])}</F>
+            <F label={__studioT("Project date")}>{field("date", "", "date")}</F>
           </div>}
           {isProject&&<>
-            <F label="Location">{field("location", "Studio or event location")}</F>
+            <F label={__studioT("Location")}>{field("location", "Studio or event location")}</F>
             <div className="space-y-3 border-t border-[#eee] pt-5">
-              <p className="text-sm font-semibold">Additional clients</p>
-              <p className="text-xs text-[#898590]">Choose any other contacts involved in this project.</p>
+              <p className="text-sm font-semibold">{__studioT("Additional clients")}</p>
+              <p className="text-xs text-[#898590]">{__studioT("Choose any other contacts involved in this project.")}</p>
               <div className="grid max-h-40 gap-3 overflow-y-auto sm:grid-cols-2">
                 {contacts.filter(c=>c._id!==form.contactId).map(c=><label key={c._id} className="flex items-center gap-2 text-xs">
                   <input type="checkbox" checked={Array.isArray(form.additionalClientIds)&&form.additionalClientIds.includes(c._id)}
                     onChange={e=>set("additionalClientIds",e.target.checked
                       ?[...(form.additionalClientIds||[]),c._id]:(form.additionalClientIds||[]).filter((id:string)=>id!==c._id))}/>
                   {c.title}</label>)}
-                {!contacts.length&&<p className="text-xs text-[#999]">No contacts available.</p>}
+                {!contacts.length&&<p className="text-xs text-[#999]">{__studioT("No contacts available.")}</p>}
               </div>
             </div>
           </>}
-          {isProject && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={Boolean(form.archived)} onChange={(e) => set("archived", e.target.checked)} /> Archive this project</label>}
-          {(isInvoice || isSettings || kind === "payment-links") && <F label="Currency">{selection("currency", [["BDT","BDT — Bangladeshi Taka"],["USD","USD — US Dollar"],["EUR","EUR — Euro"],["GBP","GBP — British Pound"],["SGD","SGD — Singapore Dollar"],["INR","INR — Indian Rupee"]])}</F>}
+          {isProject && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={Boolean(form.archived)} onChange={(e) => set("archived", e.target.checked)} />{__studioT("Archive this project")}</label>}
+          {(isInvoice || isSettings || kind === "payment-links") && <F label={__studioT("Currency")}>{selection("currency", [["BDT","BDT — Bangladeshi Taka"],["USD","USD — US Dollar"],["EUR","EUR — Euro"],["GBP","GBP — British Pound"],["SGD","SGD — Singapore Dollar"],["INR","INR — Indian Rupee"]])}</F>}
           {isInvoice && <>
-            <div className="flex items-center justify-between border-b pb-3"><h3 className="text-lg font-semibold">Items</h3><span className="text-xs text-[#888]">Quantity × Price</span></div>
+            <div className="flex items-center justify-between border-b pb-3"><h3 className="text-lg font-semibold">{__studioT("Items")}</h3><span className="text-xs text-[#888]">{__studioT("Quantity × Price")}</span></div>
             {invoiceLines.map((line, index) => (
               <div key={index} className="space-y-3 bg-[#f9f8fa] p-4">
                 <div className="flex gap-3">
-                  <input className={INPUT} placeholder="Item / service" value={line.name}
+                  <input className={INPUT} placeholder={__studioT("Item / service")} value={line.name}
                     onChange={(e) => setInvoiceLines((prev) => prev.map((x,i) => i===index ? {...x,name:e.target.value} : x))} />
-                  <button type="button" title="Remove item" onClick={() => setInvoiceLines((rows) => rows.length > 1 ? rows.filter((_,i) => i!==index) : rows)}
+                  <button type="button" title={__studioT("Remove item")} onClick={() => setInvoiceLines((rows) => rows.length > 1 ? rows.filter((_,i) => i!==index) : rows)}
                     className="p-2 text-[#9a98a0] hover:text-red-600"><Trash2 className="size-4" /></button>
                 </div>
-                <input className={INPUT} placeholder="Description (optional)" value={line.description}
+                <input className={INPUT} placeholder={__studioT("Description (optional)")} value={line.description}
                   onChange={(e) => setInvoiceLines((prev) => prev.map((x,i) => i===index ? {...x,description:e.target.value} : x))} />
                 <div className="grid grid-cols-2 gap-3">
-                  <F label="Quantity"><input className={INPUT} type="number" min="0.01" step="0.01" value={line.quantity}
+                  <F label={__studioT("Quantity")}><input className={INPUT} type="number" min="0.01" step="0.01" value={line.quantity}
                     onChange={(e) => setInvoiceLines((prev) => prev.map((x,i) => i===index ? {...x,quantity:Number(e.target.value)} : x))}/></F>
-                  <F label="Unit price"><input className={INPUT} type="number" min="0" step="0.01" value={line.unitPrice}
+                  <F label={__studioT("Unit price")}><input className={INPUT} type="number" min="0" step="0.01" value={line.unitPrice}
                     onChange={(e) => setInvoiceLines((prev) => prev.map((x,i) => i===index ? {...x,unitPrice:Number(e.target.value)} : x))}/></F>
                 </div>
               </div>
             ))}
-            <button type="button" className="inline-flex items-center gap-2 text-sm font-medium text-[#6337d8]" onClick={() => setInvoiceLines((prev) => [...prev,{name:"",description:"",quantity:1,unitPrice:0}])}><Plus className="size-4" /> Add Item</button>
+            <button type="button" className="inline-flex items-center gap-2 text-sm font-medium text-[#6337d8]" onClick={() => setInvoiceLines((prev) => [...prev,{name:"",description:"",quantity:1,unitPrice:0}])}><Plus className="size-4" />{__studioT("Add Item")}</button>
             <div className="grid grid-cols-2 gap-4">
-              <F label="Discount %">{field("discountPercent", "0", "number")}</F>
-              <F label="Tax %">{field("taxPercent", "0", "number")}</F>
+              <F label={__studioT("Discount %")}>{field("discountPercent", "0", "number")}</F>
+              <F label={__studioT("Tax %")}>{field("taxPercent", "0", "number")}</F>
             </div>
-            <p className="border-t py-3 text-right text-lg font-semibold">Total: {form.currency} {total.toLocaleString(undefined,{minimumFractionDigits:2})}</p>
-            <F label="Notes"><textarea className={TEXTAREA} value={form.notes || ""} onChange={(e)=>set("notes",e.target.value)} /></F>
-            <F label="Payment due">{field("dueDate", "", "date")}</F>
+            <p className="border-t py-3 text-right text-lg font-semibold">{__studioT("Total: ")}{form.currency} {total.toLocaleString(__studioLocale,{minimumFractionDigits:2})}</p>
+            <F label={__studioT("Notes")}><textarea className={TEXTAREA} value={form.notes || ""} onChange={(e)=>set("notes",e.target.value)} /></F>
+            <F label={__studioT("Payment due")}>{field("dueDate", "", "date")}</F>
           </>}
           {isCollaboratorTemplate && <>
             <label className="flex items-start gap-3 border border-[#e8e5ee] bg-[#faf9fc] p-4 text-xs">
               <input type="checkbox" className="mt-0.5 accent-[#6337d8]" checked={Boolean(form.defaultFor)} onChange={e=>set("defaultFor",e.target.checked)}/>
-              <span><strong className="block text-[#302b38]">Set as default {form.type==="collaborator-member"?"member invitation":"external invitation"}</strong>
-                <span className="mt-1 block font-normal text-[#898391]">Automatically use this email for events unless a different template is selected.</span></span>
+              <span><strong className="block text-[#302b38]">{__studioT("Set as default ")}{form.type==="collaborator-member"?__studioT("member invitation"):__studioT("external invitation")}</strong>
+                <span className="mt-1 block font-normal text-[#898391]">{__studioT("Automatically use this email for events unless a different template is selected.")}</span></span>
             </label>
             <div className="space-y-2 rounded border border-[#e8e5ee] bg-[#faf9fc] p-3">
-              <p className="text-xs font-semibold text-[#302b38]">Email variables</p>
-              <p className="text-[11px] leading-5 text-[#898391]">Drag a variable into the subject or message, or click it to insert at your cursor. Values are filled automatically when the email is sent.</p>
+              <p className="text-xs font-semibold text-[#302b38]">{__studioT("Email variables")}</p>
+              <p className="text-[11px] leading-5 text-[#898391]">{__studioT("Drag a variable into the subject or message, or click it to insert at your cursor. Values are filled automatically when the email is sent.")}</p>
               <div className="flex flex-wrap gap-2">
                 {COLLABORATOR_VARIABLES.filter(([,key])=>key!=="dashboard_url"||form.type==="collaborator-member").map(([label,key])=>{
                   const token="{{"+key+"}}";
@@ -383,98 +386,98 @@ export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplate
                     title={"Insert "+label} className="inline-flex cursor-grab items-center gap-1.5 rounded border border-[#e7e2f0] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#6337d8] hover:bg-[#f3edff] active:cursor-grabbing"
                     onMouseDown={e=>{if(e.detail>1)e.preventDefault();}}
                     onDragStart={e=>{e.dataTransfer.setData("text/plain",token);e.dataTransfer.effectAllowed="copy";}}
-                    onClick={()=>insertVariable(token)}><span aria-hidden="true" className="text-[#a698c5]">::</span>{label}</button>;
+                    onClick={()=>insertVariable(token)}><span aria-hidden="true" className="text-[#a698c5]">::</span>{__studioT(label)}</button>;
                 })}
               </div>
             </div>
           </>}
-          {isEmailTemplate && <F label="Email subject">
-            <input ref={subjectRef} className={INPUT} value={form.subject||""} onFocus={()=>{activeEmailField.current="subject";}} onDragOver={e=>{if(e.dataTransfer.types.includes("text/plain"))e.dataTransfer.dropEffect="copy";}} onChange={e=>set("subject",e.target.value)} placeholder="Email subject"/>
+          {isEmailTemplate && <F label={__studioT("Email subject")}>
+            <input ref={subjectRef} className={INPUT} value={form.subject||""} onFocus={()=>{activeEmailField.current="subject";}} onDragOver={e=>{if(e.dataTransfer.types.includes("text/plain"))e.dataTransfer.dropEffect="copy";}} onChange={e=>set("subject",e.target.value)} placeholder={__studioT("Email subject")}/>
           </F>}
-          {(isDocument || isTemplate) && (form.type !== "invoice" || !isTemplate) && <F label={isEmailTemplate?"Email message":isDocument?"Document content":"Template content"}>
-            <textarea ref={contentRef} className={TEXTAREA+" min-h-[240px]"} value={form.content || ""} placeholder={isEmailTemplate?"Write your message here...":"Write the content of this document..."} onFocus={()=>{activeEmailField.current="content";}} onDragOver={e=>{if(e.dataTransfer.types.includes("text/plain"))e.dataTransfer.dropEffect="copy";}} onChange={e=>set("content",e.target.value)}/>
-            {isCollaboratorTemplate && <p className="text-[11px] text-[#898590]">{form.type==="collaborator-member"?"A dashboard invitation button is added automatically.":"External invitations are email-only, with no dashboard button."}</p>}
+          {(isDocument || isTemplate) && (form.type !== "invoice" || !isTemplate) && <F label={isEmailTemplate?__studioT("Email message"):isDocument?__studioT("Document content"):__studioT("Template content")}>
+            <textarea ref={contentRef} className={TEXTAREA+" min-h-[240px]"} value={form.content || ""} placeholder={isEmailTemplate?__studioT("Write your message here..."):__studioT("Write the content of this document...")} onFocus={()=>{activeEmailField.current="content";}} onDragOver={e=>{if(e.dataTransfer.types.includes("text/plain"))e.dataTransfer.dropEffect="copy";}} onChange={e=>set("content",e.target.value)}/>
+            {isCollaboratorTemplate && <p className="text-[11px] text-[#898590]">{form.type==="collaborator-member"?__studioT("A dashboard invitation button is added automatically."):__studioT("External invitations are email-only, with no dashboard button.")}</p>}
           </F>}
           {isTemplate&&form.type==="invoice"&&<>
-            <h3 className="border-t pt-4 font-semibold">Reusable invoice items</h3>
+            <h3 className="border-t pt-4 font-semibold">{__studioT("Reusable invoice items")}</h3>
             {invoiceLines.map((line,i)=><div className="grid gap-3 border bg-[#faf9fd] p-3 sm:grid-cols-[1fr_80px_125px_30px]" key={i}>
-              <input className={INPUT} placeholder="Service name" value={line.name} onChange={(e)=>setInvoiceLines(prev=>prev.map((x,j)=>j===i?{...x,name:e.target.value}:x))}/>
-              <input className={INPUT} aria-label="Quantity" type="number" min="0.01" step="0.01" value={line.quantity} onChange={(e)=>setInvoiceLines(prev=>prev.map((x,j)=>j===i?{...x,quantity:Number(e.target.value)}:x))}/>
-              <input className={INPUT} aria-label="Unit price" type="number" min="0" step="0.01" value={line.unitPrice} onChange={(e)=>setInvoiceLines(prev=>prev.map((x,j)=>j===i?{...x,unitPrice:Number(e.target.value)}:x))}/>
-              <button type="button" aria-label="Remove item" onClick={()=>setInvoiceLines(prev=>prev.length>1?prev.filter((_,j)=>i!==j):prev)}><Trash2 className="size-4"/></button>
+              <input className={INPUT} placeholder={__studioT("Service name")} value={line.name} onChange={(e)=>setInvoiceLines(prev=>prev.map((x,j)=>j===i?{...x,name:e.target.value}:x))}/>
+              <input className={INPUT} aria-label={__studioT("Quantity")} type="number" min="0.01" step="0.01" value={line.quantity} onChange={(e)=>setInvoiceLines(prev=>prev.map((x,j)=>j===i?{...x,quantity:Number(e.target.value)}:x))}/>
+              <input className={INPUT} aria-label={__studioT("Unit price")} type="number" min="0" step="0.01" value={line.unitPrice} onChange={(e)=>setInvoiceLines(prev=>prev.map((x,j)=>j===i?{...x,unitPrice:Number(e.target.value)}:x))}/>
+              <button type="button" aria-label={__studioT("Remove item")} onClick={()=>setInvoiceLines(prev=>prev.length>1?prev.filter((_,j)=>i!==j):prev)}><Trash2 className="size-4"/></button>
             </div>)}
-            <button type="button" className={BUTTON} onClick={()=>setInvoiceLines(prev=>[...prev,{name:"",description:"",quantity:1,unitPrice:0}])}><Plus className="size-4"/> Add item</button>
-            <div className="grid gap-4 sm:grid-cols-2"><F label="Discount %">{field("discountPercent","","number")}</F><F label="Tax %">{field("taxPercent","","number")}</F></div>
+            <button type="button" className={BUTTON} onClick={()=>setInvoiceLines(prev=>[...prev,{name:"",description:"",quantity:1,unitPrice:0}])}><Plus className="size-4"/>{__studioT("Add item")}</button>
+            <div className="grid gap-4 sm:grid-cols-2"><F label={__studioT("Discount %")}>{field("discountPercent","","number")}</F><F label={__studioT("Tax %")}>{field("taxPercent","","number")}</F></div>
           </>}
           {(isQuote || (isTemplate && form.type === "quote")) && <div className="grid gap-4 sm:grid-cols-2">
-            <F label="Quoted amount">{field("amount","0","number")}</F>
-            <F label="Currency">{selection("currency", [["BDT","BDT"],["USD","USD"],["EUR","EUR"],["GBP","GBP"],["SGD","SGD"]])}</F>
+            <F label={__studioT("Quoted amount")}>{field("amount","0","number")}</F>
+            <F label={__studioT("Currency")}>{selection("currency", [["BDT","BDT"],["USD","USD"],["EUR","EUR"],["GBP","GBP"],["SGD","SGD"]])}</F>
           </div>}
           {(isQuestionnaire || (isTemplate && form.type === "questionnaire")) && <div className="space-y-4 border-t border-[#eee] pt-6">
-            <h3 className="text-lg font-semibold">Questionnaire fields</h3>
-            <p className="text-xs leading-6 text-[#888]">These questions appear on the client-facing document link.</p>
+            <h3 className="text-lg font-semibold">{__studioT("Questionnaire fields")}</h3>
+            <p className="text-xs leading-6 text-[#888]">{__studioT("These questions appear on the client-facing document link.")}</p>
             {questions.map((q,i)=><div key={i} className="space-y-3 border border-[#e9e7ed] p-4">
               <div className="flex items-center gap-3">
-                <input className={INPUT} value={q.label} placeholder="Question label" onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,label:e.target.value,name:e.target.value.toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,60)}:x))}/>
-                <button type="button" title="Remove field" onClick={()=>setQuestions(prev=>prev.filter((_,j)=>j!==i))}><Trash2 className="size-4"/></button>
+                <input className={INPUT} value={q.label} placeholder={__studioT("Question label")} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,label:e.target.value,name:e.target.value.toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,60)}:x))}/>
+                <button type="button" title={__studioT("Remove field")} onClick={()=>setQuestions(prev=>prev.filter((_,j)=>j!==i))}><Trash2 className="size-4"/></button>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <select className={INPUT} value={q.type} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,type:e.target.value}:x))}>
-                  <option value="text">Short answer</option><option value="textarea">Long answer</option><option value="select">Dropdown</option><option value="date">Date</option>
+                  <option value="text">{__studioT("Short answer")}</option><option value="textarea">{__studioT("Long answer")}</option><option value="select">{__studioT("Dropdown")}</option><option value="date">{__studioT("Date")}</option>
                 </select>
-                <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={q.required} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,required:e.target.checked}:x))}/> Required</label>
+                <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={q.required} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,required:e.target.checked}:x))}/>{__studioT("Required")}</label>
               </div>
-              {q.type==="select"&&<input className={INPUT} placeholder="Options separated by commas" value={q.options||""} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,options:e.target.value}:x))}/>}
+              {q.type==="select"&&<input className={INPUT} placeholder={__studioT("Options separated by commas")} value={q.options||""} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,options:e.target.value}:x))}/>}
             </div>)}
-            <button type="button" className={BUTTON} onClick={()=>setQuestions(prev=>[...prev,{name:"question-"+(prev.length+1),label:"",type:"text",required:false}])}><Plus className="size-4"/> Add question</button>
+            <button type="button" className={BUTTON} onClick={()=>setQuestions(prev=>[...prev,{name:"question-"+(prev.length+1),label:"",type:"text",required:false}])}><Plus className="size-4"/>{__studioT("Add question")}</button>
           </div>}
           {isForm && <>
             <div className="border-t pt-5">
-              <h3 className="mb-1 text-lg font-semibold">Form fields</h3>
-              <p className="mb-4 text-xs text-[#888]">Name, email, and message fields are included automatically.</p>
+              <h3 className="mb-1 text-lg font-semibold">{__studioT("Form fields")}</h3>
+              <p className="mb-4 text-xs text-[#888]">{__studioT("Name, email, and message fields are included automatically.")}</p>
               {questions.map((q,i) => <div className="mb-3 grid gap-2 border border-[#e9e7ed] p-3 sm:grid-cols-[1fr_150px_28px] sm:items-center" key={i}>
-                <input className={INPUT} value={q.label} placeholder="Question label" onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,label:e.target.value,name:e.target.value.toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,60)}:x))}/>
+                <input className={INPUT} value={q.label} placeholder={__studioT("Question label")} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,label:e.target.value,name:e.target.value.toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,60)}:x))}/>
                 <select className={INPUT} value={q.type} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,type:e.target.value}:x))}>
-                  <option value="text">Text</option><option value="textarea">Long text</option><option value="select">Dropdown</option><option value="date">Date</option>
+                  <option value="text">{__studioT("Text")}</option><option value="textarea">{__studioT("Long text")}</option><option value="select">{__studioT("Dropdown")}</option><option value="date">{__studioT("Date")}</option>
                 </select>
-                <button type="button" title="Remove field" onClick={()=>setQuestions(prev=>prev.filter((_,j)=>j!==i))}><X className="size-4"/></button>
-                {q.type==="select" && <input className={INPUT+" sm:col-span-2"} placeholder="Options separated by commas" value={q.options||""} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,options:e.target.value}:x))}/>}
-                <label className="col-span-full flex items-center gap-2 text-xs text-[#777]"><input type="checkbox" checked={q.required} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,required:e.target.checked}:x))}/> Required field</label>
+                <button type="button" title={__studioT("Remove field")} onClick={()=>setQuestions(prev=>prev.filter((_,j)=>j!==i))}><X className="size-4"/></button>
+                {q.type==="select" && <input className={INPUT+" sm:col-span-2"} placeholder={__studioT("Options separated by commas")} value={q.options||""} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,options:e.target.value}:x))}/>}
+                <label className="col-span-full flex items-center gap-2 text-xs text-[#777]"><input type="checkbox" checked={q.required} onChange={(e)=>setQuestions(prev=>prev.map((x,j)=>j===i?{...x,required:e.target.checked}:x))}/>{__studioT("Required field")}</label>
               </div>)}
-              <button type="button" className={BUTTON} onClick={()=>setQuestions(prev=>[...prev,{name:"question-"+(prev.length+1),label:"",type:"text",required:false}])}><Plus className="size-4"/> Add field</button>
+              <button type="button" className={BUTTON} onClick={()=>setQuestions(prev=>[...prev,{name:"question-"+(prev.length+1),label:"",type:"text",required:false}])}><Plus className="size-4"/>{__studioT("Add field")}</button>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <F label="New contact type">{selection("contactType", [["lead","Lead"],["client","Client"],["other","Other"]])}</F>
-              <F label="Submit button text">{field("buttonLabel", "Submit")}</F>
+              <F label={__studioT("New contact type")}>{selection("contactType", [["lead","Lead"],["client","Client"],["other","Other"]])}</F>
+              <F label={__studioT("Submit button text")}>{field("buttonLabel", "Submit")}</F>
             </div>
-            <F label="Success message">{field("successMessage", "Thank you for contacting us!")}</F>
+            <F label={__studioT("Success message")}>{field("successMessage", "Thank you for contacting us!")}</F>
           </>}
           {isSettings && <>
-            <F label="Studio / Company name">{field("company", "Your photography studio")}</F>
+            <F label={__studioT("Studio / Company name")}>{field("company", "Your photography studio")}</F>
             <div className="grid gap-4 sm:grid-cols-2">
-              <F label="Contact email">{field("email","hello@studio.com","email")}</F>
-              <F label="Phone">{field("phone")}</F>
+              <F label={__studioT("Contact email")}>{field("email","hello@studio.com","email")}</F>
+              <F label={__studioT("Phone")}>{field("phone")}</F>
             </div>
-            <F label="Business address">{field("address")}</F>
-            <F label="Project stages" note="Separate stage names with commas. These appear on the project board.">{field("projectStages","inquiry, booked, post-production, completed")}</F>
+            <F label={__studioT("Business address")}>{field("address")}</F>
+            <F label={__studioT("Project stages")} note="Separate stage names with commas. These appear on the project board.">{field("projectStages","inquiry, booked, post-production, completed")}</F>
           </>}
           {kind === "payment-links" && <>
-            <F label="Requested amount">{field("amount","0","number")}</F>
-            <F label="Payment request status">{selection("status", [["","Draft"],["draft","Draft"],["active","Active"],["cancelled","Cancelled"]])}</F>
-            <F label="Expires on (optional)">{field("dueDate","","date")}</F>
-            <F label="Payment instructions / notes"><textarea className={TEXTAREA} value={form.notes||""} onChange={(e)=>set("notes",e.target.value)} /></F>
-            <p className="text-xs leading-5 text-[#9a680e]">This is a manual payment request record. It does not process online card payments. Use invoices to track payments you receive.</p>
+            <F label={__studioT("Requested amount")}>{field("amount","0","number")}</F>
+            <F label={__studioT("Payment request status")}>{selection("status", [["","Draft"],["draft","Draft"],["active","Active"],["cancelled","Cancelled"]])}</F>
+            <F label={__studioT("Expires on (optional)")}>{field("dueDate","","date")}</F>
+            <F label={__studioT("Payment instructions / notes")}><textarea className={TEXTAREA} value={form.notes||""} onChange={(e)=>set("notes",e.target.value)} /></F>
+            <p className="text-xs leading-5 text-[#9a680e]">{__studioT("This is a manual payment request record. It does not process online card payments. Use invoices to track payments you receive.")}</p>
           </>}
           {kind === "discounts" && <div className="grid gap-4 sm:grid-cols-2">
-            <F label="Discount code">{field("code","STUDIO10")}</F>
-            <F label="Discount percentage">{field("amount","10","number")}</F>
-            <F label="Expires">{field("dueDate","","date")}</F>
-            <F label="Status">{selection("status", [["","Active"],["active","Active"],["inactive","Inactive"]])}</F>
+            <F label={__studioT("Discount code")}>{field("code","STUDIO10")}</F>
+            <F label={__studioT("Discount percentage")}>{field("amount","10","number")}</F>
+            <F label={__studioT("Expires")}>{field("dueDate","","date")}</F>
+            <F label={__studioT("Status")}>{selection("status", [["","Active"],["active","Active"],["inactive","Inactive"]])}</F>
           </div>}
-          {error && <p role="alert" className="bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
+          {error && <p role="alert" className="bg-red-50 px-4 py-3 text-sm text-red-700">{__studioT(error)}</p>}
           <div className="flex justify-end gap-3 border-t border-[#eee] pt-6">
-            <button type="button" className={BUTTON} onClick={onClose}>Cancel</button>
-            <button className={PURPLE} type="submit" disabled={saving}><Check className="size-4" /> {saving ? "Saving…" : initial ? "Save Changes" : "Create " + formTitle}</button>
+            <button type="button" className={BUTTON} onClick={onClose}>{__studioT("Cancel")}</button>
+            <button className={PURPLE} type="submit" disabled={saving}><Check className="size-4" /> {saving ? __studioT("Saving…") : initial ? __studioT("Save Changes") : "Create " + formTitle}</button>
           </div>
         </form>
       </div>

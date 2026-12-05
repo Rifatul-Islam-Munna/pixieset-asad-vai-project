@@ -1,4 +1,5 @@
 "use client";
+import { useStudioLanguage } from "./studio-language-provider";
 
 import { confirmAction } from "@/lib/app-dialog";
 import {useEffect,useMemo,useRef,useState} from "react";
@@ -73,6 +74,7 @@ export function StudioDocumentDesigner({
   kind,initial,templateMode=false,contacts,projects,contextClient=null,
   defaultContactId="",defaultProjectId="",defaultEmail="",events=[],onClose,onSaved,
 }:Props){
+  const {t:__studioT,locale:__studioLocale}=useStudioLanguage();
   const details=initial?.details||{};
   const isTemplate=templateMode||initial?.kind==="templates";
   const [saved,setSaved]=useState<StudioRecord|null>(initial||null);
@@ -224,7 +226,7 @@ export function StudioDocumentDesigner({
         await studioUpdate(isTemplate?"templates":"documents",saved._id,savePayload()):
         await studioCreate(isTemplate?"templates":"documents",savePayload());
       setSaved(record);setDirty(false);setDraftStatus("saved");
-      if(!silent)toast.success(isTemplate?(kind==="quote"?"Quote template saved":"Questionnaire template saved"):(kind==="quote"?"Quote saved":"Questionnaire saved"));
+      if(!silent)toast.success(__studioT(isTemplate?(kind==="quote"?"Quote template saved":"Questionnaire template saved"):(kind==="quote"?"Quote saved":"Questionnaire saved")));
       await onSaved();
       return record;
     }catch(e){
@@ -254,47 +256,47 @@ export function StudioDocumentDesigner({
         ?await studioUpdate("templates",saved._id,templatePayload)
         :await studioCreate("templates",templatePayload);
       if(isTemplate){setSaved(record);setDirty(false);setDraftStatus("saved");}
-      toast.success(isTemplate?(kind==="quote"?"Quote template updated":"Questionnaire template updated"):(kind==="quote"?"Quote template saved":"Questionnaire template saved"));
+      toast.success(__studioT(isTemplate?(kind==="quote"?"Quote template updated":"Questionnaire template updated"):(kind==="quote"?"Quote template saved":"Questionnaire template saved")));
       await onSaved();
     }catch(e){setError(e instanceof Error?e.message:"Could not save reusable template");}
     finally{setBusy(false);}
   };
   const send=async()=>{
-    if(isTemplate){toast.info("Save the template, then use it to create a client document.");return;}
-    if(locked){toast.info("The document was already sent");return;}
+    if(isTemplate){toast.info(__studioT("Save the template, then use it to create a client document."));return;}
+    if(locked){toast.info(__studioT("The document was already sent"));return;}
     if(savingRef.current||busy)return;
     const record=(!saved||dirty)?await persist():saved;
     if(!record)return;
-    if(!(await confirmAction("Send this "+kind+" to "+email+"? The client will receive a secure link.")))return;
+    if(!(await confirmAction("Send this "+kind+" to "+email+"? The client will receive a secure link.", __studioT)))return;
     setBusy(true);setError("");
     try{
       const result=await studioSendContract(record._id);
       setSaved(result.record);setDirty(false);setPreview(true);
-      toast.success(kind==="quote"?"Quote sent to client":"Questionnaire sent to client");
+      toast.success(__studioT(kind==="quote"?"Quote sent to client":"Questionnaire sent to client"));
       await onSaved();
     }catch(e){setError(e instanceof Error?e.message:"Could not send document")}
     finally{setBusy(false);}
   };
   const copy=async()=>{
-    if(isTemplate){toast.info("Templates do not have client links. Create a document from the template first.");return;}
-    if(!saved?._id){toast.error("Save the draft before copying a public link");return;}
+    if(isTemplate){toast.info(__studioT("Templates do not have client links. Create a document from the template first."));return;}
+    if(!saved?._id){toast.error(__studioT("Save the draft before copying a public link"));return;}
     try{await copyStudioPublicLink("documents",saved._id);
-      toast.success(saved.status==="draft"?"Shareable draft preview link copied":"Client link copied");}
-    catch(e){toast.error(e instanceof Error?e.message:"Could not copy public link");}
+      toast.success(__studioT(saved.status==="draft"?"Shareable draft preview link copied":"Client link copied"));}
+    catch(e){toast.error(__studioT(e instanceof Error?e.message:"Could not copy public link"));}
   };
   const remove=async()=>{
     setActions(false);
-    if(!saved||locked||!(await confirmAction("Delete this "+(isTemplate?"template":"draft")+"? This cannot be undone.")))return;
+    if(!saved||locked||!(await confirmAction("Delete this "+(isTemplate?"template":"draft")+"? This cannot be undone.", __studioT)))return;
     setBusy(true);
     try{
       await studioDelete(isTemplate?"templates":"documents",saved._id);
-      toast.success(isTemplate?"Template deleted":"Draft deleted");
+      toast.success(__studioT(isTemplate?"Template deleted":"Draft deleted"));
       await onSaved();onClose();
     }catch(e){setError(e instanceof Error?e.message:"Delete failed");setBusy(false);}
   };
   const close=async ()=>{
     if(busy)return;
-    if(dirty&&!(await confirmAction("Discard unsaved changes?")))return;
+    if(dirty&&!(await confirmAction("Discard unsaved changes?", __studioT)))return;
     onClose();
   };
   const changePreviewChoice=(id:string,value:string,multiple=false)=>{
@@ -313,7 +315,7 @@ export function StudioDocumentDesigner({
       {["radio","checkbox","select"].includes(q.type)?
         (q.type==="select"?
           <select className={field} value={value} onChange={e=>choose(e.target.value)}>
-            <option value="">Choose an option</option>
+            <option value="">{__studioT("Choose an option")}</option>
             {q.options.filter(Boolean).map((opt,i)=><option key={i}>{opt}</option>)}
           </select>:
           <div className="space-y-3">
@@ -331,14 +333,13 @@ export function StudioDocumentDesigner({
             </label>)}
             {q.allowOther&&<label className="flex items-center gap-3 text-xs text-[#555]">
               <input type={q.type==="radio"?"radio":"checkbox"} name={q.type==="radio"?q.name+"-preview":undefined}
-                checked={value.includes("Other: ")} onChange={()=>choose("Other: Please specify")}/>Other
-            </label>}
+                checked={value.includes("Other: ")} onChange={()=>choose("Other: Please specify")}/>{__studioT("Other")}</label>}
           </div>
         ):
-      q.type==="textarea"?<textarea className={textarea} placeholder="Your answer" value={value} onChange={e=>choose(e.target.value)}/>:
-      <input type={q.type==="date"?"date":"text"} className={field} placeholder="Your answer"
+      q.type==="textarea"?<textarea className={textarea} placeholder={__studioT("Your answer")} value={value} onChange={e=>choose(e.target.value)}/>:
+      <input type={q.type==="date"?"date":"text"} className={field} placeholder={__studioT("Your answer")}
         value={value} onChange={e=>choose(e.target.value)}/>}
-      {readonlyPreview&&q.required&&<p className="text-[11px] text-[#999]">Required</p>}
+      {readonlyPreview&&q.required&&<p className="text-[11px] text-[#999]">{__studioT("Required")}</p>}
     </div>;
   };
 
@@ -364,214 +365,207 @@ export function StudioDocumentDesigner({
     void previewStudioPublicDraft("documents",async()=>{
       if(saved&&!dirty)return saved;
       return persist();
-    }).catch(e=>toast.error(e instanceof Error?e.message:"Could not open the public preview."));
+    }).catch(e=>toast.error(__studioT(e instanceof Error?e.message:"Could not open the public preview.")));
   };
 
   if(step==="choose"){
     return <main className="fixed inset-0 z-[110] overflow-y-auto bg-white text-[#222]" role="dialog" aria-modal="true">
       <header className="flex h-16 items-center gap-4 border-b border-[#eee] px-6">
-        <button aria-label="Close quote wizard" type="button" onClick={close}><X className="size-5"/></button>
-        <span className="text-sm font-medium">New Quote</span>
+        <button aria-label={__studioT("Close quote wizard")} type="button" onClick={close}><X className="size-5"/></button>
+        <span className="text-sm font-medium">{__studioT("New Quote")}</span>
       </header>
       <section className="mx-auto w-full max-w-[880px] px-6 pt-20 sm:pt-32">
-        <h1 className="mb-6 text-2xl font-medium">Create a new quote</h1>
+        <h1 className="mb-6 text-2xl font-medium">{__studioT("Create a new quote")}</h1>
         <label className="block space-y-2">
-          {label("Client")}
+          {label(__studioT("Client"))}
           <select className={field} value={contactId} onChange={e=>changeClient(e.target.value)}>
-            <option value="">Choose a client</option>{contactOptions.map(c=><option key={c._id} value={c._id}>{c.title} · {c.email}</option>)}
+            <option value="">{__studioT("Choose a client")}</option>{contactOptions.map(c=><option key={c._id} value={c._id}>{c.title} · {c.email}</option>)}
           </select>
         </label>
         <label className="mt-7 block space-y-2">
-          {label("Link to")}
+          {label(__studioT("Link to"))}
           <select className={field} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
-            <option value="none">Choose a link type</option><option value="project">Project</option><option value="event">Session / Event</option>
+            <option value="none">{__studioT("Choose a link type")}</option><option value="project">{__studioT("Project")}</option><option value="event">{__studioT("Session / Event")}</option>
           </select>
         </label>
         {linkType==="project"&&<label className="mt-4 block space-y-2">
-          {label("Project")}
+          {label(__studioT("Project"))}
           <select className={field} value={projectId} onChange={e=>changeProject(e.target.value)}>
-            <option value="">Choose a project</option>
+            <option value="">{__studioT("Choose a project")}</option>
             {projects.filter(p=>!contactId||!p.contactId||p.contactId===contactId).map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
           </select>
         </label>}
         {linkType==="event"&&<label className="mt-4 block space-y-2">
-          {label("Session / Event")}
+          {label(__studioT("Session / Event"))}
           <select className={field} value={eventId} onChange={e=>changeEvent(e.target.value)}>
-            <option value="">Choose a session or event</option>
-            {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+            <option value="">{__studioT("Choose a session or event")}</option>
+            {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString(__studioLocale)}</option>)}
           </select>
-          <span className="block text-[10px] text-[#999]">Upcoming sessions/events and the previous 20 days</span>
+          <span className="block text-[10px] text-[#999]">{__studioT("Upcoming sessions/events and the previous 20 days")}</span>
         </label>}
-        {error&&<p className="mt-5 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
+        {error&&<p className="mt-5 bg-red-50 p-3 text-xs text-red-700">{__studioT(error)}</p>}
         <button type="button" className={green+" mt-7 min-w-[105px]"} onClick={()=>{
           if(!contactId){setError("Select a client");return;}
           if(linkType==="none"||(linkType==="project"&&!projectId)||(linkType==="event"&&!eventId)){setError("Choose a project or session/event");return;}
           setError("");setStep("editor");
-        }}>Next</button>
+        }}>{__studioT("Next")}</button>
       </section>
     </main>;
   }
 
   return <main className="fixed inset-0 z-[110] flex flex-col overflow-hidden bg-[#f5f5f5] text-[#262626]"
-    role="dialog" aria-modal="true" aria-label={kind==="quote"?"Quote editor":"Questionnaire editor"}>
+    role="dialog" aria-modal="true" aria-label={kind==="quote"?__studioT("Quote editor"):__studioT("Questionnaire editor")}>
     <header className="flex min-h-[64px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#e8e8e8] bg-white px-4 py-2 sm:px-6">
       <div className="flex min-w-0 items-center gap-3">
-        <button aria-label="Back to Studio Manager" type="button" onClick={close}><ArrowLeft className="size-5 text-[#777]"/></button>
+        <button aria-label={__studioT("Back to Studio Manager")} type="button" onClick={close}><ArrowLeft className="size-5 text-[#777]"/></button>
         <div className="min-w-0">
           <input className="block max-w-[260px] border-0 bg-transparent text-[15px] font-semibold outline-none focus:border-b"
             value={title} onChange={e=>{setTitle(e.target.value);markDirty();}} disabled={locked}
-            aria-label={kind==="quote"?"Quote title":"Questionnaire title"} maxLength={220}/>
-          <p className="mt-1 truncate text-[11px] text-[#19a995]">{linkType==="event"?(availableEvents.find(event=>event._id===eventId)?.title||"No session/event selected"):project?.title||(isTemplate?"Reusable template":"No project selected")}</p>
+            aria-label={kind==="quote"?__studioT("Quote title"):__studioT("Questionnaire title")} maxLength={220}/>
+          <p className="mt-1 truncate text-[11px] text-[#19a995]">{linkType==="event"?(availableEvents.find(event=>event._id===eventId)?.title||__studioT("No session/event selected")):project?.title||(isTemplate?__studioT("Reusable template"):__studioT("No project selected"))}</p>
         </div>
         <span className="rounded-full bg-[#f4f3f3] px-3 py-2 text-[10px] font-bold uppercase text-[#888]">
-          {isTemplate?"Template":saved?.status||"draft"}</span>
+          {isTemplate?__studioT("Template"):saved?.status||__studioT("draft")}</span>
         <p role="status" className="hidden text-[11px] text-[#aaa] lg:block">
-          {draftStatus==="saving"?"Saving changes…":dirty?"Unsaved changes":saved?"All changes saved":"New draft"}</p>
+          {draftStatus==="saving"?__studioT("Saving changes…"):dirty?__studioT("Unsaved changes"):saved?__studioT("All changes saved"):__studioT("New draft")}</p>
       </div>
       <div className="flex items-center gap-2 sm:gap-4">
         <div className="relative hidden sm:block">
-          <button type="button" className="flex items-center gap-1 px-2 text-xs" onClick={()=>setActions(!actions)}>Actions <ChevronDown className="size-3"/></button>
+          <button type="button" className="flex items-center gap-1 px-2 text-xs" onClick={()=>setActions(!actions)}>{__studioT("Actions ")}<ChevronDown className="size-3"/></button>
           {actions&&<div className="absolute right-0 top-7 z-30 min-w-[145px] border bg-white py-2 shadow-lg">
-            {!isTemplate&&<button type="button" className="block w-full px-4 py-2 text-left text-xs hover:bg-[#eee]" onClick={()=>{setActions(false);void copy()}}>Copy Link</button>}
-            {!locked&&saved&&<button type="button" className="block w-full px-4 py-2 text-left text-xs text-red-600 hover:bg-red-50" onClick={()=>void remove()}>{isTemplate?"Delete Template":"Delete Draft"}</button>}
+            {!isTemplate&&<button type="button" className="block w-full px-4 py-2 text-left text-xs hover:bg-[#eee]" onClick={()=>{setActions(false);void copy()}}>{__studioT("Copy Link")}</button>}
+            {!locked&&saved&&<button type="button" className="block w-full px-4 py-2 text-left text-xs text-red-600 hover:bg-red-50" onClick={()=>void remove()}>{isTemplate?__studioT("Delete Template"):__studioT("Delete Draft")}</button>}
           </div>}
         </div>
-        <button type="button" className="hidden px-2 text-xs sm:block" onClick={()=>{setDesign(!design);setPreview(false);}}>
-          Edit Design</button>
+        <button type="button" className="hidden px-2 text-xs sm:block" onClick={()=>{setDesign(!design);setPreview(false);}}>{__studioT("Edit Design")}</button>
         {preview&&!locked&&<button type="button" className={outline}
-          onClick={()=>{setPreview(false);setDesign(false);}}>Edit {kind==="quote"?"Quote":"Questions"}</button>}
+          onClick={()=>{setPreview(false);setDesign(false);}}>{__studioT("Edit ")}{kind==="quote"?__studioT("Quote"):__studioT("Questions")}</button>}
         <button type="button" disabled={busy} onClick={openClientPreview}
           className={outline+(preview?" bg-[#f5f0ff] text-[#6337d8]":"")}>
-          <Eye className="size-4"/>Preview</button>
+          <Eye className="size-4"/>{__studioT("Preview")}</button>
         {!locked&&!isTemplate&&<button type="button" className={outline} disabled={busy} onClick={()=>void saveAsTemplate()}>
-          <Save className="size-4"/>Save as Template</button>}
+          <Save className="size-4"/>{__studioT("Save as Template")}</button>}
         {!locked&&<button type="button" className={outline+(isTemplate?"":" hidden sm:inline-flex")} disabled={busy} onClick={()=>void persist()}>
-          <Save className="size-4"/>{isTemplate?"Save Template":"Save Draft"}</button>}
+          <Save className="size-4"/>{isTemplate?__studioT("Save Template"):__studioT("Save Draft")}</button>}
         {!locked&&!isTemplate&&<button type="button" className={green} disabled={busy} onClick={()=>void send()}>
           {busy?<Loader2 className="size-4 animate-spin"/>:<Mail className="size-4"/>}
-          <span className="hidden sm:inline">Send {kind==="quote"?"Quote":"Questionnaire"}</span>
-          <span className="sm:hidden">Send</span>
+          <span className="hidden sm:inline">{__studioT("Send ")}{kind==="quote"?__studioT("Quote"):__studioT("Questionnaire")}</span>
+          <span className="sm:hidden">{__studioT("Send")}</span>
         </button>}
-        {locked&&!isTemplate&&<button type="button" className={outline} onClick={()=>void copy()}><Copy className="size-4"/>Copy Link</button>}
+        {locked&&!isTemplate&&<button type="button" className={outline} onClick={()=>void copy()}><Copy className="size-4"/>{__studioT("Copy Link")}</button>}
       </div>
     </header>
     <div className="flex min-h-0 flex-1">
       <aside className="hidden w-[265px] shrink-0 overflow-y-auto border-r border-[#e7e7e7] bg-white px-6 py-7 md:block lg:w-[295px]">
         {!isTemplate&&<>
-          <h2 className="text-sm font-semibold">Client</h2>
+          <h2 className="text-sm font-semibold">{__studioT("Client")}</h2>
           <div className="mt-5 flex items-center gap-3">
             <div className="grid size-9 shrink-0 place-items-center rounded-full bg-[#f1eef8] text-xs font-medium text-[#423856]">
               {initialism(client?.title||"Client")}</div>
             <div className="min-w-0">
-              <p className="truncate text-[13px] font-semibold">{client?.title||"Select client"}</p>
-              <p className="truncate text-[11px] text-[#888]">{client?.email||"Email required to send"}</p>
+              <p className="truncate text-[13px] font-semibold">{client?.title||__studioT("Select client")}</p>
+              <p className="truncate text-[11px] text-[#888]">{client?.email||__studioT("Email required to send")}</p>
             </div>
           </div>
           <label className="mt-6 block space-y-2">
-            {label("Client")}
+            {label(__studioT("Client"))}
             <select className={field} disabled={locked} value={contactId} onChange={e=>changeClient(e.target.value)}>
-              <option value="">Choose a client</option>
+              <option value="">{__studioT("Choose a client")}</option>
               {contactOptions.map(c=><option key={c._id} value={c._id}>{c.title}</option>)}
             </select>
           </label>
           <label className="mt-5 block space-y-2">
-            {label("Link to")}
+            {label(__studioT("Link to"))}
             <select className={field} disabled={locked} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
-              <option value="none">No linked record</option><option value="project">Project</option><option value="event">Session / Event</option>
+              <option value="none">{__studioT("No linked record")}</option><option value="project">{__studioT("Project")}</option><option value="event">{__studioT("Session / Event")}</option>
             </select>
           </label>
           {linkType==="project"&&<label className="mt-4 block space-y-2">
-            {label("Project")}
+            {label(__studioT("Project"))}
             <select className={field} disabled={locked} value={projectId} onChange={e=>changeProject(e.target.value)}>
-              <option value="">Choose a project</option>
+              <option value="">{__studioT("Choose a project")}</option>
               {projects.map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
             </select>
           </label>}
           {linkType==="event"&&<label className="mt-4 block space-y-2">
-            {label("Session / Event")}
+            {label(__studioT("Session / Event"))}
             <select className={field} disabled={locked} value={eventId} onChange={e=>changeEvent(e.target.value)}>
-              <option value="">Choose a session or event</option>
-              {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+              <option value="">{__studioT("Choose a session or event")}</option>
+              {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString(__studioLocale)}</option>)}
             </select>
-            <span className="block text-[10px] text-[#999]">Upcoming sessions/events and the previous 20 days</span>
+            <span className="block text-[10px] text-[#999]">{__studioT("Upcoming sessions/events and the previous 20 days")}</span>
           </label>}
         </>}
-        <h3 className="mt-9 text-sm font-semibold">Settings</h3>
+        <h3 className="mt-9 text-sm font-semibold">{__studioT("Settings")}</h3>
         {kind==="quote"&&<>
-          <label className="mt-6 flex items-center justify-between gap-3 text-xs font-semibold">Auto create invoice
-            <input type="checkbox" disabled={locked} checked={autoInvoice} onChange={e=>{setAutoInvoice(e.target.checked);markDirty();}}
+          <label className="mt-6 flex items-center justify-between gap-3 text-xs font-semibold">{__studioT("Auto create invoice")}<input type="checkbox" disabled={locked} checked={autoInvoice} onChange={e=>{setAutoInvoice(e.target.checked);markDirty();}}
               className="size-4 accent-[#19bca5]"/></label>
-          <p className="mt-2 text-[11px] leading-5 text-[#999]">Generate a draft invoice when the client accepts the quote.</p>
-          <label className="mt-7 block space-y-2">{label("Currency")}
+          <p className="mt-2 text-[11px] leading-5 text-[#999]">{__studioT("Generate a draft invoice when the client accepts the quote.")}</p>
+          <label className="mt-7 block space-y-2">{label(__studioT("Currency"))}
             <select className={field} disabled={locked} value={currency} onChange={e=>{setCurrency(e.target.value);markDirty();}}>
               {["BDT","EUR","USD","GBP","SGD","INR"].map(c=><option key={c} value={c}>{c}</option>)}
             </select>
           </label>
         </>}
-        <label className="mt-7 block space-y-2">{label("Document expiry")}
+        <label className="mt-7 block space-y-2">{label(__studioT("Document expiry"))}
           <input type="date" disabled={locked} className={field} value={expiry} onChange={e=>{setExpiry(e.target.value);markDirty();}}/></label>
-        <p className="mt-3 text-[11px] leading-5 text-[#999]">The recipient should respond before this date. Keep a copy for your records.</p>
-        <p className="mt-10 border-t pt-5 text-[11px] leading-6 text-[#999]">
-          Drafts can be edited. After sending, clients receive a link and the document is locked from further changes.</p>
+        <p className="mt-3 text-[11px] leading-5 text-[#999]">{__studioT("The recipient should respond before this date. Keep a copy for your records.")}</p>
+        <p className="mt-10 border-t pt-5 text-[11px] leading-6 text-[#999]">{__studioT("Drafts can be edited. After sending, clients receive a link and the document is locked from further changes.")}</p>
       </aside>
       <section className={"min-w-0 flex-1 overflow-y-auto bg-[#f5f5f5] "+(preview?"py-3 sm:px-5":"px-4 py-8 sm:px-8 lg:py-12")}>
         {preview?<StudioPublic kind={kind} token="" ownerPreview data={clientPreviewData}/>:
           <div className="mx-auto w-full max-w-[740px]">
           <div className="mb-5 grid gap-4 border border-[#e5e5e5] bg-white p-5 md:hidden">
             {!isTemplate&&<>
-              <label className="space-y-2">{label("Client")}
+              <label className="space-y-2">{label(__studioT("Client"))}
                 <select className={field} disabled={locked} value={contactId}
                   onChange={e=>changeClient(e.target.value)}>
-                  <option value="">Choose a client</option>
+                  <option value="">{__studioT("Choose a client")}</option>
                   {contactOptions.map(c=><option key={c._id} value={c._id}>{c.title}</option>)}
                 </select></label>
-              <label className="space-y-2">{label("Link to")}
+              <label className="space-y-2">{label(__studioT("Link to"))}
                 <select className={field} disabled={locked} value={linkType} onChange={e=>changeLinkType(e.target.value as "none"|"project"|"event")}>
-                  <option value="none">No linked record</option><option value="project">Project</option><option value="event">Session / Event</option>
+                  <option value="none">{__studioT("No linked record")}</option><option value="project">{__studioT("Project")}</option><option value="event">{__studioT("Session / Event")}</option>
                 </select></label>
-              {linkType==="project"&&<label className="space-y-2">{label("Project")}
+              {linkType==="project"&&<label className="space-y-2">{label(__studioT("Project"))}
                 <select className={field} disabled={locked} value={projectId} onChange={e=>changeProject(e.target.value)}>
-                  <option value="">Choose a project</option>
+                  <option value="">{__studioT("Choose a project")}</option>
                   {projects.map(p=><option key={p._id} value={p._id}>{p.title}</option>)}
                 </select></label>}
-              {linkType==="event"&&<label className="space-y-2">{label("Session / Event")}
+              {linkType==="event"&&<label className="space-y-2">{label(__studioT("Session / Event"))}
                 <select className={field} disabled={locked} value={eventId} onChange={e=>changeEvent(e.target.value)}>
-                  <option value="">Choose a session or event</option>
-                  {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString()}</option>)}
+                  <option value="">{__studioT("Choose a session or event")}</option>
+                  {availableEvents.map(event=><option key={event._id} value={event._id}>{event.title} · {new Date(event.startAt).toLocaleDateString(__studioLocale)}</option>)}
                 </select></label>}
             </>}
             {kind==="quote"&&<>
               <label className="flex items-center gap-3 text-xs font-semibold">
                 <input type="checkbox" disabled={locked} checked={autoInvoice}
-                  onChange={e=>{setAutoInvoice(e.target.checked);markDirty();}}/>
-                Auto-create draft invoice when quote is accepted
-              </label>
-              <label className="space-y-2">{label("Currency")}
+                  onChange={e=>{setAutoInvoice(e.target.checked);markDirty();}}/>{__studioT("Auto-create draft invoice when quote is accepted")}</label>
+              <label className="space-y-2">{label(__studioT("Currency"))}
                 <select className={field} disabled={locked} value={currency}
                   onChange={e=>{setCurrency(e.target.value);markDirty();}}>
                   {["BDT","EUR","USD","GBP","SGD","INR"].map(c=><option key={c}>{c}</option>)}
                 </select></label>
             </>}
           </div>
-          {error&&<p role="alert" className="mb-5 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
+          {error&&<p role="alert" className="mb-5 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{__studioT(error)}</p>}
           {design&&<div className="mb-5 flex items-center gap-4 border border-[#e2e2e2] bg-white p-5 text-sm">
-            <Settings2 className="size-5 text-[#777]"/> Accent colour
-            <input aria-label="Document accent colour" type="color" disabled={locked} value={accent}
+            <Settings2 className="size-5 text-[#777]"/>{__studioT("Accent colour")}<input aria-label={__studioT("Document accent colour")} type="color" disabled={locked} value={accent}
               onChange={e=>{setAccent(e.target.value);markDirty();}}/>
-            <button type="button" onClick={()=>setDesign(false)} className="ml-auto text-xs text-[#777]">Done</button>
+            <button type="button" onClick={()=>setDesign(false)} className="ml-auto text-xs text-[#777]">{__studioT("Done")}</button>
           </div>}
           <div className="border border-[#e7e7e7] bg-white px-6 py-7 sm:px-8">
-            <h2 className="text-[16px] font-semibold">{title||"Untitled document"}</h2>
+            <h2 className="text-[16px] font-semibold">{title||__studioT("Untitled document")}</h2>
             {preview?
               description&&<p className="mt-5 whitespace-pre-wrap text-sm leading-7 text-[#555]">{description}</p>:
               <textarea className={textarea+" mt-5 min-h-[105px]"} disabled={locked}
-                placeholder="Add description (optional)" value={description}
+                placeholder={__studioT("Add description (optional)")} value={description}
                 onChange={e=>{setDescription(e.target.value);markDirty();}}/>}
-            {kind==="quote"&&<p className="mt-6 text-[11px] text-[#888]">Prepared for {client?.title||"your client"} · {project?.title||"No project"}</p>}
+            {kind==="quote"&&<p className="mt-6 text-[11px] text-[#888]">{__studioT("Prepared for ")}{client?.title||__studioT("your client")} · {project?.title||__studioT("No project")}</p>}
           </div>
           {kind==="questionnaire"?<div className="mt-8 space-y-6">
-            {!questions.length&&!preview&&<div className="border border-dashed border-[#ddd] bg-white px-6 py-10 text-center text-xs text-[#888]">
-              No questions yet. Click the green plus to add your first question.</div>}
+            {!questions.length&&!preview&&<div className="border border-dashed border-[#ddd] bg-white px-6 py-10 text-center text-xs text-[#888]">{__studioT("No questions yet. Click the green plus to add your first question.")}</div>}
             {questions.map((q,index)=><div key={q.name} className="border border-[#e8e8e8] bg-white px-6 py-7 sm:px-8">
               {preview?<>
                 <h3 className="text-sm font-semibold">{q.label||"Question "+(index+1)}{q.required&&" *"}</h3>
@@ -592,34 +586,33 @@ export function StudioDocumentDesigner({
                   <div className="flex items-center gap-2">
                     <label className="flex items-center gap-2 text-[11px] text-[#777]">
                       <input type="checkbox" disabled={locked} checked={q.required}
-                        onChange={e=>setQuestion(index,{required:e.target.checked})}/>Required</label>
+                        onChange={e=>setQuestion(index,{required:e.target.checked})}/>{__studioT("Required")}</label>
                     {!locked&&<button type="button" className="p-2 text-[#999] hover:text-red-600"
-                      title="Delete question" onClick={()=>{setQuestions(old=>old.filter((_,i)=>i!==index));markDirty();}}><Trash2 className="size-4"/></button>}
+                      title={__studioT("Delete question")} onClick={()=>{setQuestions(old=>old.filter((_,i)=>i!==index));markDirty();}}><Trash2 className="size-4"/></button>}
                   </div>
                 </div>
                 <input className={field+" mt-5"} disabled={locked} value={q.label}
-                  placeholder="Type your question here" onChange={e=>setQuestion(index,{label:e.target.value})}/>
+                  placeholder={__studioT("Type your question here")} onChange={e=>setQuestion(index,{label:e.target.value})}/>
                 {["radio","checkbox","select"].includes(q.type)?<div className="mt-5 space-y-3">
                   {q.options.map((value,i)=><div key={i} className="flex items-center gap-3">
-                    <input type={q.type==="checkbox"?"checkbox":"radio"} disabled aria-label="Option marker"/>
+                    <input type={q.type==="checkbox"?"checkbox":"radio"} disabled aria-label={__studioT("Option marker")}/>
                     <input className="min-h-9 flex-1 border-b border-[#eee] bg-white text-[13px] outline-none focus:border-[#19bca5]"
                       disabled={locked} placeholder={"Option "+(i+1)} value={value}
                       onChange={e=>setQuestion(index,{options:q.options.map((x,j)=>j===i?e.target.value:x)})}/>
-                    {!locked&&q.options.length>1&&<button type="button" title="Remove option" onClick={()=>
+                    {!locked&&q.options.length>1&&<button type="button" title={__studioT("Remove option")} onClick={()=>
                       setQuestion(index,{options:q.options.filter((_,j)=>i!==j)})}><X className="size-4 text-[#aaa]"/></button>}
                   </div>)}
                   {!locked&&q.options.length<25&&<button type="button" className="flex items-center gap-2 text-xs" style={{color:accent}}
                     onClick={()=>setQuestion(index,{options:[...q.options,"Option "+(q.options.length+1)]})}>
-                    <Plus className="size-4"/>Add option</button>}
+                    <Plus className="size-4"/>{__studioT("Add option")}</button>}
                   {["radio","checkbox"].includes(q.type)&&<label className="mt-2 flex items-center gap-2 text-xs text-[#777]">
-                    <input type="checkbox" disabled={locked} checked={q.allowOther} onChange={e=>setQuestion(index,{allowOther:e.target.checked})}/>
-                    Include an &quot;Other&quot; answer</label>}
+                    <input type="checkbox" disabled={locked} checked={q.allowOther} onChange={e=>setQuestion(index,{allowOther:e.target.checked})}/>{__studioT("Include an \"Other\" answer")}</label>}
                 </div>:<div className="mt-5 border-b border-[#ddd] px-1 py-3 text-xs text-[#aaa]">
-                  {q.type==="textarea"?"Client writes a paragraph here":q.type==="date"?"Client selects a date":"Client types a short answer"}</div>}
+                  {q.type==="textarea"?__studioT("Client writes a paragraph here"):q.type==="date"?__studioT("Client selects a date"):__studioT("Client types a short answer")}</div>}
               </>}
             </div>)}
             {!preview&&!locked&&<div className="relative flex justify-center">
-              <button type="button" aria-label="Add question" className="grid size-9 place-items-center rounded-full text-white"
+              <button type="button" aria-label={__studioT("Add question")} className="grid size-9 place-items-center rounded-full text-white"
                 style={{backgroundColor:accent}} onClick={()=>setAddQuestion(!addQuestion)}><Plus className="size-5"/></button>
               {addQuestion&&<div className="absolute top-11 z-10 min-w-[220px] border border-[#ddd] bg-white p-2 shadow-xl">
                 {kinds.map(([type,name])=><button key={type} type="button" className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f3f3f3]"
@@ -627,9 +620,9 @@ export function StudioDocumentDesigner({
               </div>}
             </div>}
           </div>:<div className="mt-8 border border-[#e8e8e8] bg-white px-6 py-8 sm:px-8">
-            <h2 className="text-lg font-semibold">Items</h2>
+            <h2 className="text-lg font-semibold">{__studioT("Items")}</h2>
             {!items.length&&!preview?<div className="mt-6 bg-[#f7f7f7] px-5 py-6">
-              <p className="mb-5 text-center text-sm font-semibold">Select quote item type to begin</p>
+              <p className="mb-5 text-center text-sm font-semibold">{__studioT("Select quote item type to begin")}</p>
               <div className="grid gap-3 sm:grid-cols-3">
                 {(["standard","selection","optional"] as const).map(type=><button type="button" key={type}
                   className="min-h-[130px] border border-transparent bg-white p-3 text-center hover:border-[#19bca5]"
@@ -637,39 +630,39 @@ export function StudioDocumentDesigner({
                   <span className="mx-auto grid size-9 place-items-center bg-[#eaf5f0] text-[#408d7d]">
                     {type==="standard"?<LayoutList className="size-4"/>:type==="selection"?<CheckCircle2 className="size-4"/>:<FileCheck2 className="size-4"/>}
                   </span>
-                  <span className="mt-4 block text-xs font-semibold">{type==="standard"?"Standard Item":type==="selection"?"Client Selection":"Optional Items"}</span>
-                  <span className="mt-2 block text-[11px] text-[#888]">{type==="standard"?"Included in quote":type==="selection"?"Client selects one":"Client chooses any"}</span>
+                  <span className="mt-4 block text-xs font-semibold">{type==="standard"?__studioT("Standard Item"):type==="selection"?__studioT("Client Selection"):__studioT("Optional Items")}</span>
+                  <span className="mt-2 block text-[11px] text-[#888]">{type==="standard"?__studioT("Included in quote"):type==="selection"?__studioT("Client selects one"):__studioT("Client chooses any")}</span>
                 </button>)}
               </div>
             </div>:<>
               <div className="mt-6 grid grid-cols-[minmax(0,1fr)_55px_100px] gap-2 border-b pb-2 text-[10px] font-semibold uppercase tracking-wider text-[#aaa] sm:grid-cols-[minmax(0,1fr)_70px_115px]">
-                <span>Items</span><span>Qty</span><span>Price</span>
+                <span>{__studioT("Items")}</span><span>{__studioT("Qty")}</span><span>{__studioT("Price")}</span>
               </div>
               {items.map((item,index)=><div key={item.id} className="mt-4 bg-[#f7f7f7] px-4 py-5">
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <span className="text-xs font-semibold">
-                    {item.type==="standard"?"Standard Item":item.type==="selection"?"Client Selection":"Optional Items"}</span>
-                  {!preview&&!locked&&<button type="button" title="Remove item" className="text-[#999] hover:text-red-600"
+                    {item.type==="standard"?__studioT("Standard Item"):item.type==="selection"?__studioT("Client Selection"):__studioT("Optional Items")}</span>
+                  {!preview&&!locked&&<button type="button" title={__studioT("Remove item")} className="text-[#999] hover:text-red-600"
                     onClick={()=>{setItems(old=>old.filter((_,i)=>i!==index));markDirty();}}><Trash2 className="size-4"/></button>}
                 </div>
                 {item.type==="standard"?<div className="grid grid-cols-[minmax(0,1fr)_55px_100px] gap-2 sm:grid-cols-[minmax(0,1fr)_70px_115px]">
                   <div className="space-y-2">
-                    {preview?<p className="text-xs font-semibold">{item.title||"Service"}</p>:
-                      <input className={field} disabled={locked} placeholder="Item name" value={item.title}
+                    {preview?<p className="text-xs font-semibold">{item.title||__studioT("Service")}</p>:
+                      <input className={field} disabled={locked} placeholder={__studioT("Item name")} value={item.title}
                         onChange={e=>setQuote(index,{title:e.target.value})}/>}
                     {preview?<p className="text-xs text-[#777]">{item.description}</p>:
-                      <input className={field} disabled={locked} placeholder="Item description" value={item.description}
+                      <input className={field} disabled={locked} placeholder={__studioT("Item description")} value={item.description}
                         onChange={e=>setQuote(index,{description:e.target.value})}/>}
                   </div>
-                  {preview?<span className="text-xs">{item.quantity}</span>:<input className={field} type="number" min=".01" step=".01" aria-label="Item quantity" disabled={locked}
+                  {preview?<span className="text-xs">{item.quantity}</span>:<input className={field} type="number" min=".01" step=".01" aria-label={__studioT("Item quantity")} disabled={locked}
                     value={item.quantity} onChange={e=>setQuote(index,{quantity:Number(e.target.value)})}/>}
-                  {preview?<span className="text-xs">{money(item.unitPrice)}</span>:<input className={field} type="number" min="0" step=".01" aria-label="Unit price" disabled={locked}
+                  {preview?<span className="text-xs">{money(item.unitPrice)}</span>:<input className={field} type="number" min="0" step=".01" aria-label={__studioT("Unit price")} disabled={locked}
                     value={item.unitPrice} onChange={e=>setQuote(index,{unitPrice:Number(e.target.value)})}/>}
                 </div>:<>
                   {preview?<p className="mb-4 text-sm font-semibold">{item.title}</p>:<input className={field+" mb-4 max-w-sm"} disabled={locked}
-                    aria-label="Selection group title" placeholder="e.g. Packages" value={item.title}
+                    aria-label={__studioT("Selection group title")} placeholder={__studioT("e.g. Packages")} value={item.title}
                     onChange={e=>setQuote(index,{title:e.target.value})}/>}
-                  <p className="mb-4 text-[11px] text-[#888]">{item.type==="selection"?"Client must select one option":"Client may select any options"}</p>
+                  <p className="mb-4 text-[11px] text-[#888]">{item.type==="selection"?__studioT("Client must select one option"):__studioT("Client may select any options")}</p>
                   {item.options.map((option,optionIndex)=><div className="mb-3 grid grid-cols-[22px_minmax(0,1fr)_55px_100px] items-start gap-2 sm:grid-cols-[22px_minmax(0,1fr)_70px_115px]" key={option.id}>
                     <input type={item.type==="selection"?"radio":"checkbox"} disabled={!preview||locked}
                       checked={item.type==="selection"?previewSelections[item.id]===option.id:
@@ -677,68 +670,68 @@ export function StudioDocumentDesigner({
                       name={item.type==="selection"?item.id:undefined}
                       onChange={()=>changePreviewChoice(item.id,option.id,item.type==="optional")} className="mt-3 accent-[#19bca5]"/>
                     <div className="space-y-2">
-                      {preview?<><p className="text-xs font-semibold">{option.name||"Item"}</p><p className="text-[11px] text-[#777]">{option.description}</p></>:
-                        <><input className={field} disabled={locked} value={option.name} placeholder="Option name"
+                      {preview?<><p className="text-xs font-semibold">{option.name||__studioT("Item")}</p><p className="text-[11px] text-[#777]">{option.description}</p></>:
+                        <><input className={field} disabled={locked} value={option.name} placeholder={__studioT("Option name")}
                           onChange={e=>setOption(index,optionIndex,{name:e.target.value})}/>
-                        <input className={field} disabled={locked} value={option.description} placeholder="Option description"
+                        <input className={field} disabled={locked} value={option.description} placeholder={__studioT("Option description")}
                           onChange={e=>setOption(index,optionIndex,{description:e.target.value})}/></>}
                     </div>
                     {preview?<span className="mt-3 text-xs">{option.quantity}</span>:
                       <input className={field} type="number" min=".01" step=".01" disabled={locked}
-                        aria-label="Option quantity" value={option.quantity}
+                        aria-label={__studioT("Option quantity")} value={option.quantity}
                         onChange={e=>setOption(index,optionIndex,{quantity:Number(e.target.value)})}/>}
                     <div className="flex items-center gap-1">
                       {preview?<span className="mt-3 text-xs">{money(option.unitPrice)}</span>:
                         <><input className={field} type="number" min="0" step=".01" disabled={locked}
-                          aria-label="Option unit price" value={option.unitPrice}
+                          aria-label={__studioT("Option unit price")} value={option.unitPrice}
                           onChange={e=>setOption(index,optionIndex,{unitPrice:Number(e.target.value)})}/>
-                        {!locked&&item.options.length>1&&<button type="button" aria-label="Remove option" onClick={()=>
+                        {!locked&&item.options.length>1&&<button type="button" aria-label={__studioT("Remove option")} onClick={()=>
                           setQuote(index,{options:item.options.filter((_,j)=>j!==optionIndex)})}><X className="size-4 text-[#aaa]"/></button>}</>}
                     </div>
                   </div>)}
                   {!preview&&!locked&&item.options.length<25&&<button type="button"
                     className="flex items-center gap-2 text-xs text-[#17ad99]" onClick={()=>setQuote(index,{options:[
                       ...item.options,{id:newQuoteId(),name:"",description:"",quantity:1,unitPrice:0},
-                    ]})}><Plus className="size-4"/>Add option</button>}
+                    ]})}><Plus className="size-4"/>{__studioT("Add option")}</button>}
                 </>}
               </div>)}
             </>}
             {!preview&&!locked&&items.length>0&&<div className="relative mt-5">
               <button type="button" onClick={()=>setAddQuoteItem(!addQuoteItem)}
                 className="flex items-center gap-1 text-xs font-semibold text-[#18ad99]">
-                <Plus className="size-4"/> Add Item <ChevronDown className="size-3"/></button>
+                <Plus className="size-4"/>{__studioT("Add Item ")}<ChevronDown className="size-3"/></button>
               {addQuoteItem&&<div className="absolute top-7 z-10 min-w-[200px] border bg-white p-2 shadow-lg">
                 {(["standard","selection","optional"] as const).map(type=><button type="button" key={type}
                   className="block w-full px-4 py-3 text-left text-xs hover:bg-[#f3f3f3]"
                   onClick={()=>{setItems(old=>[...old,createQuoteItem(type)]);setAddQuoteItem(false);markDirty();}}>
-                  {type==="standard"?"Standard Item":type==="selection"?"Client Selection":"Optional Items"}
+                  {type==="standard"?__studioT("Standard Item"):type==="selection"?__studioT("Client Selection"):__studioT("Optional Items")}
                 </button>)}
               </div>}
             </div>}
             <div className="mt-6 ml-auto max-w-[275px] space-y-4 text-xs">
-              <div className="flex justify-between"><span>Subtotal</span>
-                <span>{items.some(x=>x.type!=="standard")&&!preview?"From ":""}{money(preview?previewTotals.subtotal:totals.subtotal)}</span></div>
+              <div className="flex justify-between"><span>{__studioT("Subtotal")}</span>
+                <span>{items.some(x=>x.type!=="standard")&&!preview?__studioT("From "):""}{money(preview?previewTotals.subtotal:totals.subtotal)}</span></div>
               {!preview&&<div className="grid grid-cols-[1fr_75px] items-center gap-2">
-                <label htmlFor="quote-discount">Add discount %</label><input id="quote-discount" className={field} disabled={locked}
+                <label htmlFor="quote-discount">{__studioT("Add discount %")}</label><input id="quote-discount" className={field} disabled={locked}
                   min="0" max="100" step=".01" type="number" value={discount} onChange={e=>{setDiscount(Number(e.target.value));markDirty();}}/>
-                <label htmlFor="quote-tax">Add tax %</label><input id="quote-tax" className={field} disabled={locked}
+                <label htmlFor="quote-tax">{__studioT("Add tax %")}</label><input id="quote-tax" className={field} disabled={locked}
                   min="0" max="100" step=".01" type="number" value={tax} onChange={e=>{setTax(Number(e.target.value));markDirty();}}/>
               </div>}
-              {(discount>0||preview)&&<div className="flex justify-between"><span>Discount {discount}%</span><span>-{money(preview?previewTotals.discount:totals.discount)}</span></div>}
-              {(tax>0||preview)&&<div className="flex justify-between"><span>Tax {tax}%</span><span>{money(preview?previewTotals.tax:totals.tax)}</span></div>}
+              {(discount>0||preview)&&<div className="flex justify-between"><span>{__studioT("Discount ")}{discount}%</span><span>-{money(preview?previewTotals.discount:totals.discount)}</span></div>}
+              {(tax>0||preview)&&<div className="flex justify-between"><span>{__studioT("Tax ")}{tax}%</span><span>{money(preview?previewTotals.tax:totals.tax)}</span></div>}
               <div className="flex justify-between border-t border-[#ddd] pt-4 text-sm font-semibold">
-                <span>Total</span><span>{items.some(x=>x.type!=="standard")&&!preview?"From ":""}{money(preview?previewTotals.total:totals.total)}</span>
+                <span>{__studioT("Total")}</span><span>{items.some(x=>x.type!=="standard")&&!preview?__studioT("From "):""}{money(preview?previewTotals.total:totals.total)}</span>
               </div>
             </div>
             <div className="mt-12">
-              <h3 className="text-xs font-semibold">Notes</h3>
+              <h3 className="text-xs font-semibold">{__studioT("Notes")}</h3>
               {preview?<p className="mt-3 whitespace-pre-wrap text-xs leading-6 text-[#777]">{notes}</p>:
                 <textarea className={textarea+" mt-3 max-w-[340px]"} disabled={locked} value={notes}
                   onChange={e=>{setNotes(e.target.value);markDirty();}}/>}
             </div>
           </div>}
           {kind==="questionnaire"&&preview&&
-            <p className="mt-7 text-center text-xs text-[#888]">Preview only · The client completes these questions through the secure shared link.</p>}
+            <p className="mt-7 text-center text-xs text-[#888]">{__studioT("Preview only · The client completes these questions through the secure shared link.")}</p>}
         </div>}
       </section>
     </div>

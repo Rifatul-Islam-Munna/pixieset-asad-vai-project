@@ -4,6 +4,7 @@ export type AppDialogRequest = {
   kind: "confirm" | "prompt" | "alert";
   message: string;
   initialValue: string;
+  inputType?: "email"|"text";
   title: string;
   actionLabel: string;
   cancelLabel: string;
@@ -43,7 +44,8 @@ function confirmLabels(message: string) {
   return { title: "Confirm action", actionLabel: "Continue", cancelLabel: "Cancel", destructive: false };
 }
 
-function enqueue(kind: AppDialogRequest["kind"], message: string, initialValue = "") {
+type DialogTranslator = (message:string)=>string;
+function enqueue(kind: AppDialogRequest["kind"], message: string, initialValue = "", translate:DialogTranslator = value=>value, displayMessage?:string) {
   return new Promise<DialogResult>((resolve) => {
     const labels = kind === "confirm" ? confirmLabels(message) : {
       title: kind === "alert" ? "Notice" : /email/i.test(message) ? "Email address" : /link|url/i.test(message) ? "Add link" : /payment|pay\?/i.test(message) ? "Payment method" : "Enter details",
@@ -51,18 +53,18 @@ function enqueue(kind: AppDialogRequest["kind"], message: string, initialValue =
       cancelLabel: "Cancel",
       destructive: false,
     };
-    pending.push({ request: { id: ++sequence, kind, message, initialValue, ...labels }, resolve });
+    pending.push({ request: { id: ++sequence, kind, message:displayMessage??translate(message), initialValue, inputType:/email/i.test(message)?"email":"text", ...labels, title:translate(labels.title), actionLabel:translate(labels.actionLabel), cancelLabel:translate(labels.cancelLabel) }, resolve });
     publish();
   });
 }
-export function confirmAction(message: string): Promise<boolean> {
-  return enqueue("confirm", message).then(value => value === true);
+export function confirmAction(message: string, translate?:DialogTranslator, displayMessage?:string): Promise<boolean> {
+  return enqueue("confirm", message, "", translate, displayMessage).then(value => value === true);
 }
-export function promptAction(message: string, initialValue = ""): Promise<string | null> {
-  return enqueue("prompt", message, initialValue).then(value => typeof value === "string" ? value : null);
+export function promptAction(message: string, initialValue = "", translate?:DialogTranslator, displayMessage?:string): Promise<string | null> {
+  return enqueue("prompt", message, initialValue, translate, displayMessage).then(value => typeof value === "string" ? value : null);
 }
-export function alertAction(message: string): Promise<void> {
-  return enqueue("alert", message).then(() => undefined);
+export function alertAction(message: string, translate?:DialogTranslator, displayMessage?:string): Promise<void> {
+  return enqueue("alert", message, "", translate, displayMessage).then(() => undefined);
 }
 export function resolveAppDialog(id: number, value: DialogResult) {
   const current = pending[0];

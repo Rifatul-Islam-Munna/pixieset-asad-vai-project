@@ -61,7 +61,7 @@ function ActiveDialog({ request }: { request: AppDialogRequest }) {
         </div>
         <h2 id="app-dialog-title" className="text-lg font-semibold tracking-tight">{request.title}</h2>
         <p id="app-dialog-description" className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[#77717f]">{request.message}</p>
-        {request.kind==="prompt"&&<input ref={inputRef} aria-label={request.title} type={/email/i.test(request.message)?"email":"text"} defaultValue={request.initialValue}
+        {request.kind==="prompt"&&<input ref={inputRef} aria-label={request.title} type={request.inputType??"text"} defaultValue={request.initialValue}
           className="mt-4 h-11 w-full rounded-md border border-[#e5e1e9] bg-white px-3 text-sm outline-none focus:border-[#6337d8] focus:ring-2 focus:ring-[#6337d8]/15" />}
         <div className="mt-6 flex flex-wrap justify-end gap-2.5">
           {request.kind!=="alert"&&<button ref={cancelRef} type="button" onClick={cancel}

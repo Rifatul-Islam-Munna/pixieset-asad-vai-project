@@ -54,6 +54,7 @@ const groups: { id: string; label: string; items: Item[] }[] = [
       { label: "Users", icon: Users, tab: "users" },
       { label: "Collections", icon: Images, tab: "collections" },
       { label: "Storage Cleanup", icon: HardDrive, href: "/admin/storage-cleanup" },
+      { label: "Studio Translations", icon: FileText, href: "/admin/studio-translations" },
     ],
   },
   {

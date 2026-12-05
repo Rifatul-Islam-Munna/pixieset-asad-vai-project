@@ -302,3 +302,5 @@ export async function studioUploadSessionCover(formData: FormData) {
   if (!response.ok || typeof payload?.data !== "string") throw new Error(payload?.message || "Could not upload the cover image");
   return payload.data as string;
 }
+
+export async function studioGetLanguageOverrides() { return request<Array<{key:string;value:string}>>("/studio-language"); }
