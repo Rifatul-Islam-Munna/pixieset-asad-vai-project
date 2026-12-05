@@ -12,6 +12,7 @@ import {validateStudioSignature} from './studio-signature';
 import {StudioPaymentLinksService} from './studio-payment-links.service';
 import { StudioSubscriptionService } from './studio-subscription.service';
 import { BookingEvent, BookingEventDocument } from '../bookings/entities/booking-event.entity';
+import { normalizeContactInquiryDetails } from '../bookings/studio-event-details';
 
 type Payload = Record<string, unknown>;
 const validStatuses: Partial<Record<StudioKind, string[]>> = {
@@ -118,7 +119,7 @@ export class StudioService {
         const searchable: Record<string,unknown>[] = [
           { title: { $regex: pattern, $options: 'i' } },
         ];
-        if (kind === 'contacts') searchable.push({ email: { $regex: pattern, $options: 'i' } });
+        if (kind === 'contacts') searchable.push({ email: { $regex: pattern, $options: 'i' } }, { phone: { $regex: pattern, $options: 'i' } }, { 'details.eventType': { $regex: pattern, $options: 'i' } });
         else if (kind === 'projects') searchable.push(
           { type: { $regex: pattern, $options: 'i' } },
           { status: { $regex: pattern, $options: 'i' } },
@@ -129,6 +130,15 @@ export class StudioService {
     }
     if (kind === 'projects' && query.type) filter.type = clean(query.type, 90);
     if (query.status) filter.status = clean(query.status, 40);
+    if (kind === 'todos' && query.taskFilter === 'important') filter['details.priority'] = { $in: ['high','urgent'] };
+    if (kind === 'todos' && query.taskFilter === 'scheduled') filter.dueDate = { $type: 'date' };
+    if (kind === 'todos' && query.taskFilter === 'completed') filter.status = 'done';
+    if (kind === 'contacts' && (query.from || query.to)) {
+      const range: Record<string,Date|undefined> = {};
+      if (query.from) range.$gte = date(query.from);
+      if (query.to) range.$lt = date(query.to);
+      filter.date = range;
+    }
     if (query.archived === 'true') filter.archived = true;
     else if (kind === 'projects' && query.archived !== 'all') filter.archived = false;
     if (query.projectId) filter.projectId = id(clean(query.projectId, 40));
@@ -193,6 +203,7 @@ export class StudioService {
     if (raw.details !== undefined) {
       data.details = details(raw.details,
         kind === 'documents' || kind === 'templates' ? 80000 : 40000);
+      if (kind === 'contacts') data.details = normalizeContactInquiryDetails(data.details as Payload);
       if (['invoices', 'documents', 'todos'].includes(kind)) {
         const linkedEventId = clean((data.details as Payload).eventId, 50);
         if (linkedEventId) {
@@ -366,8 +377,8 @@ export class StudioService {
     if (kind !== 'settings' && !data.title) throw new BadRequestException('Name is required');
     if (kind === 'projects' && !data.contactId)
       throw new BadRequestException('Choose a client from Contacts before creating a project');
-    if (kind === 'contacts' && !data.email)
-      throw new BadRequestException('Contact email is required');
+    if (kind === 'contacts' && !data.email && !data.phone)
+      throw new BadRequestException('Enter an email address or phone number for the contact');
     if (kind === 'invoices' && !data.contactId && !data.email)
       throw new BadRequestException('Choose a client or enter an email address');
     if (kind === 'forms' && data.status === 'published')
@@ -412,6 +423,8 @@ export class StudioService {
         (old.status === 'sent' || Object.keys(body).length !== 1 || !['read', 'unread', 'archived'].includes(String(body.status))))
       throw new BadRequestException('Inbox messages only allow read, unread or archive status updates');
     const data = await this.payload(userId, kind, body, old);
+    if (kind === 'contacts' && !(data.email ?? old.email) && !(data.phone ?? old.phone)) throw new BadRequestException('Enter an email address or phone number for the contact');
+    if (kind === 'contacts' && data.details) data.details = { ...(old.details || {}), ...(data.details as Payload) };
     const quotaKey = kind === 'documents' && data.type !== old.type ? data.type === 'quote' ? 'quotes' : data.type === 'questionnaire' ? 'questionnaires' : null : null;
     if (kind === 'projects' && data.details) {
       // Use targeted nested writes so editing the project cannot erase a note or gallery

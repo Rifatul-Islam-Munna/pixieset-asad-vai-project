@@ -1,4 +1,4 @@
-import { BadRequestException, GoneException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, GoneException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
@@ -14,6 +14,7 @@ import { BookingCollaborationInvitation, BookingCollaborationInvitationDocument 
 import { StudioRecord, StudioRecordDocument } from '../studio/studio-record.entity';
 import { Homepage, HomepageDocument } from 'src/homepage/entities/homepage.entity';
 import { StudioSubscriptionService } from '../studio/studio-subscription.service';
+import { clientPaymentTotals, DEFAULT_CONTACT_METHODS, DEFAULT_MEETING_METHODS, normalizeClientPayments, normalizeMethodOptions, normalizeStudioEventDetails } from './studio-event-details';
 
 @Injectable()
 export class BookingsService {
@@ -142,6 +143,9 @@ export class BookingsService {
           coworkerIds: [],
           collaboratorPayments: [],
           participants: [],
+          studioDetails: undefined,
+          clientPayments: undefined,
+          sourceAppointmentId: undefined,
           amount: 0,
           depositAmount: 0,
           paymentStatus: 'unpaid',
@@ -199,6 +203,41 @@ export class BookingsService {
         socialLinks: homepage?.socialLinks || {},
       },
     };
+  }
+
+  async workflowReport(userId: string) {
+    const realEvents = { userId, kind: 'event', isBlock: { $ne: true }, title: { $ne: 'Blocked time' }, status: { $in: ['confirmed','completed'] } };
+    const [types, repeats, sources] = await Promise.all([
+      this.eventModel.aggregate([
+        { $match: realEvents },
+        { $group: { _id: { type: '$eventType', currency: '$currency' }, events: { $sum: 1 }, completed: { $sum: { $cond: [{ $eq: ['$status','completed'] },1,0] } }, bookedValue: { $sum: '$amount' } } },
+        { $sort: { events: -1, '_id.type': 1 } }, { $limit: 100 },
+      ]),
+      this.eventModel.aggregate([
+        { $match: { ...realEvents, contactId: { $type: 'string', $ne: '' } } },
+        { $group: { _id: '$contactId', visits: { $sum: 1 } } },
+        { $group: { _id: null, linkedClients: { $sum: 1 }, returningClients: { $sum: { $cond: [{ $gt: ['$visits',1] },1,0] } } } },
+      ]),
+      this.studioRecordModel.aggregate([
+        { $match: { userId, kind: 'contacts', 'details.contactMethod': { $type: 'string', $ne: '' } } },
+        { $group: { _id: '$details.contactMethod', count: { $sum: 1 } } }, { $sort: { count: -1, _id: 1 } }, { $limit: 50 },
+      ]),
+    ]);
+    return { types: types.map(row=>({ eventType: row._id.type || 'Other', currency: row._id.currency || 'EUR', events: row.events, completed: row.completed, bookedValue: row.bookedValue || 0 })), linkedClients: repeats[0]?.linkedClients || 0, returningClients: repeats[0]?.returningClients || 0, sources: sources.map(row=>({ method:row._id, count:row.count })) };
+  }
+
+  async workflowOptions(userId: string) {
+    const setting = await this.ensureSettings(userId);
+    return { contactMethods: setting.contactMethods ?? DEFAULT_CONTACT_METHODS, meetingMethods: setting.meetingMethods ?? DEFAULT_MEETING_METHODS };
+  }
+
+  async updateWorkflowOptions(userId: string, body: Record<string, unknown>) {
+    const patch: Record<string, unknown> = {};
+    if (body.contactMethods !== undefined) patch.contactMethods = normalizeMethodOptions(body.contactMethods);
+    if (body.meetingMethods !== undefined) patch.meetingMethods = normalizeMethodOptions(body.meetingMethods);
+    await this.ensureSettings(userId);
+    if (Object.keys(patch).length) await this.settingModel.updateOne({ userId }, { $set: patch });
+    return this.workflowOptions(userId);
   }
 
   async updateSettings(userId: string, body: Record<string, unknown>) {
@@ -432,6 +471,16 @@ export class BookingsService {
   async createEvent(userId: string, body: Record<string, unknown>) {
     const data = this.eventPayload(body);
     data.depositAmount = Math.min(Number(data.depositAmount || 0), Number(data.amount || 0));
+    this.applyClientPayments(data);
+    if (body.sourceAppointmentId !== undefined) {
+      const sourceId = this.text(body.sourceAppointmentId, 80);
+      this.objectId(sourceId, 'Appointment');
+      if (data.kind !== 'event' || !(await this.eventModel.exists({ _id: sourceId, userId, kind: 'booking', status: { $ne: 'cancelled' } })))
+        throw new BadRequestException('Select a valid appointment from this studio');
+      if (await this.eventModel.exists({ userId, sourceAppointmentId: sourceId })) throw new BadRequestException('An event already exists for this appointment');
+      data.sourceAppointmentId = sourceId;
+      data.relatedEventId = sourceId;
+    }
     if (!data.title) throw new BadRequestException('Event title is required');
     if (!data.startAt || !data.endAt || data.endAt <= data.startAt) throw new BadRequestException('A valid event start and end time are required');
     if (data.coworkerIds?.length) {
@@ -439,7 +488,15 @@ export class BookingsService {
       if (assigned.length !== data.coworkerIds.length) throw new BadRequestException('One or more selected colleagues are unavailable');
     }
     await this.validateEventReferences(userId, data);
-    const created = (await this.eventModel.create({ userId, ...data, source: 'dashboard' })).toObject();
+    let created: any;
+    try { created = (await this.eventModel.create({ userId, ...data, source: 'dashboard' })).toObject(); }
+    catch (error) {
+      if (data.sourceAppointmentId && (error as any)?.code === 11000) throw new BadRequestException('An event already exists for this appointment');
+      throw error;
+    }
+    if (created.kind === 'event' && created.status === 'confirmed' && created.contactId) {
+      await this.studioRecordModel.updateOne({ _id: created.contactId, userId, kind: 'contacts', status: 'lead' }, { $set: { status: 'client', type: 'client' } }).catch(error => this.logger.warn('Contact status sync failed: ' + String(error)));
+    }
     await this.syncEventInvitations(userId, created).catch((error) =>
       this.logger.warn('Could not create event collaboration invitations: ' + String(error)));
     return created;
@@ -447,6 +504,14 @@ export class BookingsService {
 
   async listEvents(userId: string, query: Record<string, unknown> = {}) {
     const filter: Record<string, unknown> = { userId };
+    if (['event', 'booking'].includes(String(query.kind))) filter.kind = String(query.kind);
+    if(query.kind === 'event') { filter.isBlock = { $ne: true }; filter.title = { $ne: 'Blocked time' }; }
+    if (['pending','awaiting-client','confirmed','completed','cancelled'].includes(String(query.status))) filter.status = String(query.status);
+    if (query.contactId) { const contactId = this.text(query.contactId, 80); this.objectId(contactId, 'Contact'); filter.contactId = contactId; }
+    const dateFilter: Record<string, Date> = {};
+    if (query.from) { const date = this.safeDate(query.from); if (!date) throw new BadRequestException('Invalid start date'); dateFilter.$gte = date; }
+    if (query.to) { const date = this.safeDate(query.to); if (!date) throw new BadRequestException('Invalid end date'); dateFilter.$lt = date; }
+    if (Object.keys(dateFilter).length) filter.startAt = dateFilter;
     const rawIds = this.text(query.ids, 6000);
     if (rawIds) {
       const ids = [...new Set(rawIds.split(',').map((value) => value.trim()).filter(Boolean))];
@@ -461,6 +526,7 @@ export class BookingsService {
           { title: { $regex: pattern, $options: 'i' } },
           { clientName: { $regex: pattern, $options: 'i' } },
           { clientEmail: { $regex: pattern, $options: 'i' } },
+          { clientPhone: { $regex: pattern, $options: 'i' } },
           { serviceName: { $regex: pattern, $options: 'i' } },
           { eventType: { $regex: pattern, $options: 'i' } },
         ];
@@ -470,11 +536,32 @@ export class BookingsService {
     const limit = Math.min(100, Math.max(10, Number(query.limit) || (rawIds ? 100 : 50)));
     const [items, total] = await Promise.all([
       this.eventModel.find(filter)
-        .select('_id title kind eventType status startAt endAt clientName clientEmail serviceName location projectId contactId')
+        .select('_id title kind eventType status startAt endAt clientName clientEmail clientPhone serviceName location projectId contactId amount currency paymentStatus sourceAppointmentId studioDetails.intendedEventDate studioDetails.bookingDate')
         .sort({ startAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       this.eventModel.countDocuments(filter),
     ]);
+    if (query.workflow === 'true' && items.length) {
+      const ids = items.map(item => String(item._id));
+      const progress = await this.studioRecordModel.aggregate([
+        { $match: { userId, kind: 'todos', 'details.eventId': { $in: ids } } },
+        { $group: { _id: '$details.eventId', total: { $sum: 1 }, done: { $sum: { $cond: [{ $eq: ['$status', 'done'] }, 1, 0] } } } },
+      ]);
+      const byId = new Map(progress.map(row => [String(row._id), { total: row.total, done: row.done }]));
+      return { items: items.map(item => ({ ...item, taskProgress: byId.get(String(item._id)) || { total: 0, done: 0 } })), total, page, limit };
+    }
     return { items, total, page, limit };
+  }
+
+  async getEvent(userId: string, id: string) {
+    this.objectId(id, 'Event');
+    const event = await this.eventModel.findOne({ _id: id, userId }).lean();
+    if (!event) throw new NotFoundException('Event not found');
+    const invitations = await this.collaborationInvitationModel.find({ ownerUserId: userId, eventId: id, status: { $ne: 'revoked' } }).lean();
+    const converted = event.kind === 'booking' ? await this.eventModel.findOne({ userId, sourceAppointmentId: id }).select('_id').lean() : null;
+    return { ...event, convertedEventId: converted ? String(converted._id) : '', collaboratorStatuses: invitations.map(invitation => ({
+      coworkerId: String(invitation.coworkerId), recipientName: invitation.recipientName || invitation.recipientEmail, recipientEmail: invitation.recipientEmail,
+      recipientType: invitation.recipientType || 'member', status: invitation.status, emailStatus: invitation.emailStatus || 'pending', emailError: invitation.emailError || '',
+    })) };
   }
 
   async updateEvent(userId: string, id: string, body: Record<string, unknown>) {
@@ -488,6 +575,7 @@ export class BookingsService {
       data.depositAmount = Math.min(Number(existing.depositAmount || 0), Number(data.amount));
     if (data.depositAmount !== undefined)
       data.depositAmount = Math.min(Number(data.depositAmount), Number(data.amount ?? existing.amount ?? 0));
+    this.applyClientPayments(data, existing);
     await this.validateEventReferences(userId, data, id);
     if (data.coworkerIds?.length) {
       const assigned = await this.coworkerModel.find({ _id: { $in: data.coworkerIds }, userId }).select('_id').lean();
@@ -496,9 +584,15 @@ export class BookingsService {
     const startAt = (data.startAt as Date | undefined) ?? existing.startAt;
     const endAt = (data.endAt as Date | undefined) ?? existing.endAt;
     if (endAt <= startAt) throw new BadRequestException('Event end time must be after the start time');
+    const expected = body.expectedUpdatedAt === undefined ? undefined : this.safeDate(body.expectedUpdatedAt);
+    if (body.expectedUpdatedAt !== undefined && !expected) throw new BadRequestException('Invalid event revision');
     const updated = await this.eventModel.findOneAndUpdate(
-      { _id: id, userId }, { $set: data }, { returnDocument: 'after' },
+      { _id: id, userId, ...(expected ? { updatedAt: expected } : {}) }, { $set: data }, { returnDocument: 'after' },
     ).lean();
+    if (!updated && expected) throw new ConflictException('This event changed in another window. Reopen it before saving.');
+    if (updated?.kind === 'event' && data.status === 'confirmed' && updated.contactId && !updated.projectId) {
+      await this.studioRecordModel.updateOne({ _id: updated.contactId, userId, kind: 'contacts', status: 'lead' }, { $set: { status: 'client', type: 'client' } }).catch(error => this.logger.warn('Contact status sync failed: ' + String(error)));
+    }
     if (updated?.projectId && data.status !== undefined) {
       const next = data.status === 'confirmed' ? 'booked' :
         data.status === 'completed' ? 'completed' :
@@ -1295,6 +1389,7 @@ export class BookingsService {
     const set = (key: string, value: unknown) => { if (!partial || body[key] !== undefined) data[key] = value; };
     set('title', this.text(body.title, 180));
     set('kind', ['booking', 'event'].includes(String(body.kind)) ? String(body.kind) : 'event');
+    if(body.isBlock !== undefined) set('isBlock', this.bool(body.isBlock));
     set('eventType', this.text(body.eventType, 100) || 'Other');
     set('eventPeriod', ['full-day', 'morning', 'afternoon', 'evening', 'custom'].includes(String(body.eventPeriod)) ? String(body.eventPeriod) : 'custom');
     set('activity', this.text(body.activity, 120));
@@ -1332,11 +1427,24 @@ export class BookingsService {
     set('collaboratorMemberTemplateId', this.text(body.collaboratorMemberTemplateId, 80));
     set('collaboratorExternalTemplateId', this.text(body.collaboratorExternalTemplateId, 80));
     set('participants', this.eventParticipants(body.participants));
+    if (body.studioDetails !== undefined) data.studioDetails = normalizeStudioEventDetails(body.studioDetails);
+    if (body.clientPayments !== undefined) data.clientPayments = normalizeClientPayments(body.clientPayments);
     set('amount', this.clampNumber(body.amount, 0, 100000000, 0, false));
     set('currency', /^[A-Z]{3}$/.test(String(body.currency || '').toUpperCase()) ? String(body.currency).toUpperCase() : 'EUR');
     set('paymentStatus', ['unpaid', 'deposit', 'paid'].includes(String(body.paymentStatus)) ? String(body.paymentStatus) : 'unpaid');
     set('depositAmount', this.clampNumber(body.depositAmount, 0, 100000000, 0, false));
     return data;
+  }
+
+  private applyClientPayments(data: Record<string, any>, existing?: Partial<BookingEvent>) {
+    const ledger = data.clientPayments ?? existing?.clientPayments;
+    if (!Array.isArray(ledger)) return; // Existing single-deposit records remain compatible.
+    if (existing?.clientPayments?.length && data.currency !== undefined && data.currency !== existing.currency)
+      throw new BadRequestException('Currency cannot change after event payments have been recorded');
+    const amount = Number(data.amount ?? existing?.amount ?? 0);
+    const totals = clientPaymentTotals(amount, ledger);
+    data.paymentStatus = totals.paymentStatus;
+    data.depositAmount = totals.depositAmount;
   }
 
   private async validateEventReferences(userId: string, data: Record<string, any>, currentEventId?: string) {

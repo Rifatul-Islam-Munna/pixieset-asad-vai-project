@@ -14,6 +14,9 @@ export class BookingEvent {
   @Prop({ enum: ['booking', 'event'], default: 'event', index: true })
   kind: 'booking' | 'event';
 
+  @Prop({ default: false })
+  isBlock?: boolean;
+
   @Prop({ trim: true, maxlength: 100, default: 'Other', index: true })
   eventType: string;
 
@@ -40,6 +43,15 @@ export class BookingEvent {
 
   @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
   participants: Array<{ name: string; email: string; phone: string; role: string }>;
+
+  @Prop({ type: MongooseSchema.Types.Mixed })
+  studioDetails?: Record<string, unknown>;
+
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: undefined })
+  clientPayments?: Array<{ id: string; amount: number; date: string; status: string; method: string; note: string; openingBalance?: boolean }>;
+
+  @Prop({ trim: true })
+  sourceAppointmentId?: string;
 
   @Prop({ trim: true, default: '', index: true })
   relatedEventId: string;
@@ -105,3 +117,5 @@ export class BookingEvent {
 export const BookingEventSchema = SchemaFactory.createForClass(BookingEvent);
 BookingEventSchema.index({ userId: 1, startAt: 1, endAt: 1 });
 BookingEventSchema.index({ userId: 1, kind: 1, status: 1, startAt: 1 });
+
+BookingEventSchema.index({ userId: 1, sourceAppointmentId: 1 }, { unique: true, partialFilterExpression: { sourceAppointmentId: { $type: 'string' } } });

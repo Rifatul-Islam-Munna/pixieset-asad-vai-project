@@ -64,6 +64,12 @@ export class BookingSetting {
   @Prop({ default: false })
   showBusinessAddress: boolean;
 
+  @Prop({ type: [String], default: undefined })
+  contactMethods?: string[];
+
+  @Prop({ type: [String], default: undefined })
+  meetingMethods?: string[];
+
   @Prop({ type: Array, default: DEFAULT_HOURS })
   businessHours: BookingBusinessHour[];
 }

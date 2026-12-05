@@ -82,7 +82,14 @@ export type StudioCollaborationInvitation = {
 };
 export type StudioEventParticipant = { name: string; email: string; phone?: string; role?: string };
 export type StudioCollaboratorPayment = { coworkerId: string; amount: number; currency: string };
+export type StudioEventPerson = { role:string; firstName:string; lastName:string; mobile:string; phone:string; email:string; address:string; number:string; postcode:string; city:string };
+export type StudioEventLocation = { role:string; name:string; address:string; city:string; area:string };
+export type StudioEventNote = { id:string; text:string; createdAt:string };
+export type StudioEventDetails = { bookingDate:string; intendedEventDate:string; contactMethod:string; meetingMethod:string; additionalInformation:string; people:StudioEventPerson[]; locations:StudioEventLocation[]; notes:StudioEventNote[] };
+export type StudioClientPayment = { id:string; amount:number; date:string; status:"pending"|"paid"|"cancelled"; method:string; note:string; openingBalance?:boolean };
+export type StudioWorkflowOptions = { contactMethods:string[]; meetingMethods:string[] };
 export type StudioSession = {
+  updatedAt?:string; isBlock?:boolean; studioDetails?: StudioEventDetails; clientPayments?: StudioClientPayment[]; sourceAppointmentId?: string; convertedEventId?: string; taskProgress?: { total:number; done:number };
   _id: string; title: string; kind: "booking" | "event"; eventType?: string; coworkerIds?: string[];
   collaboratorPayments?: StudioCollaboratorPayment[];
   description?: string; eventPeriod?: string; activity?: string; amount?: number; currency?: string;
@@ -155,7 +162,7 @@ export type StudioProjectOverview = {
 };
 
 export async function studioOverview() { return request<StudioOverview>("/studio/overview"); }
-export async function studioList(kind: StudioKind, options: { archived?: string; status?: string; page?: number; limit?: number; search?: string; type?: string; projectId?: string; eventId?: string; sort?: "newest"|"oldest" } = {}) {
+export async function studioList(kind: StudioKind, options: { archived?: string; status?: string; page?: number; limit?: number; search?: string; type?: string; projectId?: string; eventId?: string; sort?: "newest"|"oldest"; taskFilter?: "all"|"important"|"scheduled"|"completed"; from?:string; to?:string } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== "") query.set(key, String(value));
   return request<StudioList>("/studio/" + kind + (query.size ? "?" + query.toString() : ""));
@@ -215,7 +222,7 @@ export async function studioRecordPayment(id: string, method: string, note = "")
 }
 
 export type StudioSessionList = { items: StudioSession[]; total: number; page: number; limit: number };
-export async function studioListBookingEvents(options: { page?: number; limit?: number; search?: string; ids?: string[] } = {}) {
+export async function studioListBookingEvents(options: { page?: number; limit?: number; search?: string; ids?: string[]; kind?: "booking"|"event"; status?: string; contactId?: string; from?: string; to?: string; workflow?: boolean } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) {
     if (key === 'ids' && Array.isArray(value) && value.length) query.set('ids', value.join(','));
@@ -223,7 +230,12 @@ export async function studioListBookingEvents(options: { page?: number; limit?: 
   }
   return request<StudioSessionList>("/bookings/events" + (query.size ? "?" + query.toString() : ""));
 }
-export async function studioBookingOverview() { return request<StudioBookings>("/bookings/overview"); }
+export async function studioGetBookingEvent(id:string) { return request<StudioSession>("/bookings/events/" + encodeURIComponent(id)); }
+export async function studioGetWorkflowOptions() { return request<StudioWorkflowOptions>("/bookings/workflow-options"); }
+export async function studioUpdateWorkflowOptions(payload:Partial<StudioWorkflowOptions>) { return request<StudioWorkflowOptions>("/bookings/workflow-options","PATCH",payload); }
+export async function studioBookingOverview(range?:{from:string;to:string}) { return request<StudioBookings>("/bookings/overview"+(range?"?"+new URLSearchParams(range).toString():"")); }
+export type StudioWorkflowReport = { types:Array<{eventType:string;currency:string;events:number;completed:number;bookedValue:number}>; linkedClients:number; returningClients:number; sources:Array<{method:string;count:number}> };
+export async function studioGetWorkflowReport() {return request<StudioWorkflowReport>("/bookings/workflow-report");}
 export async function studioCalendarSync() {
   return request<{ url: string; enabled: boolean; kind: string }>("/studio/calendar-sync");
 }

@@ -22,7 +22,7 @@ function fixture() {
 }
 
 describe('Studio Project quick creation and contact search', () => {
-  it('searches the authenticated studio contacts by name or email', async () => {
+  it('searches the authenticated studio contacts by name, email, phone or event type', async () => {
     const { service, model, query } = fixture();
     await service.list('studio-A', 'contacts', { search: 'Jane', limit: 20 });
     const filter = model.find.mock.calls[0][0];
@@ -30,6 +30,8 @@ describe('Studio Project quick creation and contact search', () => {
     expect(filter.$or).toEqual([
       { title: { $regex: 'Jane', $options: 'i' } },
       { email: { $regex: 'Jane', $options: 'i' } },
+      { phone: { $regex: 'Jane', $options: 'i' } },
+      { 'details.eventType': { $regex: 'Jane', $options: 'i' } },
     ]);
     expect(model.countDocuments).toHaveBeenCalledWith(filter);
     expect(query.limit).toHaveBeenCalledWith(20);

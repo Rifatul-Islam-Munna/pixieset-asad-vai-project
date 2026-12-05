@@ -27,6 +27,7 @@ function confirmLabels(message: string) {
   if (text.includes("unsaved changes") && !text.startsWith("replace")) {
     return { title: "Leave without saving?", actionLabel: "Discard changes", cancelLabel: "Keep editing", destructive: true };
   }
+  if (/^create (event|appointment)\?/.test(text)) return { title: "Confirm creation", actionLabel: "Create", cancelLabel: "Cancel", destructive: false };
   if (text.startsWith("replace")) return { title: "Replace content?", actionLabel: "Replace content", cancelLabel: "Keep editing", destructive: true };
   if (/^(permanently )?delete\b/.test(text)) return { title: "Delete this item?", actionLabel: "Delete", cancelLabel: "Cancel", destructive: true };
   if (text.startsWith("remove")) return { title: "Remove this item?", actionLabel: "Remove", cancelLabel: "Cancel", destructive: true };

@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  studioCreate, studioDelete, studioList, studioOverview, studioRecordPayment,
+  studioCreate, studioDelete, studioList, studioOverview, studioRecordPayment, studioDetail,
   studioSendContract, studioSendInvoice, studioShareUrl,studioUpdate, studioBookingOverview, studioProjectPayments, studioFinancialReport,
   type StudioKind, type StudioRecord, type StudioOverview, type StudioBookings, type StudioProjectPayment, type StudioFinancialReport,
   type StudioList,
@@ -24,6 +24,7 @@ import {
 import { StudioEditor } from "./studio-editors";
 import { StudioSubscription } from "./studio-subscription";
 import { StudioBookingsPage } from "./studio-bookings";
+import { StudioEventReport } from "./studio-event-workflow";
 import { StudioFormDesigner } from "./studio-form-designer";
 import { StudioInvoiceDesigner } from "./studio-invoice-designer";
 import { StudioEmailComposer } from "./studio-email";
@@ -48,6 +49,9 @@ const INK = "#25212d";
 type StudioNavItem = { label: string; page: string; icon: LucideIcon; children?: StudioNavItem[] };
 const nav: StudioNavItem[] = [
   { label: "Calendar", page: "calendar", icon: CalendarDays },
+  { label: "Appointments", page: "appointments", icon: CalendarDays },
+  { label: "Events", page: "events", icon: FileCheck2 },
+  { label: "Event Workflow", page: "event-workflow", icon: ListChecks },
   { label: "Analytics", page: "analytics", icon: BarChart3 },
   { label: "Projects", page: "projects", icon: Folder },
   { label: "To-dos", page: "todos", icon: ListChecks },
@@ -107,7 +111,7 @@ function recordKinds(page:string):StudioKind[] {
   if(page==="projects")return ["projects","contacts","settings"];
   if(page==="todos")return ["projects"];
   if(page==="contacts")return ["contacts","projects"];
-  if(["calendar","sessions","collaborations"].includes(page))return ["contacts","projects"];
+  if(["calendar","sessions","collaborations","appointments","events","event-workflow"].includes(page))return ["contacts","projects"];
   if(page==="contact-forms")return ["forms"];
   if(page==="inbox")return ["messages","contacts","projects"];
   if(page==="invoices")return ["invoices","contacts","projects"];
@@ -131,12 +135,12 @@ const typeForPage = (page:string) => page==="contracts"?"contract":page==="quote
 const titleForPage:Record<string,string> = {
   "home":"Calendar","analytics":"Analytics","projects":"Projects","todos":"To-dos","contacts":"Contacts","contact-forms":"Contact Forms",
   "inbox":"Inbox","invoices":"Invoices","payment-links":"Payment Links","transactions":"Transactions",
-  "reports":"Reports","session-types":"Session Types","sessions":"Sessions","calendar":"Calendar",
+  "reports":"Reports","session-types":"Session Types","sessions":"Sessions","calendar":"Calendar","appointments":"Appointments","events":"Events","event-workflow":"Event Workflow",
   "booking-site":"Booking Site","discounts":"Discounts","contracts":"Contracts",
   "questionnaires":"Questionnaires","quotes":"Quotes","collaborations":"Collaborations","templates":"Templates","settings":"Settings","subscription":"Subscription",
 };
 
-export function StudioManager({ page: requestedPage = "home", projectId, sessionTypeId }: { page?: string; projectId?: string; sessionTypeId?: string }) {
+export function StudioManager({ page: requestedPage = "home", projectId, sessionTypeId, initialContactId, newContact=false }: { page?: string; projectId?: string; sessionTypeId?: string; initialContactId?:string; newContact?:boolean }) {
   const router=useRouter();
   const page = requestedPage==="home" ? "calendar" : allPages.includes(requestedPage) ? requestedPage : "calendar";
   const [records, setRecords] = useState<RecordMap>({});
@@ -146,7 +150,7 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
   const [error,setError]=useState("");
   const [mobileOpen,setMobileOpen]=useState(false);
   const [navOpen,setNavOpen]=useState<string[]>([]);
-  const [editor,setEditor]=useState<EditorState|null>(null);
+  const [editor,setEditor]=useState<EditorState|null>(newContact&&requestedPage==="contacts"?{kind:"contacts",initial:null}:null);
   const [contractDesigner,setContractDesigner]=useState<{
     initial:StudioRecord|null;
     project:StudioRecord|null;
@@ -175,7 +179,7 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
     setLoading(true);setError("");
     try {
       const kinds=recordKinds(page);
-      const wantsBooking=Boolean(sessionTypeId)||Boolean(emailComposer)||["analytics","session-types","sessions","collaborations","calendar","booking-site","projects","invoices","contracts","questionnaires","quotes","templates"].includes(page);
+      const wantsBooking=Boolean(sessionTypeId)||Boolean(emailComposer)||["analytics","session-types","sessions","collaborations","calendar","booking-site","projects","invoices","contracts","questionnaires","quotes","templates","appointments","events","event-workflow"].includes(page);
       const [lists, home, booking, payments, financial] = await Promise.all([
         Promise.all(kinds.map(async (kind)=>[kind,(await studioList(kind,kind==="projects"?{archived:"all",limit:250}:{limit:250})).items] as const)),
         page==="analytics"?studioOverview():Promise.resolve(null),
@@ -197,7 +201,8 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
   useEffect(()=>{void refresh();},[refresh]);
   // Clear page-specific state when the route changes.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(()=>{setSearch("");setTab("");setProjectView("board");setChosenRecord(null);setEditor(null);setDesigner(null);setContractDesigner(null);setDocumentDesigner(null);setEmailComposer(null);},[page]);
+  useEffect(()=>{setSearch("");setTab("");setProjectView("board");setChosenRecord(null);setEditor(newContact&&page==="contacts"?{kind:"contacts",initial:null}:null);setDesigner(null);setContractDesigner(null);setDocumentDesigner(null);setEmailComposer(null);},[page,newContact]);
+  useEffect(()=>{if(page!=="contacts"||!initialContactId||newContact)return;let active=true;void studioDetail("contacts",initialContactId).then(record=>{if(active)setChosenRecord(record);}).catch(e=>{if(active)setError(e instanceof Error?e.message:"Could not open contact");});return()=>{active=false;};},[page,initialContactId,newContact]);
   const notify=(message:string)=>toast.success(message);
   const openEditor=(item:StudioRecord|null,kind:StudioKind,subtype?:string,
     defaults?:{contactId?:string;projectId?:string;email?:string},
@@ -348,12 +353,12 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
           {loading && <div className="mb-5 inline-flex items-center gap-2 text-xs text-[#888]"><Loader2 className="size-3 animate-spin"/> Updating Studio Manager…</div>}
           {error&&<div role="alert" className="mb-6 flex items-start justify-between gap-4 bg-red-50 px-5 py-4 text-sm text-red-700"><span>{error}</span><button onClick={()=>void refresh()} className="font-semibold underline">Retry</button></div>}
           {page==="subscription"&&<StudioSubscription/>}
-          {page==="analytics"&&<AnalyticsPage overview={overview} bookings={bookings} records={records} financial={financialReport}/>}
-          {page==="reports"&&<ReportsPage financial={financialReport}/>}
+          {page==="analytics"&&<><AnalyticsPage overview={overview} bookings={bookings} records={records} financial={financialReport}/><StudioEventReport/></>}
+          {page==="reports"&&<><ReportsPage financial={financialReport}/><StudioEventReport/></>}
           {page==="todos"&&<StudioTodosPage projects={array(records,"projects")} loading={loading} refresh={refresh} notify={notify}/>}
-          {["session-types","sessions","collaborations","calendar","booking-site"].includes(page)&&
+          {["session-types","sessions","collaborations","calendar","booking-site","appointments","events","event-workflow"].includes(page)&&
             <StudioBookingsPage page={page} data={bookings} refresh={refresh} notify={notify} sessionTypeId={sessionTypeId}
-              contacts={array(records,"contacts")} projects={array(records,"projects")}/>}
+              contacts={array(records,"contacts")} projects={array(records,"projects")} initialContactId={initialContactId}/> }
           {page==="projects"&&projectId==="new"&&<StudioProjectCreate onCreated={async project=>{
             await refresh();
             router.push(BASE+"/projects/"+encodeURIComponent(project._id));
@@ -631,7 +636,7 @@ function RecordsPage(props:RecordProps) {
     return created.getTime()>now-90*86400000;
   };
   const filtered=(projects&&view!=="board"?(pagedProjects?.items||[]):typed).filter((x)=>{
-    const label=(x.title+" "+x.email+" "+x.description+" "+x.type).toLowerCase();
+    const label=(x.title+" "+x.email+" "+x.phone+" "+x.description+" "+x.type+" "+String(x.details?.eventType||"")).toLowerCase();
     if(search&&!(projects&&view!=="board")&&
       !(label+" "+x.status).includes(search.toLowerCase()))return false;
     if(projects&&projectType!=="all"&&x.type!==projectType)return false;
@@ -929,6 +934,7 @@ function RecordDetail({record,onClose,onEdit,onSend,onCopy,onCompose}:{
       <div className="mt-7 flex flex-wrap items-center gap-3"><span className={badge(record.status)}>{nice(record.status)}</span>
         {!["messages","transactions"].includes(record.kind)&&!(record.kind==="invoices"&&["paid","cancelled"].includes(record.status))&&!(record.kind==="documents"&&["completed","cancelled"].includes(record.status))&&
           <button className={OUTLINE} onClick={onEdit}>Edit</button>}
+        {record.kind==="contacts"&&<Link className={OUTLINE} href={BASE+"/appointments?contactId="+encodeURIComponent(record._id)}><CalendarDays className="size-4"/> Schedule appointment</Link>}
         {["contacts","messages"].includes(record.kind)&&<button className={OUTLINE} onClick={onCompose}><Mail className="size-3"/> Compose Email</button>}
         {["forms","invoices","documents","payment-links"].includes(record.kind)&&<button className={OUTLINE} onClick={onCopy}><Copy className="size-3"/>Copy Link</button>}
         {record.kind==="invoices"&&!["paid","cancelled"].includes(record.status)&&<button className={BTN+" "+PRIMARY} onClick={onSend}><Mail className="size-3"/> Send Invoice</button>}
@@ -939,6 +945,7 @@ function RecordDetail({record,onClose,onEdit,onSend,onCopy,onCompose}:{
           ["Email",record.email||"—"],["Date",dateLabel(record.date)],["Due date",dateLabel(record.dueDate)],
           ["Amount",record.amount?money(record.amount,record.currency):"—"]].map(([label,value])=><div key={label} className="grid grid-cols-3 gap-4 py-4"><dt className="text-[#aaa]">{label}</dt><dd className="col-span-2">{value}</dd></div>)}
       </dl>
+      {record.kind==="contacts"&&<dl className="divide-y text-sm">{[["Phone",record.phone],["Contact date",record.details?.contactDate],["Event type",record.details?.eventType],["Intended event date",record.details?.eventDate],["Period",record.details?.eventPeriod],["Contact method",record.details?.contactMethod]].filter(([,value])=>value).map(([label,value])=><div key={label} className="grid grid-cols-3 gap-4 py-4"><dt className="text-[#aaa]">{label}</dt><dd className="col-span-2">{String(value)}</dd></div>)}</dl>}
       {record.description&&<div className="mt-6"><h3 className="text-sm font-semibold">Notes</h3><p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-[#6f6b76]">{record.description}</p></div>}
       {(record.kind==="documents"||record.kind==="templates")&&record.details?.content&&<div className="mt-8 border-t pt-6"><h3 className="font-semibold">Content</h3><p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-[#6c6874]">{record.details.content}</p></div>}
       {record.kind==="invoices"&&<div className="mt-8 border-t pt-6"><h3 className="font-semibold">Invoice items</h3>

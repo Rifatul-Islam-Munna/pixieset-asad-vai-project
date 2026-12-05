@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, Plus, Trash2, X } from "lucide-react";
 import type { StudioKind, StudioRecord } from "@/actions/studio";
+import { localDay, StudioEventTypeSelect, StudioMethodSelect } from "./studio-event-workflow";
 
 const INPUT = "h-11 w-full border border-[#e6e5eb] bg-white px-3 text-sm outline-none transition focus:border-[#6337d8]";
 const TEXTAREA = "min-h-[110px] w-full resize-y border border-[#e6e5eb] bg-white px-3 py-3 text-sm outline-none focus:border-[#6337d8]";
@@ -78,11 +79,16 @@ export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplate
     const starter = !initial && kind === "templates" ? COLLABORATOR_EMAIL_STARTERS[subtype||""] : undefined;
     setForm({
       title: initial?.title || starter?.title || "",
+      contactDate: initial?.details?.contactDate || (initial ? (initial.date||initial.createdAt||"").slice(0,10) : localDay()),
+      eventType: initial?.details?.eventType || "",
+      eventDate: initial?.details?.eventDate || "",
+      contactMethod: initial?.details?.contactMethod || "",
+      eventPeriod: initial?.details?.eventPeriod || "",
       firstName: initial?.details?.firstName || (initial?.title || "").split(/\s+/)[0] || "",
       lastName: initial?.details?.lastName || (initial?.title || "").split(/\s+/).slice(1).join(" ") || "",
       description: initial?.description || "",
       status: initial?.status || "",
-      type: initial?.type || subtype || (kind === "contacts" ? "client" : ""),
+      type: initial?.type || subtype || (kind === "contacts" ? "lead" : ""),
       email: initial?.email || defaults?.email || "",
       phone: initial?.phone || "",
       currency: initial?.currency || "EUR",
@@ -172,14 +178,16 @@ export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplate
       };
       if (isContact) {
         if (!form.firstName?.trim()) throw new Error("First name is required");
-        if (!form.email?.trim()) throw new Error("Email is required");
+        if (!form.email?.trim()&&!form.phone?.trim()) throw new Error("Enter an email address or phone number");
         payload.details = {
           firstName: form.firstName, lastName: form.lastName,
+          contactDate:form.contactDate,eventType:form.eventType,eventDate:form.eventDate,contactMethod:form.contactMethod,eventPeriod:form.eventPeriod,
           company: form.company, address: form.address, address2: form.address2,
           city: form.city, state: form.state, country: form.country, postcode: form.postcode,
         };
         // Contact type is the first status, reflected in the tabs.
-        payload.status = form.type || "client";
+        payload.status = form.type || "lead";
+        payload.date = form.contactDate || null;
       } else if (isProject) {
         payload.details = {
           location: String(form.location || "").trim().slice(0, 240),
@@ -289,6 +297,11 @@ export function StudioEditor({ kind, initial, defaults, subtype, defaultTemplate
             </div>
           )}
           {isContact && <>
+            <F label="Contact date">{field("contactDate","","date")}</F>
+            <div className="border-t pt-5 space-y-4"><h3 className="text-sm font-semibold">Event details</h3>
+              <div className="grid gap-4 sm:grid-cols-2"><div><p className="mb-2 text-xs font-medium">Event type</p><StudioEventTypeSelect value={form.eventType||""} onChange={value=>set("eventType",value)}/></div><F label="Event date">{field("eventDate","","date")}</F></div>
+              <F label="Period">{field("eventPeriod","e.g. Morning or evening")}</F><StudioMethodSelect kind="contactMethods" value={form.contactMethod||""} onChange={value=>set("contactMethod",value)}/>
+            </div>
             <F label="Company">{field("company", "Company name (optional)")}</F>
             <F label="Address line 1">{field("address", "Street address")}</F>
             <F label="Address line 2">{field("address2", "Apartment, suite, etc.")}</F>

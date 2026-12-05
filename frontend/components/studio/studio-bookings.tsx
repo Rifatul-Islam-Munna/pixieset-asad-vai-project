@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEven
 import { useRouter } from "next/navigation";
 
 import { StudioCalendarSync } from "./studio-calendar-sync";
+import { EVENT_TYPES, emptyEventDetails, eventTypeLabel, localDay, StudioEventDirectory, StudioEventMainFields, StudioEventNotes, StudioEventPayments, StudioEventTasks } from "./studio-event-workflow";
 import { StudioSessionShare } from "./studio-session-share";
 import {
   ArrowLeft, ArrowRight, Bell, CalendarDays, Check, CircleDollarSign, Clock3, Copy, ExternalLink,
@@ -15,8 +16,8 @@ import {
   studioDeleteBookingService, studioUpdateBookingEvent, studioUpdateBookingService, studioCreateBookingCoworker, studioUpdateBookingCoworker,
   studioUpdateBookingSettings, studioUploadSessionCover, studioNotifyBookingCoworkers,
   studioAcceptBookingCollaboration, studioDeclineBookingCollaboration,
-  studioList, studioUseTemplate, studioSendInvoice, studioSendContract,
-  type StudioBookings, type StudioSession, type StudioSessionType, type StudioRecord, type StudioEventParticipant,
+  studioList, studioUseTemplate, studioSendInvoice, studioSendContract, studioGetBookingEvent, studioDetail, studioBookingOverview,
+  type StudioBookings, type StudioSession, type StudioSessionType, type StudioRecord, type StudioEventParticipant, type StudioClientPayment,
 } from "@/actions/studio";
 
 const BASE = "/dashboard/studio-management";
@@ -59,26 +60,70 @@ function dateKey(value: string | Date) {
 }
 
 export function StudioBookingsPage({
-  page, data, refresh, notify, sessionTypeId, contacts = [], projects = [],
+  page, data, refresh, notify, sessionTypeId, contacts = [], projects = [], initialContactId,
 }: {
   page: string; data: StudioBookings | null; refresh: () => Promise<void>; notify: (message: string) => void; sessionTypeId?: string;
-  contacts?: StudioRecord[]; projects?: StudioRecord[];
+  contacts?: StudioRecord[]; projects?: StudioRecord[]; initialContactId?:string;
 }) {
   const router = useRouter();
   const [savedService, setSavedService] = useState<StudioSessionType | null>(null);
   const [sharingService, setSharingService] = useState<StudioSessionType | null>(null);
   const [calendarSyncOpen,setCalendarSyncOpen] = useState(false);
   const [respondingInvitationId, setRespondingInvitationId] = useState<string | null>(null);
-  const [calendarFilter,setCalendarFilter] = useState<"all"|"confirmed"|"pending"|"completed"|"cancelled"|"events">("all");
+  const [calendarFilter,setCalendarFilter] = useState<"all"|"confirmed"|"pending"|"completed"|"cancelled"|"events"|"contacts"|"appointments">("all");
   const [selectedCalendarDate,setSelectedCalendarDate] = useState<Date|null>(null);
   const [sessionEditor, setSessionEditor] = useState<StudioSession | "new" | "event" | "block" | null>(null);
   const [newSessionServiceId, setNewSessionServiceId] = useState("");
+  const [sourceAppointment, setSourceAppointment] = useState<StudioSession|null>(null);
+  const [contactSeed, setContactSeed] = useState<StudioRecord|null>(null);
+  const [directoryRevision,setDirectoryRevision]=useState(0);
+  const initialContactHandled=useRef("");
+  useEffect(()=>{
+    if(page!=="appointments"||!data||!initialContactId||initialContactHandled.current===initialContactId)return;
+    let live=true;const selected=contacts.find(contact=>contact._id===initialContactId);
+    void (selected?Promise.resolve(selected):studioDetail("contacts",initialContactId)).then(contact=>{if(live){initialContactHandled.current=initialContactId;setContactSeed(contact);setSessionEditor("new");}}).catch(e=>{if(live)setError(e instanceof Error?e.message:"Could not load contact");});
+    return()=>{live=false;};
+  },[page,data,initialContactId,contacts]);
+  const openDirectoryEvent=async(id:string,convert=false)=>{
+    setError("");
+    try{
+      const event=await studioGetBookingEvent(id);
+      if(convert&&event.convertedEventId){setSessionEditor(await studioGetBookingEvent(event.convertedEventId));return;}
+      if(convert){setSourceAppointment(event);setSessionEditor("event");}
+      else setSessionEditor(event);
+    }catch(e){setError(e instanceof Error?e.message:"Could not open event");}
+  };
   const [selectedTab, setSelectedTab] = useState("All Sessions");
   const [sessionView, setSessionView] = useState<"board" | "list">("board");
   const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
   const [dragOverSessionStatus, setDragOverSessionStatus] = useState<StudioSession["status"] | null>(null);
   const [view, setView] = useState<"month" | "week" | "day">("month");
   const [monthDate, setMonthDate] = useState(() => new Date());
+  const [calendarData,setCalendarData]=useState<{events:StudioSession[];contacts:StudioRecord[]}|null>(null);
+  const [calendarWarning,setCalendarWarning]=useState("");
+  useEffect(()=>{
+    if(page!=="calendar"||!data)return;
+    let live=true;
+    const first=new Date(monthDate.getFullYear(),monthDate.getMonth(),view==="month"?1:monthDate.getDate());
+    if(view!=="day")first.setDate(first.getDate()-first.getDay());
+    const end=new Date(first);
+    end.setDate(end.getDate()+(view==="month"?42:view==="week"?7:1));
+    const range={from:localDay(first),to:localDay(end)};
+    async function load(){
+      const [calendar,firstPage]=await Promise.all([
+        studioBookingOverview({from:first.toISOString(),to:end.toISOString()}),
+        studioList("contacts",{...range,page:1,limit:250})
+      ]);
+      const inquiries=[...firstPage.items];
+      for(let page=2;page<=4&&(page-1)*250<firstPage.total;page++){
+        if(!live)return;
+        inquiries.push(...(await studioList("contacts",{...range,page,limit:250})).items);
+      }
+      if(live){setCalendarData({events:calendar.events||[],contacts:inquiries});setCalendarWarning(inquiries.length<firstPage.total?"Showing the first 1,000 contacts in this period. Use Contacts to see all.":"");}
+    }
+    void load().catch(e=>{if(live)setCalendarWarning(e instanceof Error?e.message:"Could not load this calendar period");});
+    return()=>{live=false;};
+  },[page,data,monthDate,view]);
   const [filter, setFilter] = useState("");
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [setting, setSetting] = useState<StudioBookings["settings"]>({
@@ -142,7 +187,11 @@ export function StudioBookingsPage({
     return d;
   });
   const calendarTitle = monthDate.toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  const calendarSessions = (d: Date) => sessions.filter((s) => {
+  const calendarInquiries = (d:Date) => (calendarFilter==="all"||calendarFilter==="contacts")?(calendarData?.contacts||[]).filter(c=>String(c.details?.contactDate||c.date||"").slice(0,10)===dateKey(d)):[];
+  const openInquiry=(c:StudioRecord)=>router.push(BASE+"/contacts?contactId="+encodeURIComponent(c._id));
+  const calendarSessions = (d: Date) => (calendarData?.events||sessions).filter((s) => {
+    if(calendarFilter==="contacts")return false;
+    if(calendarFilter==="appointments"&&s.kind!=="booking")return false;
     if (dateKey(s.startAt) !== dateKey(d)) return false;
     if (calendarFilter === "events") return s.kind === "event";
     if (calendarFilter === "confirmed") return s.status === "confirmed";
@@ -233,6 +282,8 @@ export function StudioBookingsPage({
             </div>}
         </>
       )}
+
+      {["appointments","events","event-workflow"].includes(page)&&<StudioEventDirectory key={page} kind={page==="appointments"?"booking":"event"} workflow={page==="event-workflow"} revision={directoryRevision} onNew={()=>{setSourceAppointment(null);setContactSeed(null);setSessionEditor(page==="appointments"?"new":"event");}} onOpen={(id,convert)=>void openDirectoryEvent(id,convert)}/>}
 
       {page === "sessions" && (
         <>
@@ -374,6 +425,8 @@ export function StudioBookingsPage({
         <>
           <div className="flex flex-wrap items-center justify-between gap-4"><h1 className={heading}>Calendar</h1>
             <div className="flex flex-wrap gap-3"><button className={OUT} onClick={()=>setSessionEditor("block")}>Block Off Time</button>
+              <button className={OUT} onClick={()=>router.push(BASE+"/contacts?new=1")}><Plus className="size-4"/> New Contact</button>
+              <button className={OUT} onClick={()=>setSessionEditor("new")}><Plus className="size-4"/> New Appointment</button>
               <button className={OUT} onClick={()=>setSessionEditor("event")}><Plus className="size-4"/> New Event</button>
               <button className={BTN} onClick={()=>setCalendarSyncOpen(true)}>Calendar Sync</button></div></div>
           <div className="flex flex-wrap items-center justify-between gap-4 text-sm">
@@ -386,14 +439,15 @@ export function StudioBookingsPage({
             <div className="flex border border-[#eee]">{(["day","week","month"] as const).map((x)=><button key={x} onClick={()=>setView(x)} className={"px-4 py-2 text-xs font-semibold uppercase "+(view===x?"bg-[#f2eeff] text-[#6337d8]":"text-[#777]")}>{x}</button>)}</div>
             <label className="flex items-center gap-2 text-xs text-[#777]">Filter
               <select className="h-9 border border-[#eee] px-2" value={calendarFilter} onChange={e=>setCalendarFilter(e.target.value as typeof calendarFilter)}>
-                <option value="all">All</option><option value="confirmed">Confirmed</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="events">Events / blocked time</option>
+                <option value="all">All</option><option value="confirmed">Confirmed</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="events">Events / blocked time</option><option value="appointments">Appointments</option><option value="contacts">Contacts</option>
               </select>
             </label>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#777]">
-            <span className="inline-flex items-center gap-2"><span className="size-2.5 bg-[#eee9ff]"/> Your events</span>
+            <span className="inline-flex items-center gap-2"><span className="size-2.5 bg-[#eee9ff]"/> Your events / appointments</span><span className="inline-flex items-center gap-2"><span className="size-2.5 bg-amber-100"/> Contacts</span>
             <span className="inline-flex items-center gap-2"><span className="size-2.5" style={{backgroundColor:"#6652bd"}}/> Shared events (accepted invitations)</span>
           </div>
+          {calendarWarning&&<p role="status" className="text-xs text-amber-700">{calendarWarning}</p>}
           <div className="border border-[#e8e5eb]">
             {view==="month" ? <>
               <div className="grid grid-cols-7">{weekdays.map((day)=><div key={day} className="border-r border-b py-2 text-center text-[10px] font-semibold uppercase tracking-[.1em] text-[#98949f]">{day}</div>)}</div>
@@ -401,11 +455,11 @@ export function StudioBookingsPage({
                 <div key={i} className={"min-h-[125px] border-r border-b p-2 text-left align-top hover:bg-[#faf8ff] "+(day.getMonth()!==monthDate.getMonth()?"bg-[#fcfcfd] text-[#b9b6bc]":"")}>
                   <button className="grid size-6 place-items-center rounded-full text-xs hover:bg-[#f4eaff]" aria-label={"Add event on "+dateKey(day)} onClick={()=>{setSelectedCalendarDate(day);setMonthDate(day);setSessionEditor("event");}}>{day.getDate()}</button>
                   <div className="mt-2 space-y-1">{calendarSessions(day).slice(0,3).map((s)=><button key={s._id} onClick={()=>setSessionEditor(s)} className={"block w-full truncate px-1.5 py-1 text-left text-[10px] " + (s.shared ? "text-white" : "bg-[#eee9ff] text-[#5434ac]")} style={s.shared ? {backgroundColor:s.sharedColor || "#6652bd"} : undefined} title={s.shared ? "Shared by " + s.sharedBy + ": " + s.title : s.title}>{new Date(s.startAt).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})} · {s.title}</button>)}
-                    {calendarSessions(day).length>3&&<span className="text-[10px] text-[#777]">+{calendarSessions(day).length-3} more</span>}</div>
+                    {calendarInquiries(day).slice(0,2).map(c=><button type="button" key={c._id} onClick={()=>openInquiry(c)} className="block w-full truncate bg-amber-50 px-1.5 py-1 text-left text-[10px] text-amber-800" title={"Contact: "+c.title}>Contact: {c.title}</button>)}{(calendarSessions(day).length>3||calendarInquiries(day).length>2)&&<button type="button" className="text-[10px] text-[#6337d8] underline" onClick={()=>{setMonthDate(day);setView("day");}}>View all</button>}</div>
                 </div>
               ))}</div>
             </>:<div className="space-y-2 p-5">{(view==="day" ? [monthDate] : Array.from({length:7},(_,i)=>{const d=new Date(monthDate);d.setDate(d.getDate()-d.getDay()+i);return d;})).map((day)=><div key={dateKey(day)} className="flex min-h-14 gap-4 border-b py-2"><div className="w-28 shrink-0 text-xs font-semibold">{day.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})}</div>
-              <div className="flex-1 space-y-1">{calendarSessions(day).length ? calendarSessions(day).map((s)=><button onClick={()=>setSessionEditor(s)} key={s._id} className={"block w-full p-2 text-left text-xs " + (s.shared ? "text-white" : "bg-[#f4efff] text-[#5131a3]")} style={s.shared ? {backgroundColor:s.sharedColor || "#6652bd"} : undefined} title={s.shared ? "Shared by " + s.sharedBy : s.title}>{when(s.startAt).split(",").pop()} · {s.title}{s.shared ? " · Shared" : ""}</button>):<span className="text-xs text-[#bbb]">No sessions</span>}</div>
+              <div className="flex-1 space-y-1">{calendarSessions(day).map((s)=><button onClick={()=>setSessionEditor(s)} key={s._id} className={"block w-full p-2 text-left text-xs " + (s.shared ? "text-white" : "bg-[#f4efff] text-[#5131a3]")} style={s.shared ? {backgroundColor:s.sharedColor || "#6652bd"} : undefined} title={s.shared ? "Shared by " + s.sharedBy : s.title}>{when(s.startAt).split(",").pop()} · {s.title}{s.shared ? " · Shared" : ""}</button>)}{calendarInquiries(day).map(c=><button type="button" key={c._id} onClick={()=>openInquiry(c)} className="block w-full bg-amber-50 p-2 text-left text-xs text-amber-800">Contact: {c.title}</button>)}{!calendarSessions(day).length&&!calendarInquiries(day).length&&<span className="text-xs text-[#bbb]">No entries</span>}</div>
             </div>)}</div>}
           </div>
         </>
@@ -486,7 +540,7 @@ export function StudioBookingsPage({
         </>
       )}
       {error&&<p role="alert" className="bg-red-50 p-4 text-sm text-red-700">{error}</p>}
-      {sessionEditor && <SessionEditor key={typeof sessionEditor==="object"?sessionEditor._id:String(sessionEditor)} openCollaborators={page==="collaborations"} initial={typeof sessionEditor==="object"?(sessions.find(event=>event._id===sessionEditor._id)||sessionEditor):null} initialDate={selectedCalendarDate} block={sessionEditor==="block"} newEvent={sessionEditor==="event"} services={services} coworkers={data.coworkers||[]} contacts={contacts} projects={projects} events={sessions} templates={data.templates||[]} notify={notify} refresh={refresh} defaultServiceId={newSessionServiceId} onClose={()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");}} onSaved={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");notify("Calendar item saved");await refresh();}} onDeleted={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");notify("Event deleted");await refresh();}}/>}
+      {sessionEditor && <SessionEditor key={typeof sessionEditor==="object"?sessionEditor._id:String(sessionEditor)} openCollaborators={page==="collaborations"} initial={typeof sessionEditor==="object"?sessionEditor:null} initialDate={selectedCalendarDate} sourceAppointment={sourceAppointment} contactSeed={contactSeed} block={sessionEditor==="block"||(typeof sessionEditor==="object"&&(sessionEditor.isBlock===true||sessionEditor.title==="Blocked time"))} newEvent={sessionEditor==="event"} services={services} coworkers={data.coworkers||[]} contacts={contactSeed&&!contacts.some(c=>c._id===contactSeed._id)?[contactSeed,...contacts]:contacts} projects={projects} events={sessions} templates={data.templates||[]} notify={notify} refresh={refresh} defaultServiceId={newSessionServiceId} onClose={()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");setSourceAppointment(null);setContactSeed(null);setDirectoryRevision(v=>v+1);}} onSaved={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");setSourceAppointment(null);setContactSeed(null);setDirectoryRevision(v=>v+1);notify("Calendar item saved");await refresh();}} onDeleted={async()=>{setSessionEditor(null);setSelectedCalendarDate(null);setNewSessionServiceId("");setSourceAppointment(null);setContactSeed(null);setDirectoryRevision(v=>v+1);notify("Event deleted");await refresh();}}/>}
       {sharingService&&<StudioSessionShare service={sharingService} data={data} onClose={()=>setSharingService(null)} onChanged={refresh}/>}
       {calendarSyncOpen&&<StudioCalendarSync onClose={()=>setCalendarSyncOpen(false)}/>}
     </div>
@@ -997,15 +1051,16 @@ function ServiceEditor({ initial, publicIdentifier, timezone, defaultAvailabilit
   );
 }
 
-function SessionEditor({ initial, initialDate, block, newEvent, services, coworkers, contacts, projects, events, templates, notify, refresh, defaultServiceId, onClose, onSaved, onDeleted, openCollaborators=false }: {
-  openCollaborators?:boolean;
+function SessionEditor({ initial, initialDate, block, newEvent, services, coworkers, contacts, projects, events, templates, notify, refresh, defaultServiceId, onClose, onSaved, onDeleted, openCollaborators=false, sourceAppointment, contactSeed }: {
+  openCollaborators?:boolean; sourceAppointment?:StudioSession|null; contactSeed?:StudioRecord|null;
   initial: StudioSession | null; initialDate: Date | null; block: boolean; newEvent: boolean;
   services: StudioSessionType[]; coworkers: NonNullable<StudioBookings["coworkers"]>;
   contacts: StudioRecord[]; projects: StudioRecord[]; events: StudioSession[]; templates: StudioRecord[];
   notify: (message: string) => void; refresh: () => Promise<void>; defaultServiceId?: string; onClose: () => void; onSaved: () => Promise<void>; onDeleted: () => Promise<void>;
 }) {
-  type TabKey = "details" | "notes" | "collaborators" | "participants" | "finance" | "documents";
-  const chosenStart = initialDate
+  type TabKey = "details" | "tasks" | "notes" | "collaborators" | "participants" | "finance" | "documents";
+  const intendedDate=sourceAppointment?.studioDetails?.intendedEventDate;
+  const chosenStart = intendedDate ? new Date(intendedDate+"T09:00:00") : initialDate
     ? new Date(initialDate.getFullYear(), initialDate.getMonth(), initialDate.getDate(), 9, 0)
     : new Date();
   const chosenEnd = new Date(chosenStart.getTime() + 60 * 60 * 1000);
@@ -1013,21 +1068,21 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
   const defaultExternalTemplate = templates.find((template) => template.type === "collaborator-external" && template.details?.defaultFor === true);
   const [tab, setTab] = useState<TabKey>(openCollaborators?"collaborators":"details");
   const [form, setForm] = useState({
-    title: initial?.title || (block ? "Blocked time" : services.find((service) => service._id === defaultServiceId)?.name || ""),
+    title: initial?.title || sourceAppointment?.title || (contactSeed ? (newEvent?"Event: ":"Appointment: ")+contactSeed.title : "") || (block ? "Blocked time" : services.find((service) => service._id === defaultServiceId)?.name || ""),
     kind: initial?.kind || ((block || newEvent) ? "event" : "booking"),
-    eventType: initial?.eventType || "other",
+    eventType: initial?.eventType || sourceAppointment?.eventType || String(contactSeed?.details?.eventType || "") || "other",
     eventPeriod: initial?.eventPeriod || (initial?.allDay ? "full-day" : "custom"),
     activity: initial?.activity || "",
     description: initial?.description || "",
     status: initial?.status || "confirmed",
     startAt: dateValue(initial?.startAt) || dateValue(chosenStart.toISOString()),
     endAt: dateValue(initial?.endAt) || dateValue(chosenEnd.toISOString()),
-    clientName: initial?.clientName || "",
-    clientEmail: initial?.clientEmail || "",
-    clientPhone: initial?.clientPhone || "",
-    contactId: initial?.contactId || "",
-    projectId: initial?.projectId || "",
-    relatedEventId: initial?.relatedEventId || "",
+    clientName: initial?.clientName || sourceAppointment?.clientName || contactSeed?.title || "",
+    clientEmail: initial?.clientEmail || sourceAppointment?.clientEmail || contactSeed?.email || "",
+    clientPhone: initial?.clientPhone || sourceAppointment?.clientPhone || contactSeed?.phone || "",
+    contactId: initial?.contactId || sourceAppointment?.contactId || contactSeed?._id || "",
+    projectId: initial?.projectId || sourceAppointment?.projectId || "",
+    relatedEventId: initial?.relatedEventId || sourceAppointment?._id || "",
     serviceId: initial?.serviceId || defaultServiceId || "",
     serviceName: initial?.serviceName || services.find((service) => service._id === defaultServiceId)?.name || "",
     coworkerIds: initial?.coworkerIds || [],
@@ -1042,7 +1097,11 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
     paymentStatus: initial?.paymentStatus || "unpaid",
     depositAmount: initial?.depositAmount || 0,
     allDay: initial?.allDay || false,
+    studioDetails: { ...emptyEventDetails(), ...(initial?.studioDetails || {}), ...(!initial && newEvent ? {bookingDate:localDay(),contactMethod:sourceAppointment?.studioDetails?.contactMethod||String(contactSeed?.details?.contactMethod||"")} : {}), ...(!initial && !newEvent && contactSeed ? {intendedEventDate:String(contactSeed.details?.eventDate||"")} : {}) },
   });
+  const [clientPayments,setClientPayments]=useState<StudioClientPayment[]|undefined>(initial?.clientPayments ?? (initial?undefined:[]));
+  const legacyPaid=initial?.paymentStatus==="paid"?Number(initial.amount||0):initial?.paymentStatus==="deposit"?Number(initial.depositAmount||0):0;
+  const [invitationStatuses,setInvitationStatuses]=useState(initial?.collaboratorStatuses||[]);
   const [team, setTeam] = useState(coworkers);
   const [addColleague, setAddColleague] = useState(false);
   const [colleagueForm, setColleagueForm] = useState({ name: "", email: "", phone: "", role: "Photographer", payment: "" });
@@ -1059,13 +1118,9 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
   const [selectedDocumentTemplateId, setSelectedDocumentTemplateId] = useState("");
   const [creatingFromTemplate, setCreatingFromTemplate] = useState(false);
 
-  const eventTypeOptions = [
-    ["wedding-baptism", "Wedding & Baptism"], ["wedding", "Wedding"], ["baptism", "Baptism"],
-    ["portrait", "Portrait"], ["commercial", "Commercial"], ["family", "Family"],
-    ["event", "Event"], ["meeting", "Meeting"], ["personal", "Personal"], ["other", "Other"],
-  ];
+  const eventTypeOptions = EVENT_TYPES;
   const knownEventType = eventTypeOptions.some(([value]) => value === form.eventType);
-  const previousEvents = events.filter((event) => event._id !== initial?._id &&
+  const previousEvents = [...events,...(sourceAppointment&&!events.some(e=>e._id===sourceAppointment._id)?[sourceAppointment]:[])].filter((event) => !event.shared&&event._id !== initial?._id &&
     (!form.contactId || event.contactId === form.contactId || event.clientEmail === form.clientEmail));
   const documentTemplates = templates.filter((template) =>
     ['contract', 'invoice', 'quote', 'questionnaire'].includes(template.type));
@@ -1172,6 +1227,8 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
       setTab("details");
       return;
     }
+    if(!form.title.trim()){setError("Enter an event or appointment name");setTab("details");return;}
+    if(!initial&&!block&&!(await confirmAction("Create "+(form.kind==="booking"?"appointment":"event")+"?\nDescription: "+form.title+"\nEvent type: "+eventTypeLabel(form.eventType)+"\nBooking date: "+(form.studioDetails.bookingDate||localDay())+"\nDate / time: "+startAt.toLocaleString()+"\nValue: "+money(form.amount,form.currency))))return;
     setSaving(true);
     try {
       const changedPhones=Object.entries(phoneDrafts).filter(([id])=>form.coworkerIds.includes(id));
@@ -1182,6 +1239,10 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
       }
       const payload = {
         ...form,
+        isBlock:block,
+        ...(clientPayments!==undefined?{clientPayments}:{}),
+        ...(initial?.updatedAt?{expectedUpdatedAt:initial.updatedAt}:{}),
+        ...(!initial&&sourceAppointment?{sourceAppointmentId:sourceAppointment._id}:{}),
         collaboratorPayments: form.collaboratorPayments.filter(payment=>form.coworkerIds.includes(payment.coworkerId)).map((payment) => ({
           ...payment, currency: form.currency || "EUR",
         })),
@@ -1208,6 +1269,8 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
       if (result.failed) setError("Sent " + result.sent + " collaborator emails; " + result.failed + " failed. " + result.pending + " Gallerista invitations are awaiting acceptance.");
       else notify(result.sent + " collaborator emails sent. " + result.pending + " Gallerista invitations are awaiting acceptance.");
       await refresh();
+      const latest=await studioGetBookingEvent(initial._id);
+      setInvitationStatuses(latest.collaboratorStatuses||[]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not notify collaborators");
     } finally {
@@ -1280,14 +1343,15 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
   };
 
   const tabs: Array<{ id: TabKey; label: string; icon: typeof CalendarDays }> = [
-    { id: "details", label: "Details", icon: CalendarDays },
+    { id: "details", label: "Main", icon: CalendarDays },
+    { id: "tasks", label: "Tasks", icon: ListChecks },
     { id: "notes", label: "Notes", icon: FileText },
     { id: "collaborators", label: "Collaborators", icon: Users },
     { id: "participants", label: "Participants", icon: UserRound },
     { id: "finance", label: "Financials", icon: CircleDollarSign },
     ...(initial ? [{ id: "documents" as const, label: "Client documents", icon: FileText }] : []),
   ];
-  const visibleTabs = block ? tabs.slice(0, 2) : tabs;
+  const visibleTabs = block ? tabs.filter(item=>item.id==="details"||item.id==="notes") : tabs;
 
   if (initial?.shared) {
     return (
@@ -1323,7 +1387,7 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#96909e]">Studio calendar</p>
-            <h2 className="mt-1 text-xl font-semibold text-[#25212d]">{block ? "Block Off Time" : initial ? "Edit Event" : newEvent ? "New Event" : "New Session"}</h2>
+            <h2 className="mt-1 text-xl font-semibold text-[#25212d]">{block ? "Block Off Time" : initial ? initial.kind==="booking"?"Edit Appointment":"Edit Event" : newEvent ? "New Event" : "New Appointment"}</h2>
           </div>
           <div className="flex items-center gap-2">
             {!block && <select aria-label="Event status" className="h-10 border border-[#e7e5eb] bg-white px-3 text-xs font-semibold capitalize text-[#514b5b]" value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value as StudioSession["status"] })}>
@@ -1350,7 +1414,7 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Event type
-                <select className={INPUT} value={knownEventType ? form.eventType : "custom"} onChange={(event) => setForm({ ...form, eventType: event.target.value === "custom" ? "" : event.target.value })}>
+                <select className={INPUT} value={knownEventType ? form.eventType : "custom"} onChange={(event) => setForm({ ...form, eventType: event.target.value === "custom" ? "Custom" : event.target.value })}>
                   {eventTypeOptions.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
                   <option value="custom">Custom type…</option>
                 </select>
@@ -1421,15 +1485,19 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
                 <textarea rows={4} maxLength={2000} className="w-full border border-[#e7e5eb] bg-white p-3 text-sm outline-none focus:border-[#6337d8]" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="Describe the event and what needs to happen…" />
               </label>
             </>}
+            {!block&&<StudioEventMainFields details={form.studioDetails} onChange={studioDetails=>setForm(current=>({...current,studioDetails}))} appointment={form.kind==="booking"} eventType={form.eventType}/>}
             <label className="flex items-center gap-2 text-xs font-medium text-[#696372]"><input type="checkbox" checked={form.allDay} onChange={(event) => setForm({ ...form, allDay: event.target.checked, eventPeriod: event.target.checked ? "full-day" : "custom" })} /> All-day event</label>
           </div>
         )}
+
+        {tab === "tasks" && <StudioEventTasks eventId={initial?._id} projectId={form.projectId}/>}
 
         {tab === "notes" && (
           <div className="space-y-2">
             <h3 className="text-sm font-semibold text-[#292532]">Private event notes</h3>
             <p className="text-xs leading-5 text-[#8a8491]">These notes are stored with the event and are not included in collaborator emails.</p>
-            <textarea rows={10} maxLength={2000} className="w-full border border-[#e7e5eb] bg-white p-4 text-sm leading-6 outline-none focus:border-[#6337d8]" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Add private notes, reminders or instructions…" />
+            <textarea rows={4} maxLength={2000} className="w-full border border-[#e7e5eb] bg-white p-4 text-sm leading-6 outline-none focus:border-[#6337d8]" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Add private notes, reminders or instructions…" />
+            {!block&&<StudioEventNotes details={form.studioDetails} onChange={studioDetails=>setForm(current=>({...current,studioDetails}))}/>}
           </div>
         )}
 
@@ -1468,7 +1536,7 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
                       ? <span className="mt-1 block text-[10px] font-semibold text-[#167f83]">Gallerista account</span>
                       : <span className="mt-1 block text-[10px] text-[#898391]">Email-only collaborator</span>}
                     {(() => {
-                      const invitation = initial?.collaboratorStatuses?.find((status) => status.coworkerId === person._id);
+                      const invitation = invitationStatuses.find((status) => status.coworkerId === person._id);
                       if (!invitation) return null;
                       const statusLabel = invitation.status === "pending"
                         ? invitation.recipientType === "member" ? "Awaiting acceptance" : "Invitation pending"
@@ -1482,7 +1550,7 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
                         {invitation.emailError ? " · " + invitation.emailError : ""}
                       </span>;
                     })()}
-                    {person.email && !initial?.collaboratorStatuses?.some((status) => status.coworkerId === person._id) && <span className="mt-1 block text-[10px] text-[#898391]">Invitation email will be sent when you save</span>}
+                    {person.email && !invitationStatuses.some((status) => status.coworkerId === person._id) && <span className="mt-1 block text-[10px] text-[#898391]">Invitation email will be sent when you save</span>}
                   </span>
                 </label>
                 {form.coworkerIds.includes(person._id)&&<div className="mt-3 space-y-3 border-t border-[#eeeaf1] pt-3">
@@ -1579,22 +1647,10 @@ function SessionEditor({ initial, initialDate, block, newEvent, services, cowork
                 <input className={INPUT} type="number" min="0" step="0.01" value={form.amount} onChange={(event) => { const amount = Math.max(0, Number(event.target.value) || 0); setForm({ ...form, amount, depositAmount: Math.min(form.depositAmount, amount) }); }} />
               </label>
               <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Currency
-                <select className={INPUT} value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value })}>{["EUR", "USD", "GBP", "BDT", "SGD", "INR"].map((currency) => <option key={currency}>{currency}</option>)}</select>
+                <select className={INPUT} value={form.currency} disabled={Boolean(initial?.clientPayments?.length)||legacyPaid>0||Boolean(clientPayments?.length)} onChange={(event) => setForm({ ...form, currency: event.target.value })}>{Array.from(new Set([form.currency,"EUR", "USD", "GBP", "BDT", "SGD", "INR"])).map((currency) => <option key={currency}>{currency}</option>)}</select>
               </label>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Payment status
-                <select className={INPUT} value={form.paymentStatus} onChange={(event) => setForm({ ...form, paymentStatus: event.target.value as "unpaid" | "deposit" | "paid" })}><option value="unpaid">Unpaid</option><option value="deposit">Deposit received</option><option value="paid">Paid in full</option></select>
-              </label>
-              <label className="block space-y-2 text-xs font-semibold text-[#514b59]">Deposit amount
-                <input className={INPUT} type="number" min="0" max={form.amount} step="0.01" value={form.depositAmount} onChange={(event) => setForm({ ...form, depositAmount: Math.min(form.amount, Math.max(0, Number(event.target.value) || 0)) })} />
-              </label>
-            </div>
-            <div className="grid gap-3 border border-[#eeeaf1] bg-[#faf9fc] p-4 sm:grid-cols-3">
-              <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Total</p><p className="mt-1 text-sm font-semibold text-[#292532]">{form.currency} {Number(form.amount || 0).toFixed(2)}</p></div>
-              <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Received</p><p className="mt-1 text-sm font-semibold text-[#292532]">{form.currency} {Number(form.paymentStatus === "paid" ? form.amount : form.paymentStatus === "deposit" ? form.depositAmount || 0 : 0).toFixed(2)}</p></div>
-              <div><p className="text-[10px] uppercase tracking-wide text-[#999]">Remaining</p><p className="mt-1 text-sm font-semibold text-[#292532]">{form.currency} {Number(Math.max(0, form.amount - (form.paymentStatus === "paid" ? form.amount : form.paymentStatus === "deposit" ? form.depositAmount || 0 : 0))).toFixed(2)}</p></div>
-            </div>
+            <StudioEventPayments payments={clientPayments} onChange={setClientPayments} amount={form.amount} currency={form.currency} legacyPaid={legacyPaid}/>
             {form.coworkerIds.length>0&&<div className="space-y-3 border border-[#eeeaf1] p-4">
               <div className="flex items-center justify-between gap-3"><h4 className="text-xs font-semibold">Collaborator costs</h4><button type="button" className="text-xs font-medium text-[#6337d8] hover:underline" onClick={()=>setTab("collaborators")}>Edit collaborator details</button></div>
               {team.filter(person=>form.coworkerIds.includes(person._id)).map(person=><label key={person._id} className="flex items-center justify-between gap-3 text-xs"><span className="min-w-0 truncate">{person.name}</span><span className="flex w-44 shrink-0 items-center gap-2"><span className="text-[#999]">{form.currency}</span><input className={INPUT+" min-w-0"} aria-label={"Agreed payment for "+person.name} type="number" min="0" max="100000000" step="0.01" placeholder="Optional" value={form.collaboratorPayments.find(p=>p.coworkerId===person._id)?.amount??""} onChange={e=>updateCollaboratorPayment(person._id,e.target.value)}/></span></label>)}

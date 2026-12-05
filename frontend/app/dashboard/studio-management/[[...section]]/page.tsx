@@ -7,14 +7,18 @@ export const metadata: Metadata = {
 };
 
 export default async function StudioManagerPage({
-  params,
+  params, searchParams,
 }: {
   params: Promise<{ section?: string[] }>;
+  searchParams: Promise<{ contactId?:string; new?:string }>;
 }) {
   const { section } = await params;
-  return <StudioManager
+  const query=await searchParams;
+  return <StudioManager key={(section||[]).join("/")+"|"+String(query.new||"")+"|"+String(query.contactId||"")}
     page={section?.[0] || "home"}
     projectId={section?.[0] === "projects" ? section?.[1] : undefined}
     sessionTypeId={section?.[0] === "session-types" ? section?.[1] : undefined}
+    initialContactId={typeof query.contactId==="string"?query.contactId:undefined}
+    newContact={query.new==="1"}
   />;
 }

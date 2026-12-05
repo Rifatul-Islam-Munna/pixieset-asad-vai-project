@@ -92,6 +92,7 @@ export function StudioTodosPage({
 }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | TodoStatus>("all");
+  const [taskFilter,setTaskFilter]=useState<"all"|"important"|"scheduled"|"completed">("all");
   const [projectFilter, setProjectFilter] = useState("");
   const [sessionFilter, setSessionFilter] = useState("");
   const [sessionFilterSearch, setSessionFilterSearch] = useState("");
@@ -129,6 +130,7 @@ export function StudioTodosPage({
         page,
         limit: pageSize,
         search: search.trim(),
+        taskFilter,
         ...(statusFilter !== "all" ? { status: statusFilter } : {}),
         ...(projectFilter ? { projectId: projectFilter } : {}),
         ...(sessionFilter ? { eventId: sessionFilter } : {}),
@@ -147,7 +149,7 @@ export function StudioTodosPage({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [page, pageSize, search, statusFilter, projectFilter, sessionFilter, reloadToken]);
+  }, [page, pageSize, search, statusFilter, taskFilter, projectFilter, sessionFilter, reloadToken]);
 
   const tasks = useMemo(() => pageData?.items || [], [pageData]);
   const sortedTasks = useMemo(() => [...tasks].sort((a, b) => {
@@ -391,7 +393,8 @@ export function StudioTodosPage({
             onChange={(event) => { setSearch(event.target.value); setPage(1); }}
           />
         </div>
-        <select
+        <select aria-label="Task category" value={taskFilter} onChange={e=>{setTaskFilter(e.target.value as typeof taskFilter);setStatusFilter("all");setPage(1);}} className="h-10 border border-[#e9e6ee] bg-white px-3 text-xs text-[#5f5968]"><option value="all">All tasks</option><option value="important">Important</option><option value="scheduled">Scheduled</option><option value="completed">Completed</option></select>
+        <select disabled={taskFilter==="completed"}
           aria-label="Filter by status"
           value={statusFilter}
           onChange={(event) => { setStatusFilter(event.target.value as "all" | TodoStatus); setPage(1); }}

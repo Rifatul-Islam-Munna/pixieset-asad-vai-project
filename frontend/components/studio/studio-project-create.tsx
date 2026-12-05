@@ -137,18 +137,18 @@ export function StudioProjectCreate({
       setContactError("Please enter the client's first name.");
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-      setContactError("Please enter a valid email address.");
+    if ((normalizedEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail))||(!normalizedEmail&&!phone.trim())) {
+      setContactError("Please enter a valid email address or phone number.");
       return;
     }
     setSavingContact(true);
     try {
       // If the email already belongs to a saved contact, reuse it rather than creating a duplicate.
-      const matches = await studioList("contacts", { search: normalizedEmail, limit: 20 });
-      const existing = matches.items.find((record) => record.email?.toLowerCase() === normalizedEmail);
+      const matches = await studioList("contacts", { search: normalizedEmail||phone.trim(), limit: 20 });
+      const existing = matches.items.find((record) => normalizedEmail?record.email?.toLowerCase() === normalizedEmail:record.phone?.trim()===phone.trim());
       if (existing) {
         chooseClient(existing);
-        toast.info("This email is already in Contacts. We selected that contact.");
+        toast.info("This contact is already in Contacts. We selected that contact.");
         return;
       }
       const record = await studioCreate("contacts", {
@@ -318,8 +318,8 @@ export function StudioProjectCreate({
                   <input disabled={savingContact} maxLength={100} value={lastName}
                     onChange={e=>setLastName(e.target.value)} placeholder="Smith" className={INPUT+" mt-2"}/>
                 </label>
-                <label className="block text-[12px] font-medium">Email *
-                  <input required type="email" autoComplete="email" disabled={savingContact} maxLength={180} value={email}
+                <label className="block text-[12px] font-medium">Email
+                  <input type="email" autoComplete="email" disabled={savingContact} maxLength={180} value={email}
                     onChange={e=>setEmail(e.target.value)} placeholder="jane@example.com" className={INPUT+" mt-2"}/>
                 </label>
                 <label className="block text-[12px] font-medium">Phone (optional)

@@ -13,6 +13,21 @@ export class BookingsController {
     return { data: await this.bookings.overview(req.user.id, from, to) };
   }
 
+  @Get('workflow-report')
+  async workflowReport(@Req() req: ExpressRequest) {
+    return { data: await this.bookings.workflowReport(req.user.id) };
+  }
+
+  @Get('workflow-options')
+  async workflowOptions(@Req() req: ExpressRequest) {
+    return { data: await this.bookings.workflowOptions(req.user.id) };
+  }
+
+  @Patch('workflow-options')
+  async updateWorkflowOptions(@Req() req: ExpressRequest, @Body() body: Record<string, unknown>) {
+    return { data: await this.bookings.updateWorkflowOptions(req.user.id, body) };
+  }
+
   @Patch('settings')
   async settings(@Req() req: ExpressRequest, @Body() body: Record<string, unknown>) {
     return { data: await this.bookings.updateSettings(req.user.id, body), message: 'Booking settings saved' };
@@ -72,6 +87,11 @@ export class BookingsController {
   @Post('events')
   async createEvent(@Req() req: ExpressRequest, @Body() body: Record<string, unknown>) {
     return { data: await this.bookings.createEvent(req.user.id, body), message: 'Event created' };
+  }
+
+  @Get('events/:id')
+  async getEvent(@Req() req: ExpressRequest, @Param('id') id: string) {
+    return { data: await this.bookings.getEvent(req.user.id, id) };
   }
 
   @Patch('events/:id')
