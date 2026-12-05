@@ -15,6 +15,7 @@ export type SystemNotificationEmailInput = {
   actionText?: string;
   actionUrl?: string;
   footerText?: string;
+  recipientReason?: string;
 };
 
 export function buildSystemNotificationEmail(input: SystemNotificationEmailInput) {
@@ -67,7 +68,7 @@ export function buildSystemNotificationEmail(input: SystemNotificationEmailInput
       </div>
       <div style="border-top:1px solid #ececec;padding:28px 48px 42px;font-size:12px;line-height:1.65;color:#999">
         Copyright © ${new Date().getFullYear()} ${escapeHtml(brand)}. All rights reserved.<br>
-        You’re receiving this email because you have an account on ${escapeHtml(brand)}.
+        ${escapeHtml(input.recipientReason || "You are receiving this email because you have an account on " + brand + ".")}
       </div>
     </div>
   </body>

@@ -459,7 +459,7 @@ export function CropCanvas({
         alt={alt}
         className="absolute left-1/2 top-1/2 h-full w-full max-w-none cursor-grab object-contain active:cursor-grabbing"
         draggable={false}
-        style={{ transform: `translate(calc(-50% + ${crop.x}%), calc(-50% + ${crop.y}%)) scale(${crop.zoom}) rotate(${crop.rotation}deg)` }}
+        style={{ objectFit: crop.fit === "cover" ? "cover" : "contain", transform: `translate(calc(-50% + ${crop.x}%), calc(-50% + ${crop.y}%)) scale(${crop.zoom}) rotate(${crop.rotation}deg)` }}
       />
       <div className="pointer-events-none absolute inset-0 border border-white/70 shadow-[inset_0_0_0_999px_rgba(0,0,0,0.04)]" />
     </div>

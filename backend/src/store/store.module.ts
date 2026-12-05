@@ -25,6 +25,8 @@ import { StoreOrderCreateService } from './store-order-create.service';
 import { StorePaymentVerifyService } from './store-payment-verify.service';
 import { StoreDefaultProductService } from './store-default-product.service';
 import { PrintLabNotificationService } from './print-lab-notification.service';
+import { CustomerOrderService } from './customer-order.service';
+import { PublicCustomerOrderController } from './customer-order.controller';
 import { Collection, CollectionSchema } from 'src/collections/entities/collection.entity';
 import { CollectionImage, CollectionImageSchema } from 'src/collections/entities/collection-image.entity';
 import { User, UserSchema } from 'src/user/entities/user.entity';
@@ -57,6 +59,7 @@ import { MinioService } from 'src/lib/minio.service';
     StoreController,
     PublicPrintStoreController,
     PublicPrintLabController,
+    PublicCustomerOrderController,
     StorePrintAdminController,
   ],
   providers: [
@@ -72,6 +75,7 @@ import { MinioService } from 'src/lib/minio.service';
     StorePaymentVerifyService,
     StoreDefaultProductService,
     PrintLabNotificationService,
+    CustomerOrderService,
 
   ],
   exports: [StoreDefaultProductService, PrintLabNotificationService],

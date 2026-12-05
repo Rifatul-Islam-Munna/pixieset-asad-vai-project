@@ -92,6 +92,19 @@ export class PublicPrintLabController {
     return { data: await this.printLab.getPublicOrder(orderId, token) };
   }
 
+  @Get('orders/:orderId/items/:itemIndex/print-file')
+  async printLabItem(@Param('orderId') orderId: string, @Param('itemIndex') itemIndex: string, @Query('token') token: string | undefined, @Res() response: Response) {
+    if (!token || !/^\d+$/.test(itemIndex)) throw new NotFoundException('Print order unavailable');
+    const asset = await this.printLab.openPrintItem(orderId, Number(itemIndex), token);
+    response.setHeader('Content-Disposition', 'attachment; filename="' + asset.filename.replace(/["\r\n]/g, '_') + '"');
+    response.setHeader('Cache-Control', 'private, no-store');
+    response.setHeader('Content-Type', asset.contentType);
+    if (asset.contentLength > 0) response.setHeader('Content-Length', String(asset.contentLength));
+    asset.body.on('error', error => response.destroy(error));
+    asset.body.pipe(response);
+    return response;
+  }
+
   @Get('orders/:orderId/images/:imageId')
   async printLabImage(
     @Param('orderId') orderId: string,

@@ -41,7 +41,7 @@ export class StorePaymentVerifyService {
       : session.payment_intent?.id;
     if (paid) {
       order.paymentStatus = 'paid';
-      order.status = 'processing';
+      if (becamePaid && order.status === 'pending') order.status = 'processing';
       order.paymentProvider = 'stripe';
     }
     if (order.collectionId) {
@@ -88,7 +88,7 @@ export class StorePaymentVerifyService {
     const capture = paypalOrder?.purchase_units?.[0]?.payments?.captures?.find((item: any) => item?.status === 'COMPLETED');
     const becamePaid = order.paymentStatus !== 'paid';
     order.paymentStatus = 'paid';
-    order.status = 'processing';
+    if (becamePaid && order.status === 'pending') order.status = 'processing';
     order.paymentProvider = 'paypal';
     if (capture?.id) order.paypalCaptureId = String(capture.id);
     if (order.collectionId) {
@@ -173,7 +173,7 @@ export class StorePaymentVerifyService {
     const becamePaid = success && order.paymentStatus !== 'paid';
     if (success) {
       order.paymentStatus = 'paid';
-      order.status = 'processing';
+      if (becamePaid && order.status === 'pending') order.status = 'processing';
     }
     const activity = await this.logPaymentOnce(
       resolved,

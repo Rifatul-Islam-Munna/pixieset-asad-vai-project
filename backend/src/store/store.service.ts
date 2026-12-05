@@ -668,7 +668,35 @@ export class StoreService {
   async updateOrder(userId: string, id: string, dto: any) {
     const order = await this.orderModel.findOne({ _id: id, userId });
     if (!order) throw new NotFoundException('Order not found');
-    if (dto.status !== undefined) order.status = dto.status;
+    // Only these owner-editable shipping fields and the status are accepted.
+    if (dto.trackingNumber !== undefined) {
+      if (typeof dto.trackingNumber !== 'string' || dto.trackingNumber.length > 200) throw new BadRequestException('Invalid tracking number');
+      order.trackingNumber = dto.trackingNumber.trim();
+    }
+    if (dto.trackingUrl !== undefined) {
+      if (typeof dto.trackingUrl !== 'string' || dto.trackingUrl.length > 1500) throw new BadRequestException('Invalid tracking URL');
+      const value = dto.trackingUrl.trim();
+      if (value) {
+        let parsed: URL;
+        try { parsed = new URL(value); } catch { throw new BadRequestException('Invalid tracking URL'); }
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new BadRequestException('Invalid tracking URL');
+      }
+      order.trackingUrl = value;
+    }
+    if (dto.status !== undefined) {
+      if (!['pending', 'processing', 'fulfilled', 'shipped', 'delivered', 'cancelled'].includes(dto.status)) throw new BadRequestException('Invalid order status');
+      if (order.status !== dto.status) {
+        if (dto.status === 'cancelled' && !order.customerCancelledAt) {
+          order.customerCancelledAt = new Date();
+          order.customerTrackingEnabled = true;
+        }
+        if (dto.status === 'delivered' && !order.customerDeliveredAt) {
+          order.customerDeliveredAt = new Date();
+          order.customerTrackingEnabled = true;
+        }
+        order.status = dto.status;
+      }
+    }
     await order.save();
     if (order.customer?.email) await this.recalculateCustomer(userId, order.customer.email);
     return order.toObject();
@@ -856,6 +884,9 @@ export class StoreService {
     await this.orderModel.deleteMany({
       userId,
       paymentStatus: 'unpaid',
+      status: 'pending',
+      customerCancelledAt: { $exists: false },
+      customerDeliveredAt: { $exists: false },
       createdAt: { $lt: cutoff },
     });
   }

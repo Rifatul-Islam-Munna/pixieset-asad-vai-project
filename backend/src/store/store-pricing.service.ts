@@ -1,3 +1,4 @@
+import { normalizePrintCrop } from './print-image-renderer';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -255,17 +256,7 @@ export class StorePricingService {
   }
 
   private crop(input: any): StoreCropData | undefined {
-    if (!input || typeof input !== 'object') return undefined;
-    return {
-      x: Number(input.x ?? 0),
-      y: Number(input.y ?? 0),
-      width: Number(input.width ?? 0),
-      height: Number(input.height ?? 0),
-      zoom: Number(input.zoom ?? 1),
-      rotation: Number(input.rotation ?? 0),
-      aspectRatio: String(input.aspectRatio ?? ''),
-      fit: input.fit === 'cover' ? 'cover' : 'contain',
-    };
+    return normalizePrintCrop(input);
   }
 
   private shippingApplies(method: any, country: string) {

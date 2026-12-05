@@ -134,6 +134,11 @@ export type StoreOrderRecord = {
   printLabNotificationRecipient?: string;
   printLabNotificationSentAt?: string;
   printLabNotificationError?: string;
+  customerTrackingEnabled?: boolean;
+  customerConfirmationRequested?: boolean;
+  customerCancelledAt?: string;
+  customerDeliveredAt?: string;
+  customerEmailDelivery?: Partial<Record<'confirmed' | 'cancelled' | 'delivered', { state: 'sending' | 'sent' | 'failed'; sentAt?: string }>>;
   createdAt?: string;
 };
 

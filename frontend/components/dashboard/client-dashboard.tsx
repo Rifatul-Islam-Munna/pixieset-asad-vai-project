@@ -8741,7 +8741,13 @@ function StoreOrdersPanel() {
   const orders = ordersQuery.data?.data ?? [];
   const shippingMethods = shippingQuery.data?.data ?? [];
   const [open, setOpen] = useState(false);
-  const [viewOrder, setViewOrder] = useState<StoreOrderRecord | null>(null);
+  const [viewOrderId, setViewOrderId] = useState<string | null>(null);
+  const viewOrder = orders.find(order => order._id === viewOrderId) ?? null;
+  const [trackingDraft, setTrackingDraft] = useState({ trackingNumber: '', trackingUrl: '' });
+  const setViewOrder = (order: StoreOrderRecord | null) => {
+    setViewOrderId(order?._id ?? null);
+    if (order) setTrackingDraft({ trackingNumber: order.trackingNumber || '', trackingUrl: order.trackingUrl || '' });
+  };
   const [form, setForm] = useState({
     name: "",
     email: "",
@@ -8923,6 +8929,25 @@ function StoreOrdersPanel() {
                   </p>
                 </div>
               </div>
+              <div className="mt-4 border p-4 text-sm">
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#777]">Customer shipment tracking</p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <StoreInput label="Tracking number" value={trackingDraft.trackingNumber} onChange={trackingNumber => setTrackingDraft(v => ({ ...v, trackingNumber }))} />
+                  <StoreInput label="Carrier tracking URL" value={trackingDraft.trackingUrl} onChange={trackingUrl => setTrackingDraft(v => ({ ...v, trackingUrl }))} />
+                </div>
+                <button type="button" disabled={updateOrder.isPending} className="mt-3 inline-flex h-10 items-center gap-2 border px-4 font-semibold disabled:opacity-50" onClick={() => updateOrder.mutate({ orderId: viewOrder._id, payload: trackingDraft }, { onSuccess: () => toast.success('Tracking details saved'), onError: error => toast.error(error.message) })}>Save tracking details</button>
+              </div>
+              {viewOrder.customerTrackingEnabled && <div className="mt-4 border p-4 text-sm">
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#777]">Customer email notifications</p>
+                <div className="mt-3 flex flex-wrap gap-3">
+                  {(['confirmed', 'cancelled', 'delivered'] as const).filter(event => event === 'confirmed' ? viewOrder.customerConfirmationRequested : event === 'cancelled' ? viewOrder.customerCancelledAt : viewOrder.customerDeliveredAt).map(event => {
+                    const delivery = viewOrder.customerEmailDelivery?.[event];
+                    const state = delivery?.state === 'failed' ? 'Retry scheduled' : delivery?.state || (event === 'confirmed' && viewOrder.paymentStatus === 'unpaid' ? 'Awaiting payment' : 'Queued');
+                    return <div key={event} className="min-w-[120px] border px-3 py-2"><p className="capitalize text-xs text-[#777]">{event}</p><p className="mt-1 capitalize font-semibold">{state}</p></div>;
+                  })}
+                </div>
+                <p className="mt-3 text-xs text-[#777]">Each customer email includes a private order-tracking link.</p>
+              </div>}
               {viewOrder.printLabNotificationStatus && viewOrder.printLabNotificationStatus !== "not-requested" && (
                 <div className="mt-4 border p-4 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -8934,7 +8959,7 @@ function StoreOrdersPanel() {
                       </div>
                       {viewOrder.printLabNotificationError && <p className="mt-2 text-xs text-red-600">{viewOrder.printLabNotificationError}</p>}
                     </div>
-                    {["sent", "failed"].includes(viewOrder.printLabNotificationStatus) && (
+                    {viewOrder.status !== "cancelled" && ["sent", "failed"].includes(viewOrder.printLabNotificationStatus) && (
                       <button type="button" className="inline-flex h-10 items-center gap-2 border px-4 text-sm font-semibold disabled:opacity-50" disabled={resendPrintLabOrder.isPending} onClick={() => resendPrintLabOrder.mutate(viewOrder._id, { onSuccess: () => toast.success("Print company email resent"), onError: (error) => toast.error(error.message) })}>
                         <Send className="size-4" />
                         {resendPrintLabOrder.isPending ? "Sending..." : "Resend to print company"}

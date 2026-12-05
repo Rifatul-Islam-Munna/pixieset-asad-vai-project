@@ -165,6 +165,24 @@ export class StoreOrder {
   @Prop({ type: [String], default: [] })
   activityLogIds?: string[];
 
+  @Prop({ default: 'EUR' })
+  currency: string;
+
+  @Prop({ default: false })
+  customerTrackingEnabled: boolean;
+
+  @Prop({ default: false })
+  customerConfirmationRequested: boolean;
+
+  @Prop()
+  customerCancelledAt?: Date;
+
+  @Prop()
+  customerDeliveredAt?: Date;
+
+  @Prop({ type: Object, default: {} })
+  customerEmailDelivery: Record<string, any>;
+
   @Prop({ default: '' })
   trackingNumber: string;
 
@@ -212,3 +230,7 @@ StoreOrderSchema.index({ userId: 1, customerId: 1 });
 StoreOrderSchema.index({ collectionId: 1, createdAt: -1 });
 StoreOrderSchema.index({ createdAt: -1, _id: -1 });
 StoreOrderSchema.index({ paymentStatus: 1, createdAt: -1 });
+
+StoreOrderSchema.index({ customerConfirmationRequested: 1, paymentStatus: 1, 'customerEmailDelivery.confirmed.state': 1, 'customerEmailDelivery.confirmed.nextAttemptAt': 1 });
+StoreOrderSchema.index({ customerCancelledAt: 1, 'customerEmailDelivery.cancelled.state': 1 });
+StoreOrderSchema.index({ customerDeliveredAt: 1, 'customerEmailDelivery.delivered.state': 1 });

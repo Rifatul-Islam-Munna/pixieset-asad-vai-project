@@ -9,6 +9,7 @@ type LabOrder = {
   mode: "free" | "paid";
   customer: { name: string; email: string; phone?: string; address?: Record<string, unknown> };
   items: Array<{
+    itemIndex: number;
     imageId?: string;
     filename: string;
     available: boolean;
@@ -16,7 +17,7 @@ type LabOrder = {
     type: string;
     variantLabel?: string;
     options: Record<string, string>;
-    crop?: unknown;
+    crop?: { x: number; y: number; zoom: number; rotation: number; fit?: 'cover' | 'contain'; aspectRatio: string };
     quantity: number;
   }>;
   shippingMethodName?: string;
@@ -120,11 +121,12 @@ export default async function PrintLabOrderPage({
               const imageHref = item.imageId
                 ? `/api/print-lab/orders/${encodeURIComponent(order.id)}/images/${encodeURIComponent(item.imageId)}?token=${encodeURIComponent(token)}`
                 : "";
+              const printHref = item.available ? "/api/print-lab/orders/" + encodeURIComponent(order.id) + "/items/" + item.itemIndex + "/print-file?token=" + encodeURIComponent(token) : "";
               return (
                 <article key={`${item.imageId ?? item.filename}-${index}`} className="grid gap-5 p-6 sm:grid-cols-[160px_1fr_auto] sm:p-8">
-                  <div className="aspect-[4/3] overflow-hidden bg-[#ece9e3]">
+                  <div className="overflow-hidden bg-white" style={{ aspectRatio: item.crop?.aspectRatio?.replace(":", "/") || "4/3" }}>
                     {item.available && imageHref ? (
-                      <img src={imageHref} alt="" className="h-full w-full object-cover" />
+                      <img src={imageHref} alt="" className="h-full w-full object-contain" style={item.crop ? { objectFit: item.crop.fit === "cover" ? "cover" : "contain", transform: "translate(" + item.crop.x + "%," + item.crop.y + "%) scale(" + item.crop.zoom + ") rotate(" + item.crop.rotation + "deg)" } : undefined} />
                     ) : (
                       <div className="grid h-full place-items-center px-4 text-center text-xs uppercase tracking-[0.16em] text-black/35">Photo unavailable</div>
                     )}
@@ -155,10 +157,10 @@ export default async function PrintLabOrderPage({
                   </div>                  <div className="flex items-start justify-start sm:justify-end">
                     {item.available && imageHref ? (
                       <a
-                        href={`${imageHref}&download=1`}
+                        href={printHref}
                         className="inline-flex h-10 items-center border border-black/20 px-4 text-sm font-semibold transition hover:bg-black hover:text-white"
                       >
-                        Download original
+                        {item.crop ? "Download print-ready image" : "Download original"}
                       </a>
                     ) : (
                       <span className="text-xs uppercase tracking-[0.14em] text-black/35">Unavailable</span>

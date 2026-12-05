@@ -10,6 +10,7 @@ import {
 import { MailService } from '../mail/mail.service';
 import { StoreOrder, StoreOrderDocument } from './entities/store-order.entity';
 import { MinioService } from '../lib/minio.service';
+import { openEditedPrintAsset } from './print-image-renderer';
 import { User, UserDocument } from '../user/entities/user.entity';
 import {
   buildSystemNotificationEmail,
@@ -40,6 +41,7 @@ export type PrintLabPublicOrder = {
     address?: Record<string, unknown>;
   };
   items: Array<{
+    itemIndex: number;
     imageId?: string;
     filename: string;
     available: boolean;
@@ -97,6 +99,7 @@ export class PrintLabNotificationService {
     if (!force) {
       void this.notifyOwner(order, collection, mode);
     }
+    if (!(order.items ?? []).some((item: any) => item.type !== 'digital-download')) return { status: 'skipped', reason: 'ineligible-order' };
 
     const settings = ((collection?.settings as any)?.store ?? {}) as Record<string, unknown>;
     const recipient = String(settings.printLabEmail ?? '').trim();
@@ -363,9 +366,10 @@ export class PrintLabNotificationService {
         ...(order.customer?.phone ? { phone: String(order.customer.phone) } : {}),
         ...(order.customer?.address ? { address: order.customer.address } : {}),
       },
-      items: (order.items ?? []).map((item: any) => {
+      items: (order.items ?? []).map((item: any, itemIndex: number) => {
         const image = item.imageId ? imageMap.get(String(item.imageId)) : undefined;
         return {
+          itemIndex,
           ...(item.imageId ? { imageId: String(item.imageId) } : {}),
           filename: filenameFor(image, item),
           available: Boolean(image?.originalObjectKey),
@@ -376,7 +380,7 @@ export class PrintLabNotificationService {
           ...(item.crop ? { crop: item.crop } : {}),
           quantity: finiteNumber(item.quantity, 1),
         };
-      }),
+      }).filter(item => item.type !== 'digital-download'),
       shippingMethodName: String(order.shippingMethodName ?? ''),
       shippingNote: String(order.shippingNote ?? ''),
       note: String(order.note ?? ''),
@@ -392,6 +396,7 @@ export class PrintLabNotificationService {
     if (!Types.ObjectId.isValid(orderId) || !Types.ObjectId.isValid(imageId))
       throw unavailable();
     const order = await this.validatedOrder(orderId, token);
+    if (!(order.items ?? []).some((item: any) => String(item.imageId) === imageId && item.type !== 'digital-download')) throw unavailable();
     return this.authorizeOrderImage(order, imageId);
   }
 
@@ -405,6 +410,18 @@ export class PrintLabNotificationService {
       asset.objectKey,
     );
     return { ...asset, ...source };
+  }
+
+  // Each order line has its own crop, even when the same photo is ordered twice.
+  async openPrintItem(orderId: string, itemIndex: number, token: string) {
+    if (!Number.isSafeInteger(itemIndex) || itemIndex < 0) throw unavailable();
+    const order = await this.validatedOrder(orderId, token);
+    const item = order.items?.[itemIndex];
+    if (!item?.imageId || item.type === 'digital-download') throw unavailable();
+    const asset = await this.authorizeOrderImage(order, String(item.imageId));
+    const source = await this.minioService.openPrivateReadStream(asset.objectKey);
+    const edited = await openEditedPrintAsset({ ...asset, ...source }, item.crop);
+    return item.crop ? { ...edited, filename: edited.filename.replace(/-print\.png$/, '-item-' + (itemIndex + 1) + '-print.png') } : edited;
   }
 
   async openOwnerImage(
@@ -464,6 +481,7 @@ export class PrintLabNotificationService {
     if (!Types.ObjectId.isValid(orderId)) throw new NotFoundException('Order not found');
     const order = await this.orderModel.findOne({ _id: orderId, userId }).lean();
     if (!order) throw new NotFoundException('Order not found');
+    if (order.status === 'cancelled' || !(order.items ?? []).some((item: any) => item.type !== 'digital-download')) throw new BadRequestException('Print lab notification cannot be resent');
     if (!['sent', 'failed'].includes(String(order.printLabNotificationStatus))) {
       throw new BadRequestException('Print lab notification cannot be resent');
     }
@@ -505,7 +523,7 @@ export class PrintLabNotificationService {
   private async validatedOrder(orderId: string, token: string): Promise<any> {
     if (!Types.ObjectId.isValid(orderId)) throw unavailable();
     const order = await this.orderModel.findOne({ _id: orderId }).lean();
-    if (!order) throw unavailable();
+    if (!order || order.status === 'cancelled') throw unavailable();
 
     const suppliedHash = Buffer.from(hashToken(String(token ?? '')), 'hex');
     const storedHash = /^[a-f0-9]{64}$/i.test(String(order.printLabAccessTokenHash ?? ''))
@@ -623,7 +641,7 @@ function buildMailPayload(
   const modeLabel = mode === 'free' ? 'Free print request' : 'Paid print order';
   const galleryName = String(collection?.name ?? 'Gallery');
   const customer = order.customer ?? {};
-  const items = (order.items ?? []).map((item: any, index: number) => {
+  const items = (order.items ?? []).filter((item: any) => item.type !== 'digital-download').map((item: any, index: number) => {
     const image = item.imageId ? images.get(String(item.imageId)) : undefined;
     return {
       index: index + 1,
@@ -758,8 +776,8 @@ function sanitizeText(value: unknown) {
 
 function modeMatchesOrder(order: any, mode: NotificationMode) {
   return mode === 'free'
-    ? order.checkoutSource === 'print-request'
-    : order.checkoutSource !== 'print-request' && order.paymentStatus === 'paid';
+    ? order.status !== 'cancelled' && order.checkoutSource === 'print-request'
+    : order.status !== 'cancelled' && order.checkoutSource !== 'print-request' && order.paymentStatus === 'paid';
 }
 
 function writeMatched(result: any) {
