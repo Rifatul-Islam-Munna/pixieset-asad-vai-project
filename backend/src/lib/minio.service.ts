@@ -836,6 +836,45 @@ export class MinioService implements OnModuleInit {
     }
   }
 
+  // Cleanup is deliberately restricted to exact URLs in the configured public bucket.
+  // Unlike objectKey(), it never guesses a bucket or trusts an arbitrary URL.
+  cleanupPublicKey(reference: string) {
+    if (!this.publicBaseUrl || typeof reference !== 'string') return null;
+    const bases = [this.publicBaseUrl, this.endpointUrl && this.endpointUrl + '/' + encodeURIComponent(this.bucketName)].filter(Boolean);
+    for (const base of bases) {
+      if (!reference.startsWith(base + '/')) continue;
+      const key = reference.slice(base.length + 1);
+      if (/^[A-Za-z0-9_/-]+\.[A-Za-z0-9]+$/.test(key) && !key.includes('..') && !key.startsWith('/')) return key;
+    }
+    return null;
+  }
+
+  cleanupPublicAliases(key: string) {
+    return [...new Set([key, this.publicUrl(key), this.endpointUrl + '/' + encodeURIComponent(this.bucketName) + '/' + key])];
+  }
+
+  async inspectCleanupPublicObject(reference: string) {
+    const key = this.cleanupPublicKey(reference);
+    if (!key || !this.s3) throw new Error('Public object storage is unavailable or the URL is not trusted');
+    try {
+      const result = await this.s3.send(new HeadObjectCommand({ Bucket: this.bucketName, Key: key }), { abortSignal: AbortSignal.timeout(15000) });
+      return { key, bytes: Number(result.ContentLength || 0), contentType: String(result.ContentType || ''), etag: String(result.ETag || '') };
+    } catch (error) {
+      const status = (error as any)?.$metadata?.httpStatusCode;
+      if (status === 404 || (error as any)?.name === 'NotFound' || (error as any)?.name === 'NoSuchKey') return null;
+      throw error;
+    }
+  }
+
+  async deleteVerifiedLegacyThumbnail(reference: string, expectedEtag: string, expectedBytes: number) {
+    const key = this.cleanupPublicKey(reference);
+    if (!key || !/^thumb-\d{13}-\d{1,10}\.jpg$/.test(key) || !this.s3 || !expectedEtag || expectedBytes <= 0) throw new Error('Unsafe thumbnail deletion refused');
+    const current = await this.inspectCleanupPublicObject(reference);
+    if (!current) return;
+    if (current.etag !== expectedEtag || current.bytes !== expectedBytes || current.contentType.toLowerCase() !== 'image/jpeg') throw new Error('Thumbnail changed since verification; deletion refused');
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }), { abortSignal: AbortSignal.timeout(15000) });
+  }
+
   async deleteService(fileReference: string) {
     const fileName = this.objectKey(fileReference);
     if (!fileName) throw new HttpException('Invalid file name', HttpStatus.BAD_REQUEST);

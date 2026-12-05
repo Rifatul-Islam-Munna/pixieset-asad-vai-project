@@ -204,6 +204,20 @@ async function adminOptionalRequest<T>(path: string, fallback: T): Promise<T> {
   }
 }
 
+export type AdminThumbnailCleanup = {
+  status: "idle" | "queued" | "running" | "completed" | "failed";
+  scanned: number; deleted: number; skipped: number; reclaimedBytes: number;
+  batchSize: number; lastError: string; startedAt?: string; finishedAt?: string;
+};
+
+export async function getAdminThumbnailCleanup(): Promise<AdminThumbnailCleanup> {
+  return adminRequest<AdminThumbnailCleanup>("/admin/storage/thumbnail-cleanup");
+}
+
+export async function startAdminThumbnailCleanup(): Promise<AdminThumbnailCleanup> {
+  return adminRequest<AdminThumbnailCleanup>("/admin/storage/thumbnail-cleanup", { method: "POST", body: JSON.stringify({ confirm: true }) });
+}
+
 export async function getAdminDashboard(): Promise<AdminDashboardData> {
   const [stats, users, collections, plans, stripe, paypal, freePlan, homeCms] = await Promise.all([
     adminRequest<AdminDashboardData["stats"]>("/admin/dashboard"),

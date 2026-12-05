@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { AdminSidebar } from "@/components/dashboard/admin-sidebar";
 
 export function AdminResourceShell({ active, title, subtitle, action, children }: {
-  active: "covers" | "emails" | "products" | "blogs" | "pages" | "purchases" | "system";
+  active: "covers" | "emails" | "products" | "blogs" | "pages" | "purchases" | "system" | "storage";
   title: string;
   subtitle: string;
   action?: ReactNode;

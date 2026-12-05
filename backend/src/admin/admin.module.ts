@@ -6,6 +6,8 @@ import { CollectionImage, CollectionImageSchema } from 'src/collections/entities
 import { User, UserSchema } from 'src/user/entities/user.entity';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { ThumbnailCleanupService } from './thumbnail-cleanup.service';
+import { ThumbnailCleanupJob, ThumbnailCleanupJobSchema } from './entities/thumbnail-cleanup-job.entity';
 import { BillingController } from './billing.controller';
 import { AdminStripeSetting, AdminStripeSettingSchema } from './entities/admin-stripe-setting.entity';
 import { AdminPayPalSetting, AdminPayPalSettingSchema } from './entities/admin-paypal-setting.entity';
@@ -22,6 +24,7 @@ import { PlanPurchase, PlanPurchaseSchema } from './entities/plan-purchase.entit
       { name: User.name, schema: UserSchema },
       { name: Collection.name, schema: CollectionSchema },
       { name: CollectionImage.name, schema: CollectionImageSchema },
+      { name: ThumbnailCleanupJob.name, schema: ThumbnailCleanupJobSchema },
       { name: Plan.name, schema: PlanSchema },
       { name: AdminStripeSetting.name, schema: AdminStripeSettingSchema },
       { name: AdminPayPalSetting.name, schema: AdminPayPalSettingSchema },
@@ -32,6 +35,6 @@ import { PlanPurchase, PlanPurchaseSchema } from './entities/plan-purchase.entit
     StoreModule,
   ],
   controllers: [AdminController, BillingController],
-  providers: [AdminService],
+  providers: [AdminService, ThumbnailCleanupService],
 })
 export class AdminModule {}

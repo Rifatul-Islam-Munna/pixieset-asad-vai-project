@@ -53,6 +53,7 @@ const groups: { id: string; label: string; items: Item[] }[] = [
       { label: "Dashboard", icon: BarChart3, tab: "overview" },
       { label: "Users", icon: Users, tab: "users" },
       { label: "Collections", icon: Images, tab: "collections" },
+      { label: "Storage Cleanup", icon: HardDrive, href: "/admin/storage-cleanup" },
     ],
   },
   {

@@ -5,6 +5,7 @@ import { RolesGuard } from 'src/lib/roles.guard';
 import { StoreDefaultProductService } from 'src/store/store-default-product.service';
 import { UserType } from 'src/user/entities/user.entity';
 import { AdminService } from './admin.service';
+import { ThumbnailCleanupService } from './thumbnail-cleanup.service';
 import { AdminCreatePlanDto, AdminUpdatePlanDto } from './dto/admin-plan.dto';
 import { AdminStripeSettingDto } from './dto/admin-stripe-setting.dto';
 import { AdminPayPalSettingDto } from './dto/admin-paypal-setting.dto';
@@ -19,7 +20,18 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly defaultProducts: StoreDefaultProductService,
+    private readonly thumbnailCleanup: ThumbnailCleanupService,
   ) {}
+
+  @Get('storage/thumbnail-cleanup')
+  async thumbnailCleanupStatus() {
+    return { data: await this.thumbnailCleanup.status() };
+  }
+
+  @Post('storage/thumbnail-cleanup')
+  async startThumbnailCleanup(@Body('confirm') confirm: boolean) {
+    return { data: await this.thumbnailCleanup.start(confirm) };
+  }
 
   @Get('dashboard')
   async dashboard() {
