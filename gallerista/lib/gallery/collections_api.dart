@@ -11,7 +11,10 @@ class CollectionsApi {
   }
 
   static Future<List<Collection>> list() async {
-    final res = await DioHelper.dio.get('/collections');
+    final res = await DioHelper.dio.get(
+      '/collections',
+      queryParameters: {'thumbnails': 1},
+    );
     final items = (res.data as Map)['data'] as List? ?? const [];
     return items
         .whereType<Map>()
@@ -35,11 +38,7 @@ class CollectionsApi {
   }) async {
     final res = await DioHelper.dio.get(
       '/collections/$id/images',
-      queryParameters: {
-        'limit': limit,
-        'offset': offset,
-        'setId': ?setId,
-      },
+      queryParameters: {'limit': limit, 'offset': offset, 'setId': ?setId},
     );
     return ImagesPage.fromJson(_data(res.data));
   }
@@ -79,10 +78,8 @@ class CollectionsApi {
   static Future<void> duplicate(String id) =>
       DioHelper.dio.post('/collections/$id/duplicate', data: const {});
 
-  static Future<void> addSet(String id, String name) => DioHelper.dio.post(
-    '/collections/$id/sets',
-    data: {'name': name.trim()},
-  );
+  static Future<void> addSet(String id, String name) =>
+      DioHelper.dio.post('/collections/$id/sets', data: {'name': name.trim()});
 
   static Future<void> renameSet(String id, String setId, String name) =>
       DioHelper.dio.patch(

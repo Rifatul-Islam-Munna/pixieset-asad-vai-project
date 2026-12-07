@@ -37,8 +37,8 @@ export class PublicPrintStoreController {
     );
   }
   @Get(':identifier/store')
-  async storefront(@Param('identifier') identifier: string, @Query('siteSlug') siteSlug?: string) {
-    return { data: await this.store.getStore(identifier, siteSlug) };
+  async storefront(@Param('identifier') identifier: string, @Query('siteSlug') siteSlug?: string, @Query('catalogOnly') catalogOnly?: string) {
+    return { data: await this.store.getStore(identifier, siteSlug, catalogOnly === '1') };
   }
 
   @Get(':identifier/store/products/:slug')

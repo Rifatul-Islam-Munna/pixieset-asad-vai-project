@@ -44,6 +44,10 @@ const _defaults = <String, Map<String, dynamic>>{
     'storeStatus': false,
     'productPreview': false,
     'showBuyPhotoButton': true,
+    'showPrintStoreNav': true,
+    'allowBulkBuy': true,
+    'printRequestsEnabled': false,
+    'requireProfessionalInfo': false,
   },
   'access': {'pinEnabled': false, 'pinCode': ''},
 };
@@ -124,10 +128,7 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
     try {
       final res = await DioHelper.dio.patch(
         '/collections/${widget.collectionId}',
-        data: {
-          ..._top,
-          if (_changed.isNotEmpty) 'settings': settings,
-        },
+        data: {..._top, if (_changed.isNotEmpty) 'settings': settings},
       );
       final data = (res.data as Map)['data'];
       setState(() {
@@ -187,7 +188,9 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
                 padding: const EdgeInsetsDirectional.only(end: 12),
                 child: FilledButton(
                   onPressed: _dirty && !_saving ? _save : null,
-                  style: FilledButton.styleFrom(minimumSize: const Size(72, 38)),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(72, 38),
+                  ),
                   child: Text(_saving ? 'Saving…' : 'Save'),
                 ),
               ),
@@ -229,289 +232,326 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
     final event = DateTime.tryParse('${_topValue('eventDate') ?? ''}');
     final tags = _topValue('tags');
     final emails = _topValue('clientEmails');
-    return _Tab(children: [
-      _Section('Gallery'),
-      _TextRow(
-        label: 'Gallery name',
-        initial: '${_topValue('name') ?? ''}',
-        onChanged: (v) => _setTop('name', v.trim()),
-      ),
-      _TextRow(
-        label: 'Gallery URL',
-        hint: 'jessica-and-michael',
-        initial: '${_topValue('slug') ?? ''}',
-        onChanged: (v) => _setTop('slug', v.trim()),
-      ),
-      _TapRow(
-        label: 'Event date',
-        value: event == null ? 'Not set' : formatDate(event),
-        onTap: () => _pickDate('eventDate'),
-      ),
-      _TapRow(
-        label: 'Expiry date',
-        value: expires == null ? 'Never expires' : formatDate(expires),
-        onTap: () => _pickDate('expiresAt'),
-        onClear: expires == null ? null : () => _setTop('expiresAt', null),
-      ),
-      _TextRow(
-        label: 'Tags',
-        hint: 'wedding, 2026',
-        initial: tags is List ? tags.join(', ') : '',
-        onChanged: (v) => _setTop('tags', _list(v)),
-      ),
-      _TextRow(
-        label: 'Client emails',
-        hint: 'client@example.com, partner@example.com',
-        initial: emails is List ? emails.join(', ') : '',
-        keyboardType: TextInputType.emailAddress,
-        onChanged: (v) => _setTop('clientEmails', _list(v)),
-      ),
-      _SwitchRow(
-        title: 'Show on homepage',
-        value: _topValue('showOnHomepage') != false,
-        onChanged: (v) => _setTop('showOnHomepage', v),
-      ),
-      _SwitchRow(
-        title: 'Mobile only',
-        subtitle: 'Clients can only open this gallery in the Gallerista app '
-            'by scanning its QR code. The website will not show it, and '
-            'the app blocks screenshots and screen recording.',
-        value: _bool('general', 'mobileOnly'),
-        onChanged: (v) => _set('general', 'mobileOnly', v),
-      ),
-      _Section('Gallery experience'),
-      _SwitchRow(
-        title: 'Slideshow',
-        subtitle: 'Let clients play the gallery as a slideshow.',
-        value: _bool('general', 'slideshow'),
-        onChanged: (v) => _set('general', 'slideshow', v),
-      ),
-      if (_bool('general', 'slideshow')) ...[
-        _ChoiceRow(
-          label: 'Slideshow speed',
-          value: _str('general', 'slideshowSpeed'),
-          options: const {'slow': 'Slow', 'regular': 'Regular', 'fast': 'Fast'},
-          onChanged: (v) => _set('general', 'slideshowSpeed', v),
+    return _Tab(
+      children: [
+        _Section('Gallery'),
+        _TextRow(
+          label: 'Gallery name',
+          initial: '${_topValue('name') ?? ''}',
+          onChanged: (v) => _setTop('name', v.trim()),
+        ),
+        _TextRow(
+          label: 'Gallery URL',
+          hint: 'jessica-and-michael',
+          initial: '${_topValue('slug') ?? ''}',
+          onChanged: (v) => _setTop('slug', v.trim()),
+        ),
+        _TapRow(
+          label: 'Event date',
+          value: event == null ? 'Not set' : formatDate(event),
+          onTap: () => _pickDate('eventDate'),
+        ),
+        _TapRow(
+          label: 'Expiry date',
+          value: expires == null ? 'Never expires' : formatDate(expires),
+          onTap: () => _pickDate('expiresAt'),
+          onClear: expires == null ? null : () => _setTop('expiresAt', null),
+        ),
+        _TextRow(
+          label: 'Tags',
+          hint: 'wedding, 2026',
+          initial: tags is List ? tags.join(', ') : '',
+          onChanged: (v) => _setTop('tags', _list(v)),
+        ),
+        _TextRow(
+          label: 'Client emails',
+          hint: 'client@example.com, partner@example.com',
+          initial: emails is List ? emails.join(', ') : '',
+          keyboardType: TextInputType.emailAddress,
+          onChanged: (v) => _setTop('clientEmails', _list(v)),
         ),
         _SwitchRow(
-          title: 'Auto loop slideshow',
-          value: _bool('general', 'slideshowAutoLoop'),
-          onChanged: (v) => _set('general', 'slideshowAutoLoop', v),
+          title: 'Show on homepage',
+          value: _topValue('showOnHomepage') != false,
+          onChanged: (v) => _setTop('showOnHomepage', v),
+        ),
+        _SwitchRow(
+          title: 'Mobile only',
+          subtitle:
+              'Clients can only open this gallery in the Gallerista app '
+              'by scanning its QR code. The website will not show it, and '
+              'the app blocks screenshots and screen recording.',
+          value: _bool('general', 'mobileOnly'),
+          onChanged: (v) => _set('general', 'mobileOnly', v),
+        ),
+        _Section('Gallery experience'),
+        _SwitchRow(
+          title: 'Slideshow',
+          subtitle: 'Let clients play the gallery as a slideshow.',
+          value: _bool('general', 'slideshow'),
+          onChanged: (v) => _set('general', 'slideshow', v),
+        ),
+        if (_bool('general', 'slideshow')) ...[
+          _ChoiceRow(
+            label: 'Slideshow speed',
+            value: _str('general', 'slideshowSpeed'),
+            options: const {
+              'slow': 'Slow',
+              'regular': 'Regular',
+              'fast': 'Fast',
+            },
+            onChanged: (v) => _set('general', 'slideshowSpeed', v),
+          ),
+          _SwitchRow(
+            title: 'Auto loop slideshow',
+            value: _bool('general', 'slideshowAutoLoop'),
+            onChanged: (v) => _set('general', 'slideshowAutoLoop', v),
+          ),
+        ],
+        _SwitchRow(
+          title: 'Social sharing',
+          subtitle: 'Show share buttons to visitors.',
+          value: _bool('general', 'socialSharing'),
+          onChanged: (v) => _set('general', 'socialSharing', v),
+        ),
+        _SwitchRow(
+          title: 'Show filenames',
+          value: _str('general', 'filenameDisplay') == 'show',
+          onChanged: (v) =>
+              _set('general', 'filenameDisplay', v ? 'show' : 'hide'),
+        ),
+        _SwitchRow(
+          title: 'Gallery assist',
+          subtitle: 'Guide clients through favorites and downloads.',
+          value: _bool('general', 'galleryAssist'),
+          onChanged: (v) => _set('general', 'galleryAssist', v),
         ),
       ],
-      _SwitchRow(
-        title: 'Social sharing',
-        subtitle: 'Show share buttons to visitors.',
-        value: _bool('general', 'socialSharing'),
-        onChanged: (v) => _set('general', 'socialSharing', v),
-      ),
-      _SwitchRow(
-        title: 'Show filenames',
-        value: _str('general', 'filenameDisplay') == 'show',
-        onChanged: (v) =>
-            _set('general', 'filenameDisplay', v ? 'show' : 'hide'),
-      ),
-      _SwitchRow(
-        title: 'Gallery assist',
-        subtitle: 'Guide clients through favorites and downloads.',
-        value: _bool('general', 'galleryAssist'),
-        onChanged: (v) => _set('general', 'galleryAssist', v),
-      ),
-    ]);
+    );
   }
 
   Widget _privacy() {
     final pinOn = _bool('access', 'pinEnabled');
     final emailOn = _bool('general', 'emailRegistration');
-    return _Tab(children: [
-      _Section('Gallery access'),
-      _SwitchRow(
-        title: 'Gallery PIN',
-        subtitle: 'Visitors must enter a PIN to open the gallery.',
-        value: pinOn,
-        onChanged: (v) {
-          _set('access', 'pinEnabled', v);
-          if (v) _set('general', 'emailRegistration', false);
-        },
-      ),
-      if (pinOn)
-        _TextRow(
-          label: 'PIN code',
-          hint: '4–6 digits',
-          initial: _str('access', 'pinCode'),
-          keyboardType: TextInputType.number,
-          digitsOnly: true,
-          onChanged: (v) => _set('access', 'pinCode', v),
-        ),
-      _SwitchRow(
-        title: 'Email registration',
-        subtitle: 'Ask visitors for their email before viewing.',
-        value: emailOn,
-        onChanged: (v) {
-          // Same rule as the web: email access turns the PIN off.
-          _set('general', 'emailRegistration', v);
-          if (v) _set('access', 'pinEnabled', false);
-        },
-      ),
-      if (emailOn)
+    return _Tab(
+      children: [
+        _Section('Gallery access'),
         _SwitchRow(
-          title: 'Marketing subscription',
-          subtitle: 'Offer an opt-in to your marketing emails.',
-          value: _bool('general', 'marketingSubscription'),
-          onChanged: (v) => _set('general', 'marketingSubscription', v),
+          title: 'Gallery PIN',
+          subtitle: 'Visitors must enter a PIN to open the gallery.',
+          value: pinOn,
+          onChanged: (v) {
+            _set('access', 'pinEnabled', v);
+            if (v) _set('general', 'emailRegistration', false);
+          },
         ),
-    ]);
+        if (pinOn)
+          _TextRow(
+            label: 'PIN code',
+            hint: '4–6 digits',
+            initial: _str('access', 'pinCode'),
+            keyboardType: TextInputType.number,
+            digitsOnly: true,
+            onChanged: (v) => _set('access', 'pinCode', v),
+          ),
+        _SwitchRow(
+          title: 'Email registration',
+          subtitle: 'Ask visitors for their email before viewing.',
+          value: emailOn,
+          onChanged: (v) {
+            // Same rule as the web: email access turns the PIN off.
+            _set('general', 'emailRegistration', v);
+            if (v) _set('access', 'pinEnabled', false);
+          },
+        ),
+        if (emailOn)
+          _SwitchRow(
+            title: 'Marketing subscription',
+            subtitle: 'Offer an opt-in to your marketing emails.',
+            value: _bool('general', 'marketingSubscription'),
+            onChanged: (v) => _set('general', 'marketingSubscription', v),
+          ),
+      ],
+    );
   }
 
   Widget _download() {
     final on = _bool('download', 'photoDownload');
-    return _Tab(children: [
-      _Section('Downloads'),
-      _SwitchRow(
-        title: 'Photo download',
-        subtitle: 'Allow clients to download photos.',
-        value: on,
-        onChanged: (v) => _set('download', 'photoDownload', v),
-      ),
-      if (on) ...[
+    return _Tab(
+      children: [
+        _Section('Downloads'),
         _SwitchRow(
-          title: 'Download all',
-          subtitle: 'Let clients download the whole gallery.',
-          value: _bool('download', 'galleryDownload'),
-          onChanged: (v) => _set('download', 'galleryDownload', v),
+          title: 'Photo download',
+          subtitle: 'Allow clients to download photos.',
+          value: on,
+          onChanged: (v) => _set('download', 'photoDownload', v),
         ),
-        _SwitchRow(
-          title: 'Single photo download',
-          value: _bool('download', 'singlePhotoDownload'),
-          onChanged: (v) => _set('download', 'singlePhotoDownload', v),
-        ),
-        _SwitchRow(
-          title: 'High resolution',
-          value: _bool('download', 'highResolution'),
-          onChanged: (v) => _set('download', 'highResolution', v),
-        ),
-        if (_bool('download', 'highResolution'))
-          _ChoiceRow(
-            label: 'High resolution size',
-            value: _str('download', 'highResolutionSize'),
-            options: const {'Original': 'Original', '3600px': '3600px'},
-            onChanged: (v) => _set('download', 'highResolutionSize', v),
+        if (on) ...[
+          _SwitchRow(
+            title: 'Download all',
+            subtitle: 'Let clients download the whole gallery.',
+            value: _bool('download', 'galleryDownload'),
+            onChanged: (v) => _set('download', 'galleryDownload', v),
           ),
-        _SwitchRow(
-          title: 'Web size',
-          value: _bool('download', 'webSize'),
-          onChanged: (v) => _set('download', 'webSize', v),
-        ),
-        if (_bool('download', 'webSize'))
-          _ChoiceRow(
-            label: 'Web size',
-            value: _str('download', 'webSizePx'),
-            options: const {
-              '2048px': '2048px',
-              '1024px': '1024px',
-              '640px': '640px',
-            },
-            onChanged: (v) => _set('download', 'webSizePx', v),
+          _SwitchRow(
+            title: 'Single photo download',
+            value: _bool('download', 'singlePhotoDownload'),
+            onChanged: (v) => _set('download', 'singlePhotoDownload', v),
           ),
-        _SwitchRow(
-          title: 'Video download',
-          value: _bool('download', 'videoDownload'),
-          onChanged: (v) => _set('download', 'videoDownload', v),
-        ),
-        _SwitchRow(
-          title: 'Download PIN',
-          subtitle: 'Require a PIN before downloading.',
-          value: _bool('download', 'downloadPin'),
-          onChanged: (v) => _set('download', 'downloadPin', v),
-        ),
-        if (_bool('download', 'downloadPin'))
-          _TextRow(
-            label: 'Download PIN code',
-            initial: _str('download', 'downloadPinCode'),
-            keyboardType: TextInputType.number,
-            digitsOnly: true,
-            onChanged: (v) => _set('download', 'downloadPinCode', v),
+          _SwitchRow(
+            title: 'High resolution',
+            value: _bool('download', 'highResolution'),
+            onChanged: (v) => _set('download', 'highResolution', v),
           ),
-        _SwitchRow(
-          title: 'Limit downloads',
-          value: _bool('download', 'limitDownloads'),
-          onChanged: (v) => _set('download', 'limitDownloads', v),
-        ),
+          if (_bool('download', 'highResolution'))
+            _ChoiceRow(
+              label: 'High resolution size',
+              value: _str('download', 'highResolutionSize'),
+              options: const {'Original': 'Original', '3600px': '3600px'},
+              onChanged: (v) => _set('download', 'highResolutionSize', v),
+            ),
+          _SwitchRow(
+            title: 'Web size',
+            value: _bool('download', 'webSize'),
+            onChanged: (v) => _set('download', 'webSize', v),
+          ),
+          if (_bool('download', 'webSize'))
+            _ChoiceRow(
+              label: 'Web size',
+              value: _str('download', 'webSizePx'),
+              options: const {
+                '2048px': '2048px',
+                '1024px': '1024px',
+                '640px': '640px',
+              },
+              onChanged: (v) => _set('download', 'webSizePx', v),
+            ),
+          _SwitchRow(
+            title: 'Video download',
+            value: _bool('download', 'videoDownload'),
+            onChanged: (v) => _set('download', 'videoDownload', v),
+          ),
+          _SwitchRow(
+            title: 'Download PIN',
+            subtitle: 'Require a PIN before downloading.',
+            value: _bool('download', 'downloadPin'),
+            onChanged: (v) => _set('download', 'downloadPin', v),
+          ),
+          if (_bool('download', 'downloadPin'))
+            _TextRow(
+              label: 'Download PIN code',
+              initial: _str('download', 'downloadPinCode'),
+              keyboardType: TextInputType.number,
+              digitsOnly: true,
+              onChanged: (v) => _set('download', 'downloadPinCode', v),
+            ),
+          _SwitchRow(
+            title: 'Limit downloads',
+            value: _bool('download', 'limitDownloads'),
+            onChanged: (v) => _set('download', 'limitDownloads', v),
+          ),
+        ],
       ],
-    ]);
+    );
   }
 
   Widget _favorites() {
-    return _Tab(children: [
-      _Section('Favorites'),
-      _SwitchRow(
-        title: 'Favorite photos',
-        subtitle: 'Clients can heart photos and build favorite lists.',
-        value: _bool('favorite', 'favoritePhotos'),
-        onChanged: (v) => _set('favorite', 'favoritePhotos', v),
-      ),
-      if (_bool('favorite', 'favoritePhotos')) ...[
+    return _Tab(
+      children: [
+        _Section('Favorites'),
         _SwitchRow(
-          title: 'Favorite notes',
-          subtitle: 'Clients can add a note to each favorite.',
-          value: _bool('favorite', 'favoriteNotes'),
-          onChanged: (v) => _set('favorite', 'favoriteNotes', v),
+          title: 'Favorite photos',
+          subtitle: 'Clients can heart photos and build favorite lists.',
+          value: _bool('favorite', 'favoritePhotos'),
+          onChanged: (v) => _set('favorite', 'favoritePhotos', v),
         ),
-        _TextRow(
-          label: 'Maximum favorites',
-          hint: 'Leave empty for unlimited',
-          initial: _str('favorite', 'maxFavorites'),
-          keyboardType: TextInputType.number,
-          digitsOnly: true,
-          onChanged: (v) => _set('favorite', 'maxFavorites', v),
-        ),
-        _TextRow(
-          label: 'Instructions for clients',
-          hint: 'e.g. Choose your 40 favorite photos for the album.',
-          initial: _str('favorite', 'description'),
-          maxLines: 3,
-          onChanged: (v) => _set('favorite', 'description', v),
-        ),
+        if (_bool('favorite', 'favoritePhotos')) ...[
+          _SwitchRow(
+            title: 'Favorite notes',
+            subtitle: 'Clients can add a note to each favorite.',
+            value: _bool('favorite', 'favoriteNotes'),
+            onChanged: (v) => _set('favorite', 'favoriteNotes', v),
+          ),
+          _TextRow(
+            label: 'Maximum favorites',
+            hint: 'Leave empty for unlimited',
+            initial: _str('favorite', 'maxFavorites'),
+            keyboardType: TextInputType.number,
+            digitsOnly: true,
+            onChanged: (v) => _set('favorite', 'maxFavorites', v),
+          ),
+          _TextRow(
+            label: 'Instructions for clients',
+            hint: 'e.g. Choose your 40 favorite photos for the album.',
+            initial: _str('favorite', 'description'),
+            maxLines: 3,
+            onChanged: (v) => _set('favorite', 'description', v),
+          ),
+        ],
       ],
-    ]);
+    );
   }
 
   Widget _store() {
-    return _Tab(children: [
-      _Section('Print store'),
-      _SwitchRow(
-        title: 'Store',
-        subtitle: 'Sell prints and downloads from this gallery.',
-        value: _bool('store', 'storeStatus'),
-        onChanged: (v) => _set('store', 'storeStatus', v),
-      ),
-      if (_bool('store', 'storeStatus')) ...[
+    return _Tab(
+      children: [
+        _Section('Print store'),
         _SwitchRow(
-          title: 'Product preview',
-          value: _bool('store', 'productPreview'),
-          onChanged: (v) => _set('store', 'productPreview', v),
+          title: 'Store',
+          subtitle: 'Sell prints and downloads from this gallery.',
+          value: _bool('store', 'storeStatus'),
+          onChanged: (v) {
+            _set('store', 'storeStatus', v);
+            _set('store', 'enabled', v);
+          },
         ),
+        if (_bool('store', 'storeStatus')) ...[
+          _SwitchRow(
+            title: 'Product preview',
+            value: _bool('store', 'productPreview'),
+            onChanged: (v) => _set('store', 'productPreview', v),
+          ),
+          _SwitchRow(
+            title: '"Buy photo" button',
+            value: _bool('store', 'showBuyPhotoButton'),
+            onChanged: (v) => _set('store', 'showBuyPhotoButton', v),
+          ),
+          _SwitchRow(
+            title: 'Print Store navigation',
+            value: _bool('store', 'showPrintStoreNav'),
+            onChanged: (v) => _set('store', 'showPrintStoreNav', v),
+          ),
+          _SwitchRow(
+            title: 'Allow bulk purchases',
+            value: _bool('store', 'allowBulkBuy'),
+            onChanged: (v) => _set('store', 'allowBulkBuy', v),
+          ),
+          _SwitchRow(
+            title: 'Require professional information',
+            value: _bool('store', 'requireProfessionalInfo'),
+            onChanged: (v) => _set('store', 'requireProfessionalInfo', v),
+          ),
+        ],
+        _Section('Free print requests'),
         _SwitchRow(
-          title: '"Buy photo" button',
-          value: _bool('store', 'showBuyPhotoButton'),
-          onChanged: (v) => _set('store', 'showBuyPhotoButton', v),
+          title: 'Enable free print requests',
+          subtitle: 'Let clients request prints without payment.',
+          value: _bool('store', 'printRequestsEnabled'),
+          onChanged: (v) => _set('store', 'printRequestsEnabled', v),
+        ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 0),
+          child: Text(
+            'Price sheets are managed in Store Gallery on the web.',
+            style: TextStyle(fontSize: 12, color: AppColors.galleryMeta),
+          ),
         ),
       ],
-      const Padding(
-        padding: EdgeInsets.fromLTRB(20, 16, 20, 0),
-        child: Text(
-          'Price sheets are managed in Store Gallery on the web.',
-          style: TextStyle(fontSize: 12, color: AppColors.galleryMeta),
-        ),
-      ),
-    ]);
+    );
   }
 
-  static List<String> _list(String value) => value
-      .split(',')
-      .map((e) => e.trim())
-      .where((e) => e.isNotEmpty)
-      .toList();
+  static List<String> _list(String value) =>
+      value.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
 }
 
 class _Tab extends StatelessWidget {
@@ -565,8 +605,13 @@ class _SwitchRow extends StatelessWidget {
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
       subtitle: subtitle == null
           ? null
-          : Text(subtitle!,
-              style: const TextStyle(fontSize: 12, color: AppColors.galleryMeta)),
+          : Text(
+              subtitle!,
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.galleryMeta,
+              ),
+            ),
       value: value,
       activeThumbColor: AppColors.white,
       activeTrackColor: AppColors.galleryPurple,
@@ -664,8 +709,10 @@ class _ChoiceRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: const TextStyle(fontSize: 13, color: AppColors.galleryMeta)),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 13, color: AppColors.galleryMeta),
+          ),
           const SizedBox(height: 8),
           SegmentedButton<String>(
             segments: [

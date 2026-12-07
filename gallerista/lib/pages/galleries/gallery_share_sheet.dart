@@ -150,11 +150,15 @@ class _ShareSheetState extends State<_ShareSheet> {
         Paint()..color = Colors.white,
       )
       ..translate(pad, pad);
-    QrPainter(data: url, version: QrVersions.auto, gapless: true)
-        .paint(canvas, const Size(size, size));
-    final image = await recorder
-        .endRecording()
-        .toImage((size + pad * 2).toInt(), (size + pad * 2).toInt());
+    QrPainter(
+      data: url,
+      version: QrVersions.auto,
+      gapless: true,
+    ).paint(canvas, const Size(size, size));
+    final image = await recorder.endRecording().toImage(
+      (size + pad * 2).toInt(),
+      (size + pad * 2).toInt(),
+    );
     final png = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
     if (png == null) throw StateError('QR code could not be rendered.');
@@ -172,7 +176,8 @@ class _ShareSheetState extends State<_ShareSheet> {
           sharePositionOrigin: shareOrigin(context),
           files: [XFile.fromData(png, mimeType: 'image/png', name: name)],
           fileNameOverrides: [name],
-          text: 'Scan this QR code with the Gallerista app to open '
+          text:
+              'Scan this QR code with the Gallerista app to open '
               '"${widget.collection.name}".',
         ),
       );
@@ -232,8 +237,8 @@ class _ShareSheetState extends State<_ShareSheet> {
   /// shared text tells the client how to open the link there.
   String _shareText(String url) => widget.collection.isMobileOnly
       ? 'Open "${widget.collection.name}" in the Gallerista app: tap '
-          '"Scan gallery QR" and scan the gallery QR code, or tap '
-          '"Enter link instead" and paste this link:\n$url'
+            '"Scan gallery QR" and scan the gallery QR code, or tap '
+            '"Enter link instead" and paste this link:\n$url'
       : url;
 
   Future<void> _share(String url) => SharePlus.instance.share(
@@ -250,7 +255,8 @@ class _ShareSheetState extends State<_ShareSheet> {
       path: widget.clientEmails.join(','),
       query: _query({
         'subject': 'Your gallery is ready: ${widget.collection.name}',
-        'body': 'Hi,\n\nYour photos are ready to view:\n'
+        'body':
+            'Hi,\n\nYour photos are ready to view:\n'
             '${_shareText(url)}\n\nEnjoy!',
       }),
     );
@@ -259,18 +265,18 @@ class _ShareSheetState extends State<_ShareSheet> {
 
   Future<void> _open(String url) async {
     final link = GalleryLink.tryParse(url);
-    if (widget.collection.isMobileOnly && link != null) {
-      // The website refuses mobile-only galleries; preview it in the app.
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => PublicGalleryPage(link: link)),
-      );
+    if (link == null) {
+      AppToast.error('Could not open the gallery link.');
       return;
     }
-    final ok = await launchUrl(
-      Uri.parse(url),
-      mode: LaunchMode.externalApplication,
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PublicGalleryPage(
+          link: link,
+          ownerPreviewId: _published ? null : widget.collection.id,
+        ),
+      ),
     );
-    if (!ok) AppToast.error('Could not open the gallery link.');
   }
 
   static String _query(Map<String, String> params) => params.entries
@@ -293,11 +299,15 @@ class _ShareSheetState extends State<_ShareSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('Share gallery',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+          const Text(
+            'Share gallery',
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
+          ),
           const SizedBox(height: 4),
-          Text(widget.collection.name,
-              style: const TextStyle(color: AppColors.galleryMeta)),
+          Text(
+            widget.collection.name,
+            style: const TextStyle(color: AppColors.galleryMeta),
+          ),
           const SizedBox(height: 20),
           if (!_published) ...[
             Container(
@@ -347,10 +357,12 @@ class _ShareSheetState extends State<_ShareSheet> {
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(url,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13)),
+                    child: Text(
+                      url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Copy link',
@@ -402,19 +414,16 @@ class _ShareSheetState extends State<_ShareSheet> {
                   child: OutlinedButton.icon(
                     onPressed: _published ? () => _email(url) : null,
                     icon: const Icon(Icons.mail_outline_rounded, size: 18),
-                    label: Text(widget.clientEmails.isEmpty
-                        ? 'Email'
-                        : 'Email clients'),
+                    label: Text(
+                      widget.clientEmails.isEmpty ? 'Email' : 'Email clients',
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton.icon(
-                    // Mobile-only previews in the app, which needs it published.
-                    onPressed: _published || !widget.collection.isMobileOnly
-                        ? () => _open(url)
-                        : null,
-                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                    onPressed: () => _open(url),
+                    icon: const Icon(Icons.visibility_outlined, size: 18),
                     label: const Text('Preview'),
                   ),
                 ),
@@ -442,28 +451,28 @@ class _DownloadQrButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final (icon, label, color) = switch (state) {
       _QrSave.idle => (
-          const Icon(Icons.download_rounded, size: 18),
-          'Download QR',
-          null,
-        ),
+        const Icon(Icons.download_rounded, size: 18),
+        'Download QR',
+        null,
+      ),
       _QrSave.saving => (
-          const SizedBox.square(
-            dimension: 16,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-          'Saving…',
-          null,
+        const SizedBox.square(
+          dimension: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
         ),
+        'Saving…',
+        null,
+      ),
       _QrSave.saved => (
-          const Icon(Icons.check_circle_rounded, size: 18),
-          'Saved',
-          AppColors.success,
-        ),
+        const Icon(Icons.check_circle_rounded, size: 18),
+        'Saved',
+        AppColors.success,
+      ),
       _QrSave.failed => (
-          const Icon(Icons.refresh_rounded, size: 18),
-          'Try again',
-          AppColors.error,
-        ),
+        const Icon(Icons.refresh_rounded, size: 18),
+        'Try again',
+        AppColors.error,
+      ),
     };
     return OutlinedButton.icon(
       // Saving or just saved: hold off so one tap never makes two copies.
@@ -510,7 +519,9 @@ class _QrSaveStatus extends StatelessWidget {
                 padding: const EdgeInsetsDirectional.fromSTEB(12, 6, 4, 6),
                 decoration: BoxDecoration(
                   color: Color.lerp(AppColors.white, color, .08),
-                  border: Border.all(color: Color.lerp(AppColors.white, color, .3)!),
+                  border: Border.all(
+                    color: Color.lerp(AppColors.white, color, .3)!,
+                  ),
                 ),
                 child: Row(
                   children: [

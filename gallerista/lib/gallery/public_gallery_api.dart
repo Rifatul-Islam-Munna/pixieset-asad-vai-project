@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:gallerista/api-hooks/dio_helper.dart';
 import 'package:gallerista/gallery/collection_models.dart';
+import 'package:gallerista/gallery/public_gallery_features.dart';
 
 /// A scanned gallery link: `…/collection/{site}/{gallery}` from the web,
 /// plus `#gallerista-key=…` for "Mobile only" galleries. The key sits in
@@ -24,7 +25,11 @@ class GalleryLink {
     if (at < 0 || segments.length < at + 3) return null;
     String? key;
     if (uri.fragment.isNotEmpty) {
-      key = Uri.splitQueryString(uri.fragment)[keyParam];
+      try {
+        key = Uri.splitQueryString(uri.fragment)[keyParam];
+      } on FormatException {
+        return null;
+      }
     }
     return GalleryLink(
       site: segments[at + 1],
@@ -34,8 +39,14 @@ class GalleryLink {
   }
 
   /// QR / share URL for a gallery; [key] only for mobile-only galleries.
-  static String build(String webOrigin, String site, String slug, {String? key}) {
-    final base = '${webOrigin.replaceFirst(RegExp(r'/$'), '')}'
+  static String build(
+    String webOrigin,
+    String site,
+    String slug, {
+    String? key,
+  }) {
+    final base =
+        '${webOrigin.replaceFirst(RegExp(r'/$'), '')}'
         '/collection/${Uri.encodeComponent(site)}/${Uri.encodeComponent(slug)}';
     return key == null ? base : '$base#$keyParam=${Uri.encodeComponent(key)}';
   }
@@ -69,6 +80,9 @@ class PublicGallery {
       : {};
 
   bool get locked => pinRequired || emailRequired;
+  bool get ownerPreview => raw['ownerPreview'] == true;
+  PublicGalleryFeatures get features =>
+      PublicGalleryFeatures(raw, ownerPreview: ownerPreview);
 }
 
 /// Public gallery endpoints (`/public/collections/:identifier`). Every call
@@ -78,6 +92,16 @@ class PublicGalleryApi {
   PublicGalleryApi._();
 
   static const pageSize = 60;
+
+  // Guest requests are not account requests: no auth token or debug logging of PINs/selfies.
+  static final Dio _public = Dio(
+    BaseOptions(
+      baseUrl: DioHelper.baseUrl,
+      connectTimeout: const Duration(seconds: 20),
+      sendTimeout: const Duration(seconds: 60),
+      receiveTimeout: const Duration(seconds: 150),
+    ),
+  );
 
   /// Must match the backend's MOBILE_APP_KEY (same built-in default).
   static const _defaultAppKey = 'gallerista-app-7f3c9b21e4d84a6c';
@@ -114,28 +138,71 @@ class PublicGalleryApi {
     String? pin,
     String? email,
     String? setId,
+    String? ownerPreviewId,
   }) async {
     try {
-      final res = await DioHelper.dio.get(
-        '/public/collections/${Uri.encodeComponent(link.slug)}',
-        queryParameters: _query(link, pin: pin, email: email, setId: setId),
-        options: _options(link),
-      );
+      final res = ownerPreviewId != null
+          ? await DioHelper.dio.get(
+              '/collections/$ownerPreviewId/owner-preview',
+              queryParameters: {
+                'limit': pageSize,
+                'offset': 0,
+                'setId': ?setId,
+              },
+            )
+          : await _public.get(
+              '/public/collections/${Uri.encodeComponent(link.slug)}',
+              queryParameters: _query(
+                link,
+                pin: pin,
+                email: email,
+                setId: setId,
+              ),
+              options: _options(link),
+            );
       final data = Map<String, dynamic>.from((res.data as Map)['data'] as Map);
-      final access = (data['settings'] is Map
-              ? (data['settings'] as Map)['access']
-              : null) as Map? ??
+      final access =
+          (data['settings'] is Map ? (data['settings'] as Map)['access'] : null)
+              as Map? ??
           const {};
-      final page = data['imagesPage'] is Map
-          ? ImagesPage.fromJson(Map<String, dynamic>.from(data['imagesPage'] as Map))
+      var page = data['imagesPage'] is Map
+          ? ImagesPage.fromJson(
+              Map<String, dynamic>.from(data['imagesPage'] as Map),
+            )
           : null;
+      // Protected drafts can have an empty public preview payload.
+      // Only the authenticated owner can use the existing owner image listing.
+      if (ownerPreviewId != null && (page?.items.isEmpty ?? true)) {
+        page = await images(
+          link,
+          offset: 0,
+          ownerPreviewId: ownerPreviewId,
+          setId:
+              setId ??
+              Collection.fromJson(data).sets.firstOrNull?.id ??
+              'highlights',
+        );
+      }
       return PublicGallery(
         collection: Collection.fromJson(data),
-        images: page?.items ?? const [],
+        images:
+            page?.items ??
+            (data['images'] is List
+                ? (data['images'] as List)
+                      .whereType<Map>()
+                      .map(
+                        (row) => CollectionImage.fromJson(
+                          Map<String, dynamic>.from(row),
+                        ),
+                      )
+                      .toList()
+                : const []),
         hasMore: page?.hasMore ?? false,
-        pinRequired: access['pinRequired'] == true && access['pinAuthorized'] != true,
+        pinRequired:
+            access['pinRequired'] == true && access['pinAuthorized'] != true,
         emailRequired:
-            access['emailRequired'] == true && access['emailAuthorized'] != true,
+            access['emailRequired'] == true &&
+            access['emailAuthorized'] != true,
         raw: data,
       );
     } on DioException catch (e) {
@@ -150,21 +217,32 @@ class PublicGalleryApi {
     String? pin,
     String? email,
     String? setId,
+    String? ownerPreviewId,
   }) async {
     try {
-      final res = await DioHelper.dio.get(
-        '/public/collections/${Uri.encodeComponent(link.slug)}/images',
-        queryParameters: _query(
-          link,
-          pin: pin,
-          email: email,
-          setId: setId,
-          offset: offset,
-        ),
-        options: _options(link),
-      );
+      final res = ownerPreviewId != null
+          ? await DioHelper.dio.get(
+              '/collections/$ownerPreviewId/images',
+              queryParameters: {
+                'limit': pageSize,
+                'offset': offset,
+                'setId': ?setId,
+              },
+            )
+          : await _public.get(
+              '/public/collections/${Uri.encodeComponent(link.slug)}/images',
+              queryParameters: _query(
+                link,
+                pin: pin,
+                email: email,
+                setId: setId,
+                offset: offset,
+              ),
+              options: _options(link),
+            );
       final data = (res.data as Map)['data'];
-      final page = data is Map && data['items'] == null && data['imagesPage'] is Map
+      final page =
+          data is Map && data['items'] == null && data['imagesPage'] is Map
           ? data['imagesPage']
           : data;
       return ImagesPage.fromJson(
@@ -175,6 +253,92 @@ class PublicGalleryApi {
       rethrow;
     }
   }
+
+  static Map<String, dynamic> _data(Response<dynamic> response) =>
+      galleryMap(galleryMap(response.data)['data']);
+
+  static Future<Map<String, dynamic>> action(
+    GalleryLink link,
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final result = await _public.post(
+      '/public/collections/${Uri.encodeComponent(link.slug)}/$path',
+      data: body,
+      queryParameters: {'siteSlug': link.site},
+      options: _options(link),
+    );
+    return _data(result);
+  }
+
+  static Future<Map<String, dynamic>> storeCatalog(GalleryLink link) async =>
+      _data(
+        await _public.get(
+          '/public/collections/${Uri.encodeComponent(link.slug)}/store',
+          queryParameters: {'siteSlug': link.site, 'catalogOnly': '1'},
+          options: _options(link),
+        ),
+      );
+
+  static Future<Map<String, dynamic>> verifyStorePayment(
+    String provider,
+    String paymentId,
+  ) async {
+    final id = Uri.encodeComponent(paymentId);
+    return _data(
+      provider == 'paypal'
+          ? await _public.post(
+              '/public/collections/store/paypal-order/$id/capture',
+            )
+          : await _public.get('/public/collections/store/checkout-session/$id'),
+    );
+  }
+
+  static Future<Map<String, dynamic>> ownerDownload(
+    String collectionId,
+    String imageId,
+  ) async => _data(
+    await DioHelper.dio.get(
+      '/collections/$collectionId/images/$imageId/original-download',
+    ),
+  );
+
+  static Future<Map<String, dynamic>> faceList(
+    GalleryLink link,
+    String collectionId, {
+    String? cursor,
+  }) async => _data(
+    await _public.get(
+      '/public/face-search/$collectionId/faces',
+      queryParameters: {'cursor': ?cursor},
+      options: _options(link),
+    ),
+  );
+
+  static Future<Map<String, dynamic>> findMe(
+    GalleryLink link,
+    String collectionId,
+    String path,
+  ) async => _data(
+    await _public.post(
+      '/public/face-search/$collectionId',
+      options: _options(link),
+      data: FormData.fromMap({'file': await MultipartFile.fromFile(path)}),
+    ),
+  );
+
+  static Future<Map<String, dynamic>> findFace(
+    GalleryLink link,
+    String collectionId,
+    String faceId,
+    String reference,
+  ) async => _data(
+    await _public.get(
+      '/public/face-search/$collectionId/faces/${Uri.encodeComponent(faceId)}',
+      queryParameters: {'reference': reference},
+      options: _options(link),
+    ),
+  );
 
   static bool _isMobileOnly(DioException e) {
     final body = e.response?.data;

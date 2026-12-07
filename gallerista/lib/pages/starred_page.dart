@@ -189,7 +189,7 @@ class _GalleryTile extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 AppNetworkImage(
-                  url: collection.coverUrl,
+                  url: collection.coverGridUrl,
                   placeholderColor: const Color(0xFFF3F3F3),
                   memCacheWidth: 500,
                 ),

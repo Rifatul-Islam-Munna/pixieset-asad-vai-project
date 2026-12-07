@@ -48,7 +48,7 @@ class GalleryGridCard extends StatelessWidget {
                   child: Hero(
                     tag: 'cover-${collection.id}',
                     child: AppNetworkImage(
-                      url: collection.coverUrl,
+                      url: collection.coverGridUrl,
                       memCacheWidth: (width * dpr).round(),
                     ),
                   ),
@@ -120,7 +120,7 @@ class GalleryListTile extends StatelessWidget {
               child: AspectRatio(
                 aspectRatio: 1.35,
                 child: AppNetworkImage(
-                  url: collection.coverUrl,
+                  url: collection.coverGridUrl,
                   placeholderColor: const Color(0xFFF2F2F2),
                   memCacheWidth: 360,
                 ),

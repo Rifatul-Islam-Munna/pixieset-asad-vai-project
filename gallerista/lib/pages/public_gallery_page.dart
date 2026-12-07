@@ -1,6 +1,20 @@
+import 'package:gallerista/gallery/gallery_store.dart';
+import 'package:gallerista/pages/galleries/gallery_store_page.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:gallerista/core/utils/app_network_image.dart' show formatDate;
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:gallerista/core/utils/share_origin.dart';
+import 'package:gallerista/gallery/public_gallery_features.dart';
+import 'package:gallerista/gallery/gallery_download_files.dart';
+import 'package:gallerista/pages/galleries/gallery_faces_sheet.dart';
+import 'package:gallerista/pages/galleries/public_photo_viewer.dart';
 import 'package:flutter/material.dart';
 import 'package:gallerista/core/network/api_error.dart';
-import 'package:gallerista/core/utils/app_network_image.dart';
 import 'package:gallerista/core/utils/app_toast.dart';
 import 'package:gallerista/core/utils/screen_guard.dart';
 import 'package:gallerista/gallery/collection_models.dart';
@@ -9,7 +23,6 @@ import 'package:gallerista/gallery/public_gallery_api.dart';
 import 'package:gallerista/gallery/scan_history.dart';
 import 'package:gallerista/pages/auth/auth_widgets.dart';
 import 'package:gallerista/pages/galleries/cover_preview.dart';
-import 'package:gallerista/pages/galleries/photo_viewer_page.dart';
 import 'package:gallerista/pages/library_page.dart';
 import 'package:gallerista/theme/app_theme.dart';
 import 'package:image_picker/image_picker.dart';
@@ -184,8 +197,10 @@ class _ScanGalleryPageState extends State<ScanGalleryPage> {
                   ),
                   TextButton(
                     onPressed: _enterLink,
-                    child: const Text('Enter link instead',
-                        style: TextStyle(color: AppColors.galleryLavender)),
+                    child: const Text(
+                      'Enter link instead',
+                      style: TextStyle(color: AppColors.galleryLavender),
+                    ),
                   ),
                 ],
               ),
@@ -202,10 +217,9 @@ class _ScanGalleryPageState extends State<ScanGalleryPage> {
 /// A gallery as the client sees it: cover, sets, photo grid and viewer.
 /// Handles PIN / email access and "Mobile only" galleries.
 class PublicGalleryPage extends StatefulWidget {
-  const PublicGalleryPage({super.key, required this.link});
-
+  const PublicGalleryPage({super.key, required this.link, this.ownerPreviewId});
   final GalleryLink link;
-
+  final String? ownerPreviewId;
   @override
   State<PublicGalleryPage> createState() => _PublicGalleryPageState();
 }
@@ -215,35 +229,74 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
   final _images = <CollectionImage>[];
   final _scroll = ScrollController();
   final _accessInput = TextEditingController();
-  String? _pin;
-  String? _email;
-  String? _setId;
-  var _hasMore = false;
-  var _loading = true;
-  var _loadingMore = false;
-  var _blocked = false;
-  String? _error;
+  final _favoriteIds = ValueNotifier<Set<String>>({});
+  String? _pin, _email, _setId, _favoriteEmail, _downloadEmail, _downloadPin;
+  List<CollectionImage>? _faceResults, _favoriteResults;
+  String? _faceNotice, _error, _pageError;
+  bool _hasMore = false,
+      _loading = true,
+      _loadingMore = false,
+      _blocked = false;
+  bool _faceBusy = false, _favoriteBusy = false, _downloadBusy = false;
+  int _generation = 0, _offset = 0;
+  Future<List<CollectionImage>>? _pageInFlight;
+  bool _viewerOpen = false;
+  GalleryStoreSession? _storeSession;
+  final _hideRequested = <String>{};
+  bool _hideBusy = false, _printFavoritesBusy = false;
+
+  bool get _filtered => _faceResults != null || _favoriteResults != null;
+  List<CollectionImage> get _visible {
+    if (_favoriteResults != null)
+      return _favoriteResults!
+          .where((p) => _favoriteIds.value.contains(p.id))
+          .toList();
+    if (_faceResults != null)
+      return _setId == null || _setId == '__all__'
+          ? _faceResults!
+          : _faceResults!
+                .where((p) => (p.setId ?? 'highlights') == _setId)
+                .toList();
+    return _images;
+  }
 
   @override
   void initState() {
     super.initState();
     _scroll.addListener(() {
-      if (_scroll.position.extentAfter < 800) _loadMore();
+      if (!_viewerOpen &&
+          _scroll.hasClients &&
+          _scroll.position.extentAfter < 650)
+        unawaited(_loadMore());
     });
     _load();
   }
 
   @override
   void dispose() {
+    _generation++;
     _scroll.dispose();
     _accessInput.dispose();
+    _favoriteIds.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
+    if (_faceBusy || _favoriteBusy) return;
+    final generation = ++_generation;
+    _pageInFlight = null;
     setState(() {
       _loading = true;
+      _loadingMore = false;
+      _blocked = false;
       _error = null;
+      _pageError = null;
+      _faceResults = null;
+      _favoriteResults = null;
+      _faceNotice = null;
+      _images.clear();
+      _offset = 0;
+      _hasMore = false;
     });
     try {
       final gallery = await PublicGalleryApi.load(
@@ -251,73 +304,925 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
         pin: _pin,
         email: _email,
         setId: _setId,
+        ownerPreviewId: widget.ownerPreviewId,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _gallery = gallery;
-        _images
-          ..clear()
-          ..addAll(gallery.images);
+        _images.addAll(gallery.images);
+        _offset = gallery.images.length;
         _hasMore = gallery.hasMore;
-        _setId ??= gallery.collection.sets.isEmpty
-            ? null
-            : gallery.collection.sets.first.id;
+        _setId ??= gallery.collection.sets.firstOrNull?.id ?? 'highlights';
       });
-      // Only galleries that actually opened go into "Recently scanned".
-      if (!gallery.locked) ScanHistory.record(widget.link, gallery.collection);
+      if (!gallery.locked && !gallery.ownerPreview) {
+        unawaited(ScanHistory.record(widget.link, gallery.collection));
+        unawaited(_restoreFavorites(gallery.collection.id, generation));
+      }
     } on MobileOnlyException {
-      if (mounted) setState(() => _blocked = true);
+      if (mounted && generation == _generation)
+        setState(() {
+          _blocked = true;
+          _gallery = null;
+        });
     } catch (e) {
-      if (mounted) setState(() => _error = ApiError.message(e));
+      if (mounted && generation == _generation)
+        setState(() {
+          _error = _message(e);
+          _gallery = null;
+        });
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _generation)
+        setState(() => _loading = false);
     }
   }
 
-  Future<void> _loadMore() async {
-    if (_loadingMore || !_hasMore || _gallery == null) return;
-    setState(() => _loadingMore = true);
+  Future<List<CollectionImage>> _loadMore() {
+    if (_pageInFlight != null) return _pageInFlight!;
+    late final Future<List<CollectionImage>> request;
+    request = _loadMorePage().whenComplete(() {
+      if (identical(_pageInFlight, request)) _pageInFlight = null;
+    });
+    return _pageInFlight = request;
+  }
+
+  Future<List<CollectionImage>> _loadMorePage() async {
+    if (_loading ||
+        _loadingMore ||
+        !_hasMore ||
+        _filtered ||
+        _gallery?.locked != false)
+      return [];
+    final generation = _generation;
+    setState(() {
+      _loadingMore = true;
+      _pageError = null;
+    });
     try {
       final page = await PublicGalleryApi.images(
         widget.link,
-        offset: _images.length,
+        offset: _offset,
         pin: _pin,
         email: _email,
         setId: _setId,
+        ownerPreviewId: widget.ownerPreviewId,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return [];
+      final seen = _images.map((p) => p.id).toSet();
+      final next = page.items.where((p) => seen.add(p.id)).toList();
       setState(() {
-        _images.addAll(page.items);
+        _images.addAll(next);
+        _offset += page.items.length;
         _hasMore = page.hasMore && page.items.isNotEmpty;
       });
+      return next;
     } catch (e) {
-      if (mounted) setState(() => _hasMore = false);
+      if (mounted && generation == _generation)
+        setState(() => _pageError = _message(e));
+      return [];
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && generation == _generation)
+        setState(() => _loadingMore = false);
     }
   }
 
   void _selectSet(String id) {
-    if (id == _setId) return;
+    if (_faceBusy ||
+        _favoriteBusy ||
+        _loading ||
+        (id == _setId && _favoriteResults == null))
+      return;
     _setId = id;
+    if (_faceResults != null) {
+      setState(() {});
+      return;
+    }
     _load();
+  }
+
+  String _message(Object e) => galleryActionError(e, ApiError.message(e));
+
+  Future<String?> _prompt(
+    String title,
+    String label, {
+    bool pin = false,
+  }) async {
+    final controller = TextEditingController();
+    String? error;
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            obscureText: pin,
+            keyboardType: pin
+                ? TextInputType.number
+                : TextInputType.emailAddress,
+            decoration: InputDecoration(labelText: label, errorText: error),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final text = controller.text.trim();
+                if (pin
+                    ? text.isEmpty
+                    : !RegExp(r'^\S+@\S+\.\S+$').hasMatch(text)) {
+                  update(
+                    () => error = pin
+                        ? 'Enter the download PIN'
+                        : 'Enter a valid email address',
+                  );
+                  return;
+                }
+                Navigator.pop(dialogContext, text);
+              },
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    return value;
+  }
+
+  Future<void> _share([CollectionImage? photo]) async {
+    if (_gallery?.features.share != true) return;
+    var url = GalleryLink.build(
+      dotenv.get('WEB_URL', fallback: 'https://gallerista.app').trim(),
+      widget.link.site,
+      widget.link.slug,
+      key: widget.link.key,
+    );
+    // Preserve the mobile-only key rather than replacing its fragment.
+    if (photo != null && widget.link.key == null) {
+      url = '$url#photo-' + Uri.encodeComponent(photo.id);
+    }
+    await SharePlus.instance.share(
+      ShareParams(
+        text: '${_gallery!.collection.name}\n$url',
+        sharePositionOrigin: shareOrigin(context),
+      ),
+    );
+  }
+
+  String _favoriteKey(String id, String email) =>
+      'public_favorites:$id:${email.toLowerCase()}';
+  Future<void> _restoreFavorites(String id, int generation) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final email =
+          _email ??
+          _favoriteEmail ??
+          prefs.getString('public_favorite_email:$id');
+      if (!mounted ||
+          generation != _generation ||
+          email == null ||
+          _favoriteBusy)
+        return;
+      final ids = prefs.getStringList(_favoriteKey(id, email)) ?? [];
+      setState(() {
+        _favoriteEmail = email;
+        _favoriteIds.value = ids.toSet();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _favorite(CollectionImage photo) async {
+    final gallery = _gallery;
+    if (gallery == null ||
+        gallery.locked ||
+        !gallery.features.favorites ||
+        _favoriteBusy)
+      return;
+    setState(() => _favoriteBusy = true);
+    try {
+      final email =
+          _email ??
+          _favoriteEmail ??
+          await _prompt('Save your favorites', 'Email address');
+      if (email == null || !mounted) return;
+      final clean = email.trim().toLowerCase();
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final current = _favoriteEmail == clean
+          ? <String>{..._favoriteIds.value}
+          : (prefs.getStringList(_favoriteKey(gallery.collection.id, clean)) ??
+                    [])
+                .toSet();
+      final max =
+          int.tryParse('${gallery.features.favorite['maxFavorites']}') ?? 0;
+      if (!current.contains(photo.id) && max > 0 && current.length >= max) {
+        AppToast.error('Favorite limit reached ($max)');
+        return;
+      }
+      final result = await PublicGalleryApi.action(
+        widget.link,
+        'image-favorites/${Uri.encodeComponent(photo.id)}',
+        {'email': clean},
+      );
+      if (!mounted) return;
+      if (result['favorited'] == true) {
+        current.add(photo.id);
+      } else {
+        current.remove(photo.id);
+      }
+      setState(() {
+        _favoriteEmail = clean;
+        _favoriteIds.value = current;
+      });
+      await prefs.setString(
+        'public_favorite_email:${gallery.collection.id}',
+        clean,
+      );
+      await prefs.setStringList(
+        _favoriteKey(gallery.collection.id, clean),
+        current.toList(),
+      );
+      AppToast.success(
+        result['favorited'] == true
+            ? 'Added to favorites'
+            : 'Removed from favorites',
+      );
+    } catch (e) {
+      if (mounted) AppToast.error(_message(e));
+    } finally {
+      if (mounted) setState(() => _favoriteBusy = false);
+    }
+  }
+
+  Future<void> _showFavorites() async {
+    if (_favoriteBusy || _faceBusy || _gallery?.features.favorites != true)
+      return;
+    final ids = <String>{..._favoriteIds.value};
+    final generation = _generation;
+    setState(() {
+      _favoriteBusy = true;
+      _favoriteResults = [];
+      _faceResults = null;
+      _faceNotice = null;
+    });
+    try {
+      final known = <String, CollectionImage>{
+        for (final p in _images)
+          if (ids.contains(p.id)) p.id: p,
+      };
+      int offset = 0;
+      // Request only on demand; preserve access checks for every page.
+      while (known.length < ids.length &&
+          mounted &&
+          generation == _generation) {
+        final page = await PublicGalleryApi.images(
+          widget.link,
+          offset: offset,
+          pin: _pin,
+          email: _email,
+          setId: '__all__',
+        );
+        if (!mounted || generation != _generation) return;
+        for (final p in page.items) {
+          if (ids.contains(p.id)) known[p.id] = p;
+        }
+        offset += page.items.length;
+        if (!page.hasMore || page.items.isEmpty) break;
+      }
+      if (mounted && generation == _generation)
+        setState(() => _favoriteResults = known.values.toList());
+    } catch (e) {
+      if (mounted) AppToast.error(_message(e));
+    } finally {
+      if (mounted) setState(() => _favoriteBusy = false);
+    }
+  }
+
+  Future<void> _findMe() async {
+    if (_faceBusy || _favoriteBusy || _gallery?.features.faceSearch != true)
+      return;
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(18),
+              child: Text(
+                'Find me',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20),
+              child: Text(
+                'Use a clear photo of yourself to find matching pictures in this gallery.',
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take a selfie'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose a photo'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    try {
+      final photo = await ImagePicker().pickImage(
+        source: source,
+        preferredCameraDevice: CameraDevice.front,
+        maxWidth: 1800,
+        maxHeight: 1800,
+        imageQuality: 90,
+      );
+      if (photo == null || !mounted) return;
+      await _search(
+        () => PublicGalleryApi.findMe(
+          widget.link,
+          _gallery!.collection.id,
+          photo.path,
+        ),
+      );
+    } catch (e) {
+      if (mounted) AppToast.error(_message(e));
+    }
+  }
+
+  Future<void> _chooseFace() async {
+    final gallery = _gallery;
+    if (_faceBusy ||
+        _favoriteBusy ||
+        gallery == null ||
+        !gallery.features.faces)
+      return;
+    final face = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => GalleryFacesSheet(
+        link: widget.link,
+        collectionId: gallery.collection.id,
+      ),
+    );
+    if (face == null || !mounted) return;
+    await _search(
+      () => PublicGalleryApi.findFace(
+        widget.link,
+        gallery.collection.id,
+        face['id'] as String,
+        face['reference'] as String,
+      ),
+    );
+  }
+
+  Future<void> _search(Future<Map<String, dynamic>> Function() action) async {
+    if (_faceBusy || _gallery?.locked != false) return;
+    final generation = ++_generation;
+    final id = _gallery!.collection.id;
+    setState(() {
+      _faceBusy = true;
+      _loadingMore = false;
+      _faceResults = [];
+      _favoriteResults = null;
+      _setId = '__all__';
+      _faceNotice = null;
+    });
+    try {
+      final data = await action();
+      final rows = verifiedFaceImages(data, id);
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _faceResults = rows;
+        _faceNotice = data['truncated'] == true
+            ? 'The search reached its configured result limit.'
+            : null;
+      });
+    } catch (e) {
+      if (mounted && generation == _generation)
+        setState(() => _faceNotice = _message(e));
+    } finally {
+      if (mounted && generation == _generation)
+        setState(() => _faceBusy = false);
+    }
+  }
+
+  Future<void> _chooseDownload() async {
+    if (_gallery?.features.bulk != true || _downloadBusy) return;
+    final scope = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(18),
+              child: Text(
+                'Download photos',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.collections_outlined),
+              title: const Text('Entire gallery'),
+              onTap: () => Navigator.pop(context, 'all'),
+            ),
+            if (_setId != null && _setId != '__all__')
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: const Text('Current set'),
+                onTap: () => Navigator.pop(context, 'set'),
+              ),
+            if (_favoriteIds.value.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.star_outline),
+                title: Text('Favorites (${_favoriteIds.value.length})'),
+                onTap: () => Navigator.pop(context, 'favorites'),
+              ),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('A download link will also be sent to your email.'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (scope != null && mounted) await _download(scope);
+  }
+
+  Future<void> _download(String scope, [CollectionImage? photo]) async {
+    final gallery = _gallery;
+    if (gallery == null || gallery.locked || _downloadBusy) return;
+    final features = gallery.features;
+    if (scope == 'single'
+        ? photo == null || !features.canDownload(photo)
+        : !features.bulk)
+      return;
+    setState(() => _downloadBusy = true);
+    String? readyLink;
+    try {
+      String? email = _email ?? _downloadEmail ?? _favoriteEmail;
+      if (features.requiresDownloadEmail(scope) &&
+          (email == null || !email.contains('@'))) {
+        email = await _prompt('Download photos', 'Email address');
+        if (email == null || !mounted) return;
+        _downloadEmail = email;
+      }
+      if (features.downloadPin &&
+          (_downloadPin == null || _downloadPin!.isEmpty)) {
+        final entered = await _prompt(
+          'Unlock downloads',
+          'Download PIN',
+          pin: true,
+        );
+        if (entered == null || !mounted) return;
+        _downloadPin = entered;
+      }
+      final data = gallery.ownerPreview && photo != null
+          ? await PublicGalleryApi.ownerDownload(
+              gallery.collection.id,
+              photo.id,
+            )
+          : await PublicGalleryApi.action(widget.link, 'download-request', {
+              'scope': scope,
+              if (email != null) 'email': email,
+              if (_pin != null) 'pin': _pin,
+              if (_downloadPin != null) 'downloadPin': _downloadPin,
+              if (scope == 'single') 'imageIds': [photo!.id],
+              if (scope == 'set') 'setId': _setId,
+              if (scope == 'favorites') 'imageIds': _favoriteIds.value.toList(),
+            });
+      if (!mounted) return;
+      readyLink = (data['downloadUrl'] ?? data['url'])?.toString();
+      if (readyLink == null || readyLink.isEmpty)
+        throw const FormatException(
+          'The server did not return a download link.',
+        );
+      final isArchive =
+          scope != 'single' ||
+          (!gallery.ownerPreview && data['directDownload'] != true);
+      final url = isArchive
+          ? GalleryDownloadFiles.archiveUrl(readyLink)
+          : readyLink;
+      final filename = isArchive
+          ? '${gallery.collection.name}.zip'
+          : (data['filename'] ?? data['name'] ?? photo!.displayName).toString();
+      String? downloadError;
+      final file = await showDialog<File>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => GalleryDownloadDialog(
+          url: url,
+          filename: filename,
+          onFailure: (message) => downloadError = message,
+        ),
+      );
+      if (!mounted) return;
+      if (downloadError != null) throw FormatException(downloadError!);
+      if (file == null) return;
+      if (!isArchive &&
+          await GalleryDownloadFiles.saveMedia(
+            file,
+            video: photo?.isVideo == true,
+          )) {
+        AppToast.success('Saved to your photo library');
+      } else if (mounted) {
+        await GalleryDownloadFiles.exportFile(context, file);
+      }
+      if (isArchive && mounted)
+        AppToast.success(
+          data['emailStatus'] == 'sent'
+              ? 'Download ready. Link also sent by email.'
+              : 'Download ready.',
+        );
+    } catch (e) {
+      if (!mounted) return;
+      if (_message(e).toLowerCase().contains('pin')) _downloadPin = null;
+      AppToast.error(_message(e));
+      if (scope != 'single' && readyLink != null) {
+        final link = readyLink;
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Your download link is ready'),
+            content: const Text(
+              'The file could not be saved. Copy the same authorized download link to retry later.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: link));
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  AppToast.success('Link copied');
+                },
+                child: const Text('Copy link'),
+              ),
+            ],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _downloadBusy = false);
+    }
+  }
+
+  GalleryStoreSession _session(PublicGallery gallery) {
+    if (_storeSession?.collectionId != gallery.collection.id) {
+      _storeSession = GalleryStoreSession(
+        link: widget.link,
+        collectionId: gallery.collection.id,
+      );
+    }
+    return _storeSession!;
+  }
+
+  Future<void> _openStore({CollectionImage? photo, bool cart = false}) async {
+    final gallery = _gallery;
+    if (gallery == null || gallery.locked || !gallery.features.paidStore)
+      return;
+    if (photo != null && !gallery.features.buyPhoto) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProtectedScreen(
+          child: GalleryStorePage(
+            session: _session(gallery),
+            collection: gallery.collection,
+            photo: photo,
+            email: _email,
+            pin: _pin,
+            openCart: cart,
+          ),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _printRequest(CollectionImage photo) async {
+    final gallery = _gallery;
+    if (gallery == null ||
+        gallery.locked ||
+        !gallery.features.printRequests ||
+        photo.isVideo)
+      return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProtectedScreen(
+          child: FreePrintRequestPage(
+            session: _session(gallery),
+            photo: photo,
+            email: _email ?? _favoriteEmail,
+          ),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _requestHide(CollectionImage photo) async {
+    final gallery = _gallery;
+    if (gallery == null || gallery.locked || gallery.ownerPreview || _hideBusy)
+      return;
+    setState(() => _hideBusy = true);
+    try {
+      final email =
+          _email ??
+          _favoriteEmail ??
+          await _prompt('Request photo privacy', 'Email address');
+      if (email == null || !mounted) return;
+      final data = await PublicGalleryApi.action(
+        widget.link,
+        'private-images/${Uri.encodeComponent(photo.id)}',
+        {'email': email},
+      );
+      if (!mounted) return;
+      setState(() {
+        if (data['requested'] == true) {
+          _hideRequested.add(photo.id);
+        } else {
+          _hideRequested.remove(photo.id);
+        }
+      });
+      AppToast.success(
+        data['requested'] == true
+            ? 'Hide request sent to the photographer'
+            : 'Hide request cancelled',
+      );
+    } catch (e) {
+      if (mounted) AppToast.error(_message(e));
+    } finally {
+      if (mounted) setState(() => _hideBusy = false);
+    }
+  }
+
+  Future<void> _sendFavoritesToPrintShop() async {
+    final gallery = _gallery;
+    if (gallery == null ||
+        gallery.locked ||
+        gallery.ownerPreview ||
+        gallery.features.favorite['autoShareToPrintShop'] != true ||
+        _favoriteIds.value.isEmpty ||
+        _printFavoritesBusy)
+      return;
+    setState(() => _printFavoritesBusy = true);
+    try {
+      final email =
+          _email ??
+          _favoriteEmail ??
+          await _prompt('Send favorites to print shop', 'Email address');
+      if (email == null || !mounted) return;
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Send favorite selection?'),
+          content: Text(
+            'Send ${_favoriteIds.value.length} selected photos to the configured print shop.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Send'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+      final data = await PublicGalleryApi.action(
+        widget.link,
+        'favorite-submission',
+        {'email': email, 'imageIds': _favoriteIds.value.toList()},
+      );
+      if (!mounted) return;
+      if (data['sent'] == true) {
+        AppToast.success('Favorite selection sent to print shop');
+      } else {
+        AppToast.error('The selection could not be sent.');
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(_message(e));
+    } finally {
+      if (mounted) setState(() => _printFavoritesBusy = false);
+    }
+  }
+
+  Future<void> _viewer(int index, {bool slideshow = false}) async {
+    if (_viewerOpen) return;
+    _viewerOpen = true;
+    try {
+      await _pageInFlight;
+      if (!mounted) return;
+      final photos = _visible;
+      if (photos.isEmpty || index >= photos.length) return;
+      final features = _gallery!.features;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ProtectedScreen(
+            child: PublicPhotoViewer(
+              images: List.of(photos),
+              initialIndex: index,
+              favoriteIds: _favoriteIds,
+              onFavorite: features.favorites ? _favorite : null,
+              onDownload: (p) => _download('single', p),
+              canDownload: features.canDownload,
+              onShare: features.share ? _share : null,
+              onBuy: features.buyPhoto ? (p) => _openStore(photo: p) : null,
+              onPrintRequest: features.printRequests ? _printRequest : null,
+              onHide: !(_gallery?.ownerPreview ?? true) ? _requestHide : null,
+              hideRequested: _hideRequested,
+              loadNext: !_filtered && _hasMore
+                  ? () async {
+                      final rows = await _loadMore();
+                      if (_pageError != null)
+                        throw FormatException(_pageError!);
+                      return rows;
+                    }
+                  : null,
+              slideDelay: slideshow ? features.slideshowDelay : null,
+              loop: features.slideshowLoop,
+            ),
+          ),
+        ),
+      );
+    } finally {
+      _viewerOpen = false;
+    }
+  }
+
+  void _scrollToPhotos() {
+    if (!_scroll.hasClients) return;
+    _scroll.animateTo(
+      (MediaQuery.sizeOf(context).height * .62)
+          .clamp(0.0, _scroll.position.maxScrollExtent)
+          .toDouble(),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Widget _action(IconData icon, String label, VoidCallback? onTap) =>
+      OutlinedButton.icon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 18),
+        label: Text(label),
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          minimumSize: const Size(0, 44),
+        ),
+      );
+
+  Widget _toolbar(PublicGallery gallery) {
+    final features = gallery.features;
+    final busy = _faceBusy || _favoriteBusy || _loading;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (gallery.ownerPreview)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: Text(
+                'Owner preview - draft is not published.',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (features.storeNav)
+                _action(
+                  Icons.storefront_outlined,
+                  'Print Store',
+                  busy ? null : () => _openStore(),
+                ),
+              if (features.paidStore)
+                _action(
+                  Icons.shopping_bag_outlined,
+                  'Cart (${_storeSession?.count ?? 0})',
+                  busy ? null : () => _openStore(cart: true),
+                ),
+              if (features.faceSearch)
+                _action(
+                  Icons.face_retouching_natural,
+                  _faceBusy ? 'Searching...' : 'Find me',
+                  busy ? null : _findMe,
+                ),
+              if (features.faces)
+                _action(
+                  Icons.people_outline,
+                  'Faces',
+                  busy ? null : _chooseFace,
+                ),
+              if (features.favorites)
+                _action(
+                  Icons.star_border,
+                  'Favorites (${_favoriteIds.value.length})',
+                  busy ? null : _showFavorites,
+                ),
+              if (features.bulk)
+                _action(
+                  Icons.download,
+                  _downloadBusy ? 'Downloading...' : 'Download',
+                  _downloadBusy || _loading ? null : _chooseDownload,
+                ),
+              if (features.share)
+                _action(Icons.share_outlined, 'Share', _share),
+              if (features.slideshow)
+                _action(
+                  Icons.play_arrow,
+                  'Slideshow',
+                  _visible.isEmpty ? null : () => _viewer(0, slideshow: true),
+                ),
+              if (_filtered)
+                _action(
+                  Icons.clear,
+                  'Show all',
+                  busy
+                      ? null
+                      : () {
+                          _setId = '__all__';
+                          _load();
+                        },
+                ),
+            ],
+          ),
+          if (_favoriteResults != null &&
+              features.favorite['autoShareToPrintShop'] == true &&
+              _favoriteIds.value.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: _action(
+                Icons.print_outlined,
+                _printFavoritesBusy
+                    ? 'Sending...'
+                    : 'Send favorites to print shop',
+                _printFavoritesBusy ? null : _sendFavoritesToPrintShop,
+              ),
+            ),
+          if (features.galleryAssist)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text(
+                'Tap a photo to view it, or use the gallery tools to find, share, favorite, download or order photos when available.',
+              ),
+            ),
+          if (_faceBusy || _favoriteBusy)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          if (_filtered)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                _faceResults != null
+                    ? '${_visible.length} matching photos'
+                    : '${_visible.length} favorite photos',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          if (_faceNotice != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_faceNotice!),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) =>
       ProtectedScreen(child: _content(context));
-
   Widget _content(BuildContext context) {
-    final gallery = _gallery;
-    if (_blocked) {
+    if (_blocked)
       return const _Message(
         icon: Icons.phonelink_lock_outlined,
-        title: 'This gallery couldn’t be opened',
-        text: 'This gallery is mobile only. Update the Gallerista app to '
-            'the latest version and scan the QR code again.',
+        title: 'This gallery could not be opened',
+        text:
+            'This gallery is mobile only. Update the Gallerista app and scan the QR code again.',
       );
-    }
-    if (gallery == null) {
+    final gallery = _gallery;
+    if (gallery == null)
       return _loading
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _Message(
@@ -326,61 +1231,98 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
               text: _error ?? 'The gallery could not be opened.',
               onRetry: _load,
             );
-    }
     if (gallery.locked) return _accessGate(gallery);
-
-    final c = gallery.collection;
+    final c = gallery.collection, photos = _visible;
     final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 900 ? 5 : width >= 600 ? 4 : 2;
-    final thumbPx = (width / columns * MediaQuery.devicePixelRatioOf(context)).round();
-    final small = '${gallery.design['coverSmallTitle'] ?? ''}';
+    final columns = width >= 900
+        ? 5
+        : width >= 600
+        ? 4
+        : 2;
+    final thumbPx = (width / columns * MediaQuery.devicePixelRatioOf(context))
+        .round();
+    String coverValue(String key, String fallback) {
+      final value = gallery.design[key]?.toString().trim() ?? '';
+      return value.isEmpty || value == 'Avery Studio' ? fallback : value;
+    }
+
     return Scaffold(
-      backgroundColor: GalleryDesign.paletteFor('${gallery.design['color'] ?? 'White'}').$1,
+      backgroundColor: GalleryDesign.paletteFor(
+        '${gallery.design['color'] ?? 'White'}',
+      ).$1,
       body: RefreshIndicator(
         onRefresh: _load,
         child: CustomScrollView(
           controller: _scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverAppBar(
               pinned: true,
               backgroundColor: AppColors.white,
               title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+              actions: [
+                if (gallery.features.share)
+                  IconButton(
+                    tooltip: 'Share gallery',
+                    onPressed: _share,
+                    icon: const Icon(Icons.share_outlined),
+                  ),
+                IconButton(
+                  tooltip: 'View photos',
+                  onPressed: _scrollToPhotos,
+                  icon: const Icon(Icons.photo_library_outlined),
+                ),
+              ],
             ),
             SliverToBoxAdapter(
-              child: SizedBox(
-                height: MediaQuery.sizeOf(context).height * .62,
-                child: CoverPreview(
-                  design: gallery.design,
-                  imageUrl: c.coverUrl,
-                  title: c.name,
-                  smallTitle: small == 'Avery Studio' ? '' : small,
-                  date: formatDate(c.eventDate),
+              child: GestureDetector(
+                onTap: _scrollToPhotos,
+                child: SizedBox(
+                  height: MediaQuery.sizeOf(context).height * .62,
+                  child: CoverPreview(
+                    design: gallery.design,
+                    imageUrl: c.coverUrl,
+                    title: coverValue('coverTitle', c.name),
+                    smallTitle: coverValue(
+                      'coverSmallTitle',
+                      galleryMap(
+                            gallery.raw['branding'],
+                          )['brandText']?.toString() ??
+                          '',
+                    ),
+                    date: coverValue('coverDate', formatDate(c.eventDate)),
+                  ),
                 ),
               ),
             ),
-            if (c.sets.length > 1)
+            SliverToBoxAdapter(child: _toolbar(gallery)),
+            if (c.sets.isNotEmpty && _favoriteResults == null)
               SliverToBoxAdapter(
                 child: SizedBox(
-                  height: 60,
+                  height: 58,
                   child: ListView(
                     scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                     children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: const Text('All photos'),
+                          selected: _setId == '__all__',
+                          onSelected: _loading || _faceBusy
+                              ? null
+                              : (_) => _selectSet('__all__'),
+                        ),
+                      ),
                       for (final s in c.sets)
                         Padding(
-                          padding: const EdgeInsetsDirectional.only(end: 8),
+                          padding: const EdgeInsets.only(right: 8),
                           child: ChoiceChip(
                             label: Text(s.name),
-                            selected: s.id == _setId,
-                            showCheckmark: false,
-                            selectedColor: AppColors.galleryPrimary,
-                            labelStyle: TextStyle(
-                              color: s.id == _setId
-                                  ? AppColors.white
-                                  : AppColors.galleryText,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            onSelected: (_) => _selectSet(s.id),
+                            selected: _setId == s.id,
+                            onSelected: _loading || _faceBusy
+                                ? null
+                                : (_) => _selectSet(s.id),
                           ),
                         ),
                     ],
@@ -388,37 +1330,148 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
                 ),
               ),
             if (_loading)
-              const SliverToBoxAdapter(child: LinearProgressIndicator(minHeight: 2)),
+              const SliverToBoxAdapter(
+                child: LinearProgressIndicator(minHeight: 2),
+              ),
+            if (!_loading && !_faceBusy && !_favoriteBusy && photos.isEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Center(
+                    child: Text(
+                      _faceResults != null
+                          ? 'No matching photos found.'
+                          : _favoriteResults != null
+                          ? 'No saved favorites on this device.'
+                          : 'No photos in this set yet.',
+                    ),
+                  ),
+                ),
+              ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 4, 40),
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 24),
               sliver: SliverGrid.builder(
-                itemCount: _images.length,
+                itemCount: photos.length,
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: columns,
                   crossAxisSpacing: 4,
                   mainAxisSpacing: 4,
                 ),
-                itemBuilder: (_, i) => LibraryTile(
-                  image: _images[i],
-                  memCacheWidth: thumbPx,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ProtectedScreen(
-                        child: PhotoViewerPage(
-                          images: List.of(_images),
-                          initialIndex: i,
+                itemBuilder: (_, i) {
+                  final photo = photos[i];
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      LibraryTile(
+                        image: photo.withStarred(
+                          _favoriteIds.value.contains(photo.id),
                         ),
+                        memCacheWidth: thumbPx,
+                        onTap: () => _viewer(i),
+                        onStar: gallery.features.favorites && !_favoriteBusy
+                            ? () => _favorite(photo)
+                            : null,
                       ),
-                    ),
-                  ),
-                ),
+                      if (!gallery.ownerPreview)
+                        Positioned(
+                          right: 4,
+                          bottom: 4,
+                          child: PopupMenuButton<String>(
+                            tooltip: 'More photo options',
+                            icon: const Icon(
+                              Icons.more_horiz,
+                              color: Colors.white,
+                              shadows: [
+                                Shadow(blurRadius: 5, color: Colors.black),
+                              ],
+                            ),
+                            onSelected: (choice) async {
+                              if (choice == 'buy')
+                                await _openStore(photo: photo);
+                              if (choice == 'print') await _printRequest(photo);
+                              if (choice == 'hide') await _requestHide(photo);
+                              if (choice == 'share') await _share(photo);
+                            },
+                            itemBuilder: (_) => [
+                              if (gallery.features.buyPhoto)
+                                const PopupMenuItem(
+                                  value: 'buy',
+                                  child: ListTile(
+                                    leading: Icon(Icons.shopping_bag_outlined),
+                                    title: Text('Buy photo'),
+                                  ),
+                                ),
+                              if (gallery.features.printRequests &&
+                                  !photo.isVideo)
+                                const PopupMenuItem(
+                                  value: 'print',
+                                  child: ListTile(
+                                    leading: Icon(Icons.print_outlined),
+                                    title: Text('Request prints for free'),
+                                  ),
+                                ),
+                              if (gallery.features.share)
+                                const PopupMenuItem(
+                                  value: 'share',
+                                  child: ListTile(
+                                    leading: Icon(Icons.share_outlined),
+                                    title: Text('Share photo'),
+                                  ),
+                                ),
+                              PopupMenuItem(
+                                value: 'hide',
+                                child: ListTile(
+                                  leading: const Icon(
+                                    Icons.visibility_off_outlined,
+                                  ),
+                                  title: Text(
+                                    _hideRequested.contains(photo.id)
+                                        ? 'Cancel hide request'
+                                        : 'Request hide',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (gallery.features.canDownload(photo))
+                        Positioned(
+                          left: 4,
+                          bottom: 4,
+                          child: IconButton.filled(
+                            tooltip: 'Download photo',
+                            onPressed: _downloadBusy
+                                ? null
+                                : () => _download('single', photo),
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black54,
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: const Icon(Icons.download, size: 20),
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ),
             if (_loadingMore)
               const SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.all(24),
+                  padding: EdgeInsets.all(20),
                   child: Center(child: CircularProgressIndicator()),
+                ),
+              ),
+            if (_pageError != null)
+              SliverToBoxAdapter(
+                child: Column(
+                  children: [
+                    Text(_pageError!),
+                    TextButton(
+                      onPressed: _loadMore,
+                      child: const Text('Retry loading photos'),
+                    ),
+                  ],
                 ),
               ),
           ],
@@ -427,9 +1480,7 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
     );
   }
 
-  /// PIN or email step, same rules as the web gallery.
   Widget _accessGate(PublicGallery gallery) {
-    final controller = _accessInput;
     final isPin = gallery.pinRequired;
     return Scaffold(
       appBar: AppBar(title: Text(gallery.collection.name)),
@@ -437,8 +1488,11 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
         padding: const EdgeInsets.all(24),
         children: [
           const SizedBox(height: 24),
-          Icon(isPin ? Icons.lock_outline_rounded : Icons.mail_outline_rounded,
-              size: 44, color: AppColors.galleryPurple),
+          Icon(
+            isPin ? Icons.lock_outline : Icons.mail_outline,
+            size: 44,
+            color: AppColors.galleryPurple,
+          ),
           const SizedBox(height: 16),
           Text(
             isPin ? 'Enter the gallery PIN' : 'Enter your email to view',
@@ -448,9 +1502,11 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
           const SizedBox(height: 24),
           AuthField(
             label: isPin ? 'PIN' : 'Email',
-            controller: controller,
-            icon: isPin ? Icons.pin_outlined : Icons.mail_outline_rounded,
-            keyboardType: isPin ? TextInputType.number : TextInputType.emailAddress,
+            controller: _accessInput,
+            icon: isPin ? Icons.pin_outlined : Icons.mail_outline,
+            keyboardType: isPin
+                ? TextInputType.number
+                : TextInputType.emailAddress,
             digitsOnly: isPin,
           ),
           if ((isPin ? _pin : _email) != null && !_loading) ...[
@@ -466,7 +1522,7 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
             label: 'Open gallery',
             pending: _loading,
             onPressed: () {
-              final value = controller.text.trim();
+              final value = _accessInput.text.trim();
               if (value.isEmpty) return;
               if (isPin) {
                 _pin = value;
@@ -476,12 +1532,34 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
               _load();
             },
           ),
+          if (!isPin)
+            TextButton(
+              onPressed: _loading
+                  ? null
+                  : () async {
+                      final email = _accessInput.text.trim();
+                      if (!RegExp(r'^\S+@\S+\.\S+$').hasMatch(email)) {
+                        AppToast.error('Enter a valid email address');
+                        return;
+                      }
+                      try {
+                        await PublicGalleryApi.action(
+                          widget.link,
+                          'access-request',
+                          {'email': email},
+                        );
+                        AppToast.success('Access request sent');
+                      } catch (e) {
+                        AppToast.error(_message(e));
+                      }
+                    },
+              child: const Text('Request access'),
+            ),
         ],
       ),
     );
   }
 }
-
 
 class _Message extends StatelessWidget {
   const _Message({
@@ -508,16 +1586,29 @@ class _Message extends StatelessWidget {
             children: [
               Icon(icon, size: 48, color: AppColors.galleryPurple),
               const SizedBox(height: 16),
-              Text(title,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
               const SizedBox(height: 8),
-              Text(text,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: AppColors.galleryMeta, height: 1.5)),
+              Text(
+                text,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: AppColors.galleryMeta,
+                  height: 1.5,
+                ),
+              ),
               if (onRetry != null) ...[
                 const SizedBox(height: 20),
-                FilledButton(onPressed: onRetry, child: const Text('Try again')),
+                FilledButton(
+                  onPressed: onRetry,
+                  child: const Text('Try again'),
+                ),
               ],
             ],
           ),

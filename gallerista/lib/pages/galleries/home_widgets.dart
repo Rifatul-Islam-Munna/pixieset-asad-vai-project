@@ -263,7 +263,7 @@ class StarredCarousel extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    AppNetworkImage(url: c.coverUrl, memCacheWidth: 700),
+                    AppNetworkImage(url: c.coverGridUrl, memCacheWidth: 700),
                     const DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -617,7 +617,7 @@ class CompactGalleryCard extends StatelessWidget {
                   ),
                   child: Hero(
                     tag: 'cover-${c.id}',
-                    child: AppNetworkImage(url: c.coverUrl, memCacheWidth: 520),
+                    child: AppNetworkImage(url: c.coverGridUrl, memCacheWidth: 520),
                   ),
                 ),
                 PositionedDirectional(

@@ -40,6 +40,7 @@ class Collection {
     required this.name,
     this.slug,
     this.coverImage,
+    this.coverThumbnailUrl,
     this.imageCount = 0,
     this.setImageCounts = const {},
     this.sets = const [],
@@ -56,6 +57,7 @@ class Collection {
   final String name;
   final String? slug;
   final String? coverImage;
+  final String? coverThumbnailUrl;
   final int imageCount;
   final Map<String, int> setImageCounts;
   final List<CollectionSet> sets;
@@ -75,6 +77,7 @@ class Collection {
   bool get isExpired =>
       expiresAt != null && expiresAt!.isBefore(DateTime.now());
   String get coverUrl => resolveImageUrl(coverImage);
+  String get coverGridUrl => resolveImageUrl(coverThumbnailUrl ?? coverImage);
 
   /// Watermark the web applies to new uploads: the set's own watermark, else
   /// the gallery default (unless it is "No watermark").
@@ -86,14 +89,15 @@ class Collection {
   }
 
   factory Collection.fromJson(Map<String, dynamic> json) {
-    final counts = _map(json['setImageCounts']).map(
-      (key, value) => MapEntry(key, int.tryParse('$value') ?? 0),
-    );
+    final counts = _map(
+      json['setImageCounts'],
+    ).map((key, value) => MapEntry(key, int.tryParse('$value') ?? 0));
     return Collection(
       id: (json['_id'] ?? json['id'] ?? '').toString(),
       name: _text(json['name']) ?? 'Untitled gallery',
       slug: _text(json['slug']),
       coverImage: _text(json['coverImage']),
+      coverThumbnailUrl: _text(json['coverThumbnailUrl']),
       imageCount: int.tryParse('${json['imageCount'] ?? 0}') ?? 0,
       setImageCounts: counts,
       sets: (json['sets'] is List ? json['sets'] as List : const [])
@@ -109,7 +113,9 @@ class Collection {
       createdAt: _date(json['createdAt']),
       settings: _map(json['settings']),
       clientEmails:
-          (json['clientEmails'] is List ? json['clientEmails'] as List : const [])
+          (json['clientEmails'] is List
+                  ? json['clientEmails'] as List
+                  : const [])
               .map((e) => e.toString())
               .where((e) => e.contains('@'))
               .toList(),
@@ -164,10 +170,30 @@ class CollectionImage {
     collectionName,
     setName,
     for (final key in const [
-      'filename', 'fileTitle', 'title', 'description', 'caption', 'headline',
-      'objectName', 'genre', 'keyword', 'keywords', 'photographer', 'credit',
-      'source', 'cityCountry', 'city', 'country', 'transmissionRef',
-      'itemNumber', 'camera', 'lens', 'make', 'model', 'artist', 'copyright',
+      'filename',
+      'fileTitle',
+      'title',
+      'description',
+      'caption',
+      'headline',
+      'objectName',
+      'genre',
+      'keyword',
+      'keywords',
+      'photographer',
+      'credit',
+      'source',
+      'cityCountry',
+      'city',
+      'country',
+      'transmissionRef',
+      'itemNumber',
+      'camera',
+      'lens',
+      'make',
+      'model',
+      'artist',
+      'copyright',
     ])
       metadata[key],
   ].where((v) => v != null && '$v'.isNotEmpty).join(' ').toLowerCase();
@@ -191,8 +217,7 @@ class CollectionImage {
   );
 
   /// Small image for grids.
-  String get gridUrl =>
-      resolveImageUrl(thumbnailUrl ?? small ?? medium ?? url);
+  String get gridUrl => resolveImageUrl(thumbnailUrl ?? small ?? medium ?? url);
 
   /// Large image for the full-screen viewer.
   String get viewerUrl => resolveImageUrl(large ?? medium ?? url);
