@@ -11,6 +11,9 @@ export class StorePriceSheet {
   @Prop({ required: true, trim: true })
   name: string;
 
+  @Prop({ default: "" })
+  coverImage?: string;
+
   @Prop({ default: false })
   isDefault: boolean;
 

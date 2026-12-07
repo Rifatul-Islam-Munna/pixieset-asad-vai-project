@@ -36,6 +36,7 @@ export class StoreCollectionCatalogService {
         .sort({ createdAt: -1 })
         .lean();
     }
+    const createdSheet = !sheet;
     if (!sheet) {
       sheet = await this.priceSheetModel.create({
         userId,
@@ -48,7 +49,7 @@ export class StoreCollectionCatalogService {
     }
 
     const priceSheetId = sheet._id.toString();
-    await this.productModel.bulkWrite(
+    if (createdSheet) await this.productModel.bulkWrite(
       DEFAULT_STORE_PRODUCTS.map((item) => ({
         updateOne: {
           filter: { userId, priceSheetId, slug: item.slug },

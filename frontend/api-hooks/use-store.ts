@@ -58,6 +58,7 @@ export type StoreProductVariant = {
 export type StorePriceSheetRecord = {
   _id: string;
   name: string;
+  coverImage?: string;
   isDefault?: boolean;
   collectionIds?: string[];
   minimumOrderAmount?: number;
@@ -263,10 +264,11 @@ export function useStorePriceSheets(collectionId?: string) {
       collectionIds?: string[];
       minimumOrderAmount?: number;
       fulfillment?: "self-fulfilled" | "auto";
+      coverImage?: string;
     }) => {
       const [data, error] = await PostRequestAxios<
         ListResponse<StorePriceSheetRecord> & { message: string }
-      >("/store/catalog/price-sheets/default", payload);
+      >(payload.fulfillment ? "/store/price-sheets" : "/store/catalog/price-sheets/default", payload);
 
       if (error) throw new Error(error.message);
       return data;
@@ -293,6 +295,48 @@ export function useStorePriceSheets(collectionId?: string) {
   return { priceSheetsQuery, createPriceSheet, deletePriceSheet };
 }
 
+export type PriceSheetGallery = {
+  _id: string; name: string; coverImage?: string; status?: string;
+  currentSheetId: string; currentSheetName: string; storeEnabled: boolean;
+};
+
+export function usePriceSheetGalleries(priceSheetId: string, page: number, search: string) {
+  const params = new URLSearchParams({ page: String(page), search });
+  return useQuery({
+    enabled: Boolean(priceSheetId),
+    queryKey: ["price-sheet-galleries", priceSheetId, page, search],
+    queryFn: () => GetRequestNormal<ListResponse<{ items: PriceSheetGallery[]; page: number; pageSize: number; total: number }>>("/store/catalog/price-sheets/" + encodeURIComponent(priceSheetId) + "/galleries?" + params.toString()),
+  });
+}
+
+export function useAssignPriceSheet() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ sheetId, collectionIds, activateStore }: { sheetId: string; collectionIds: string[]; activateStore: boolean }) => {
+      const [data, error] = await PostRequestAxios<ListResponse<{ assigned: number }>>("/store/catalog/price-sheets/" + encodeURIComponent(sheetId) + "/galleries", { collectionIds, activateStore });
+      if (error) throw new Error(error.message);
+      return data;
+    },
+    onSuccess: async () => {
+      await Promise.all([["store-price-sheets"], ["store-price-sheet"], ["price-sheet-galleries"], ["collections"], ["collection-store-catalog"], ["store-dashboard"]].map(queryKey => client.invalidateQueries({ queryKey })));
+    },
+  });
+}
+
+export function usePriceSheetCoverUpdate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ sheetId, coverImage }: { sheetId: string; coverImage: string }) => {
+      const [data, error] = await PatchRequestAxios<ListResponse<StorePriceSheetRecord>>("/store/catalog/price-sheets/" + encodeURIComponent(sheetId), { coverImage });
+      if (error) throw new Error(error.message);
+      return data;
+    },
+    onSuccess: async (_data, variables) => {
+      await Promise.all([client.invalidateQueries({ queryKey: ["store-price-sheets"] }), client.invalidateQueries({ queryKey: ["store-price-sheet", variables.sheetId] })]);
+    },
+  });
+}
+
 export function useStorePriceSheet(priceSheetId?: string) {
   const queryClient = useQueryClient();
   const priceSheetQuery = useQuery({
@@ -314,9 +358,9 @@ export function useStorePriceSheet(priceSheetId?: string) {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheet", priceSheetId] });
+    onSuccess: async (response) => {
+      if (response?.data) queryClient.setQueryData<ListResponse<StorePriceSheetRecord & { products: StoreProductRecord[] }>>(["store-price-sheet", priceSheetId], current => current ? { ...current, data: { ...current.data, ...response.data, products: current.data.products } } : current);
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] }), queryClient.invalidateQueries({ queryKey: ["store-price-sheet", priceSheetId] })]);
     },
   });
 

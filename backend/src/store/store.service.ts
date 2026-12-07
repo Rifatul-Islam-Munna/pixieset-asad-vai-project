@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
+import { AssignPriceSheetDto } from './dto/assign-price-sheet.dto';
 import Stripe from 'stripe';
 import { CreatePriceSheetDto } from './dto/create-price-sheet.dto';
 import { CreateStoreProductDto } from './dto/create-store-product.dto';
@@ -220,13 +221,16 @@ export class StoreService {
   }
 
   async createPriceSheet(userId: string, dto: CreatePriceSheetDto) {
-    if (!dto.name?.trim()) throw new BadRequestException('Price sheet name is required');
+    if (typeof dto.name !== 'string' || !dto.name.trim() || dto.name.trim().length > 150) throw new BadRequestException('Enter a price sheet name (up to 150 characters)');
+    const coverImage = this.validatePriceSheetCover(dto.coverImage);
+    this.validatePriceSheetMinimum(dto.minimumOrderAmount);
     if (dto.isDefault) await this.priceSheetModel.updateMany({ userId }, { $set: { isDefault: false } });
 
     const fulfillment = dto.fulfillment === 'auto' ? 'auto' : 'self-fulfilled';
     const sheet = await this.priceSheetModel.create({
       userId,
       name: dto.name.trim(),
+      coverImage,
       isDefault: Boolean(dto.isDefault),
       collectionIds: dto.collectionIds ?? [],
       minimumOrderAmount: dto.minimumOrderAmount ?? 0,
@@ -514,8 +518,14 @@ export class StoreService {
   async updatePriceSheet(userId: string, id: string, dto: UpdatePriceSheetDto) {
     const sheet = await this.priceSheetModel.findOne({ _id: id, userId });
     if (!sheet) throw new NotFoundException('Price sheet not found');
+    this.validatePriceSheetMinimum(dto.minimumOrderAmount);
+    const coverImage = dto.coverImage === undefined ? undefined : this.validatePriceSheetCover(dto.coverImage);
+    if (dto.name !== undefined) {
+      if (typeof dto.name !== 'string' || !dto.name.trim() || dto.name.trim().length > 150) throw new BadRequestException('Enter a price sheet name (up to 150 characters)');
+      sheet.name = dto.name.trim();
+    }
+    if (coverImage !== undefined) sheet.coverImage = coverImage;
     if (dto.isDefault) await this.priceSheetModel.updateMany({ userId, _id: { $ne: id } }, { $set: { isDefault: false } });
-    if (dto.name !== undefined) sheet.name = dto.name.trim();
     if (dto.isDefault !== undefined) sheet.isDefault = dto.isDefault;
     if (dto.collectionIds !== undefined) sheet.collectionIds = dto.collectionIds;
     if (dto.minimumOrderAmount !== undefined) sheet.minimumOrderAmount = dto.minimumOrderAmount;
@@ -526,10 +536,82 @@ export class StoreService {
     return sheet.toObject();
   }
 
+  private validatePriceSheetMinimum(value?: number) {
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) throw new BadRequestException('Minimum order must be a nonnegative amount');
+  }
+
+  private validatePriceSheetCover(value?: string) {
+    if (value === undefined || value === '') return '';
+    if (typeof value !== 'string' || value.length > 4096) throw new BadRequestException('Invalid cover image URL');
+    if (value.startsWith('/') && !value.startsWith('//') && !value.includes('\\')) return value;
+    try {
+      const url = new URL(value);
+      if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return value;
+    } catch {}
+    throw new BadRequestException('Invalid cover image URL');
+  }
+
+  async priceSheetGalleries(userId: string, id: string, rawPage?: string, rawSearch?: string) {
+    if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Price sheet not found');
+    await this.assertPriceSheet(userId, id);
+    const pageSize = 12;
+    const requested = Math.max(1, Math.min(1_000_000, Math.floor(Number(rawPage) || 1)));
+    const search = String(rawSearch ?? '').trim().slice(0, 120);
+    const query: any = { userId };
+    if (search) query.name = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    const total = await this.collectionModel.countDocuments(query);
+    const page = Math.min(requested, Math.max(1, Math.ceil(total / pageSize)));
+    const rows = await this.collectionModel.find(query).select('_id name status coverImage settings.store.priceSheetId settings.store.enabled settings.store.storeStatus').sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean();
+    const pageIds = rows.map(row => String(row._id));
+    const explicitIds = rows.map(row => String((row.settings as any)?.store?.priceSheetId || '')).filter(value => Types.ObjectId.isValid(value));
+    const sheets = await this.priceSheetModel.find({ userId, $or: [{ collectionIds: { $in: pageIds } }, { _id: { $in: explicitIds } }] }).select('_id name collectionIds isDefault createdAt').sort({ isDefault: -1, createdAt: -1 }).lean();
+    const byId = new Map(sheets.map(sheet => [String(sheet._id), sheet]));
+    const legacy = new Map<string, typeof sheets[number]>();
+    const pageIdSet = new Set(pageIds);
+    for (const sheet of sheets) for (const collectionId of sheet.collectionIds ?? []) if (pageIdSet.has(collectionId) && !legacy.has(collectionId)) legacy.set(collectionId, sheet);
+    return {
+      page, pageSize, total,
+      items: rows.map(row => {
+        const raw = (row.settings as any)?.store ?? {};
+        const current = byId.get(String(raw.priceSheetId || '')) ?? legacy.get(String(row._id));
+        return { _id: String(row._id), name: row.name, status: row.status, coverImage: row.coverImage, currentSheetId: current ? String(current._id) : '', currentSheetName: current?.name || '', storeEnabled: Boolean(raw.enabled || raw.storeStatus) };
+      }),
+    };
+  }
+
+  async assignPriceSheet(userId: string, id: string, dto: AssignPriceSheetDto) {
+    if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Price sheet not found');
+    await this.assertPriceSheet(userId, id);
+    if (!Array.isArray(dto.collectionIds) || !dto.collectionIds.length || dto.collectionIds.length > 1000 || dto.collectionIds.some(value => typeof value !== 'string' || !/^[a-f0-9]{24}$/i.test(value))) throw new BadRequestException('Select between 1 and 1000 valid galleries');
+    const ids = [...new Set(dto.collectionIds.map(value => value.toLowerCase()))];
+    const selected = { userId, _id: { $in: ids } };
+    if (await this.collectionModel.countDocuments(selected) !== ids.length) throw new BadRequestException('One or more selected galleries are no longer available');
+    if (dto.activateStore === true) {
+      const owner = await this.userModel.findById(userId).select('planFeatures').lean();
+      if (!owner?.planFeatures?.store) throw new BadRequestException('Store is not included in your current plan');
+      if (!owner.planFeatures.multipleGalleryStores) {
+        const other = await this.collectionModel.exists({ userId, _id: { $nin: ids }, $or: [{ 'settings.store.enabled': true }, { 'settings.store.storeStatus': true }] });
+        if (ids.length > 1 || other) throw new BadRequestException('Your plan allows one active gallery store. Turn off activation to assign pricing only, or upgrade.');
+      }
+    }
+    const set: Record<string, unknown> = { 'settings.store.priceSheetId': id };
+    if (dto.activateStore === true) {
+      set['settings.store.enabled'] = true;
+      set['settings.store.storeStatus'] = true;
+    }
+    // Only modify the chosen pricing reference and explicitly requested activation.
+    const result = await this.collectionModel.updateMany(selected, { $set: set });
+    if (result.matchedCount !== ids.length) throw new BadRequestException('Gallery selection changed. Refresh and try again.');
+    await this.priceSheetModel.updateOne({ _id: id, userId }, { $addToSet: { collectionIds: { $each: ids } } });
+    await this.priceSheetModel.updateMany({ userId, _id: { $ne: id }, collectionIds: { $in: ids } }, { $pull: { collectionIds: { $in: ids } } });
+    return { assigned: ids.length };
+  }
+
   async removePriceSheet(userId: string, id: string) {
     const sheet = await this.priceSheetModel.findOneAndDelete({ _id: id, userId }).lean();
     if (!sheet) throw new NotFoundException('Price sheet not found');
     await this.productModel.deleteMany({ userId, priceSheetId: id });
+    await this.collectionModel.updateMany({ userId, 'settings.store.priceSheetId': id }, { $unset: { 'settings.store.priceSheetId': 1 } });
     return sheet;
   }
 

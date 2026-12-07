@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { AuthGuard, type ExpressRequest } from 'src/lib/auth.guard';
+import { AssignPriceSheetDto } from './dto/assign-price-sheet.dto';
 import { CreatePriceSheetDto } from './dto/create-price-sheet.dto';
 import { CreateStoreProductDto } from './dto/create-store-product.dto';
 import { UpdatePriceSheetDto } from './dto/update-price-sheet.dto';
@@ -87,6 +88,7 @@ export class StoreController {
   async createDefaultCatalog(@Body() body: any, @Req() req: ExpressRequest) {
     const sheet = await this.storeService.createPriceSheet(req.user.id, {
       name: body.name || 'Default Print Store',
+      coverImage: body.coverImage,
       isDefault: body.isDefault !== false,
       collectionIds: Array.isArray(body.collectionIds) ? body.collectionIds : [],
       minimumOrderAmount: Number(body.minimumOrderAmount ?? 0),
@@ -108,6 +110,16 @@ export class StoreController {
   ) {
     const data = await this.storeService.updatePriceSheet(req.user.id, id, body);
     return { message: 'Price sheet updated', data };
+  }
+
+  @Get('catalog/price-sheets/:id/galleries')
+  async priceSheetGalleries(@Param('id') id: string, @Query('page') page: string, @Query('search') search: string, @Req() req: ExpressRequest) {
+    return { data: await this.storeService.priceSheetGalleries(req.user.id, id, page, search) };
+  }
+
+  @Post('catalog/price-sheets/:id/galleries')
+  async assignPriceSheet(@Param('id') id: string, @Body() dto: AssignPriceSheetDto, @Req() req: ExpressRequest) {
+    return { message: 'Price sheet assigned', data: await this.storeService.assignPriceSheet(req.user.id, id, dto) };
   }
 
   @Post('catalog/price-sheets/:id/default-products')

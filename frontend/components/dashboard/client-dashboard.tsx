@@ -20,6 +20,7 @@ import { PageHelp } from "@/components/dashboard/dashboard-help";
 import { collectionMarketingHelp, dashboardHelpForPath } from "@/lib/dashboard-help";
 import { collectionEmailAudience, selectedAudienceEmails, type CollectionAudience, type CollectionCampaignScope } from "@/lib/collection-email-audience";
 import { SearchableCollectionPicker } from "@/components/dashboard/searchable-collection-picker";
+import { PriceSheetCover, PriceSheetCoverField, PriceSheetCoverUpload, PriceSheetGalleryDialog } from "@/components/dashboard/price-sheet-actions";
 import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-product-switcher";
 import { resolveTemplateStudioName } from "@/lib/template-studio-name";
 import { useRouter } from "next/navigation";
@@ -233,6 +234,7 @@ import {
   useStoreProductDelete,
   useStoreProductUpdate,
   useStorePriceSheets,
+  usePriceSheetCoverUpdate,
   useStoreCustomers,
   useStoreDashboard,
   useStoreOrders,
@@ -11026,233 +11028,78 @@ function StorePricingRouteEditor({
 
 function StoreProductsPanel() {
   const router = useRouter();
-  const { priceSheetsQuery, createPriceSheet, deletePriceSheet } =
-    useStorePriceSheets();
+  const { priceSheetsQuery, createPriceSheet, deletePriceSheet } = useStorePriceSheets();
+  const coverUpdate = usePriceSheetCoverUpdate();
   const sheets = priceSheetsQuery.data?.data ?? [];
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [sheetName, setSheetName] = useState("My Price Sheet");
+  const [sheetName, setSheetName] = useState("");
+  const [coverImage, setCoverImage] = useState("");
+  const [coverUploading, setCoverUploading] = useState(false);
   const [minimumOrderAmount, setMinimumOrderAmount] = useState("0");
-  const [fulfillment, setFulfillment] = useState<"self-fulfilled" | "auto">(
-    "self-fulfilled",
-  );
-  const [deleteSheet, setDeleteSheet] = useState<StorePriceSheetRecord | null>(
-    null,
-  );
-
+  const [fulfillment, setFulfillment] = useState<"self-fulfilled" | "auto">("auto");
+  const [deleteSheet, setDeleteSheet] = useState<StorePriceSheetRecord | null>(null);
+  const [assignSheet, setAssignSheet] = useState<StorePriceSheetRecord | null>(null);
+  const busy = createPriceSheet.isPending || coverUploading;
+  const validMinimum = minimumOrderAmount.trim() !== "" && Number.isFinite(Number(minimumOrderAmount)) && Number(minimumOrderAmount) >= 0;
+  const openCreate = () => { setSheetName(""); setCoverImage(""); setMinimumOrderAmount("0"); setFulfillment("auto"); setSettingsOpen(true); };
   const addSheet = () => {
-    createPriceSheet.mutate(
-      {
-        name: sheetName.trim() || "My Price Sheet",
-        isDefault: !sheets.length,
-        minimumOrderAmount: Number(minimumOrderAmount) || 0,
-        fulfillment,
+    if (busy || !sheetName.trim() || !validMinimum) return;
+    createPriceSheet.mutate({ name: sheetName.trim(), coverImage, isDefault: !sheets.length, minimumOrderAmount: Number(minimumOrderAmount), fulfillment }, {
+      onSuccess: response => {
+        setSettingsOpen(false);
+        const id = response?.data?._id;
+        if (id) { toast.success("Price sheet created. Add or edit your products, then use it in galleries."); router.push("/dashboard/store-gallery/products/" + id); }
       },
-      {
-        onSuccess: (response) => {
-          setSettingsOpen(false);
-          const id = response?.data?._id;
-          if (!id) return;
-          router.push(`/dashboard/store-gallery/products/${id}`);
-        },
-      },
-    );
+      onError: error => toast.error(error.message),
+    });
   };
-
   return (
-    <div className="mx-auto max-w-[950px]">
-      <div className="flex items-center justify-between gap-5 border-b pb-4">
-        <div>
-          <h1 className="text-[26px] font-medium leading-none">Price Sheets</h1>
-          <p className="mt-3 text-sm text-[#777]">
-            Manage store price sheets outside gallery pages.
-          </p>
-        </div>
-        <Button
-          className="h-10 rounded-none bg-[#6337d8] px-6 text-sm font-bold text-white"
-          onClick={() => setSettingsOpen(true)}
-        >
-          <PlusCircle data-icon="inline-start" />
-          Add Price Sheet
-        </Button>
+    <div className="mx-auto max-w-[1100px]">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">
+        <div><h1 className="text-[26px] font-semibold">Price Sheets</h1><p className="mt-2 max-w-xl text-sm leading-6 text-[#667085]">Create reusable sets of products and prices, then apply them to one or more client galleries.</p></div>
+        <Button className="h-11 rounded-md bg-[#6337d8] px-5 text-white hover:bg-[#542bc2]" onClick={openCreate}><PlusCircle className="size-4" />Create Price Sheet</Button>
       </div>
-
-      {priceSheetsQuery.isLoading ? (
-        <p className="mt-10 text-sm text-[#666]">Loading price sheets...</p>
-      ) : !sheets.length ? (
-        <div className="mt-8 flex min-h-[300px] flex-col items-center justify-center border bg-[#fafafa] p-8 text-center">
-          <ShoppingCart className="size-10 text-[#999]" />
-          <p className="mt-5 font-bold">No price sheets yet</p>
-          <p className="mt-2 max-w-[420px] text-sm leading-6 text-[#666]">
-            Create one sheet for digital downloads and self fulfilled products.
-          </p>
-          <Button
-            className="mt-6 h-10 rounded-none bg-[#6337d8] px-7 text-sm font-bold text-white"
-            onClick={() => setSettingsOpen(true)}
-          >
-            Add Price Sheet
-          </Button>
-        </div>
+      <div className="mt-5 grid gap-3 rounded-xl border border-[#e8e1fc] bg-[#faf8ff] p-4 text-sm sm:grid-cols-3">
+        {["Create a price sheet", "Add products and set prices", "Use it in your galleries"].map((step, i) => <div key={step} className="flex items-center gap-2.5"><span className="grid size-7 shrink-0 place-items-center rounded-full bg-[#ece5ff] font-semibold text-[#6337d8]">{i + 1}</span><span className="font-medium">{step}</span></div>)}
+      </div>
+      {priceSheetsQuery.isLoading ? <div className="grid min-h-40 place-items-center"><Loader2 className="size-6 animate-spin text-[#6337d8]" /></div> : priceSheetsQuery.isError ? <div className="mt-8 rounded-xl border p-6 text-center"><p>Could not load price sheets.</p><Button variant="outline" className="mt-3" onClick={() => void priceSheetsQuery.refetch()}>Try again</Button></div> : !sheets.length ? (
+        <div className="mt-8 flex min-h-[280px] flex-col items-center justify-center rounded-xl border border-dashed bg-white p-8 text-center"><ShoppingBag className="size-10 text-[#998bb8]" /><h2 className="mt-4 text-lg font-semibold">Create your first price sheet</h2><p className="mt-2 max-w-md text-sm text-[#667085]">Set prices once and reuse them in every gallery you choose.</p><Button className="mt-5 rounded-md bg-[#6337d8] text-white" onClick={openCreate}><PlusCircle className="size-4" />Create Price Sheet</Button></div>
       ) : (
-        <div className="mt-8 grid gap-7 sm:grid-cols-2">
-          {sheets.map((sheet) => (
-            <article key={sheet._id} className="group relative text-left">
-              <button
-                className="block w-full text-left"
-                onClick={() =>
-                  router.push(`/dashboard/store-gallery/products/${sheet._id}`)
-                }
-                type="button"
-              >
-                <span className="relative flex aspect-[1.8] items-center justify-center bg-[#f4f4f4]">
-                  {sheet.isDefault && (
-                    <span className="absolute left-3 top-3 bg-[#e7e7e7] px-2 py-1 text-[10px] font-bold uppercase">
-                      Default
-                    </span>
-                  )}
-                  <CircleUserRound className="size-10 text-[#2f3438]" />
-                </span>
-                <span className="mt-4 flex items-center justify-between gap-4">
-                  <span className="font-bold uppercase">{sheet.name}</span>
-                  <MoreHorizontal className="size-5 text-[#6337d8]" />
-                </span>
-                <span className="mt-2 block text-sm text-[#777]">
-                  {sheet.productCount ?? 0} Products &nbsp;{" "}
-                  {sheet.collectionCount ?? 0} Collection
-                </span>
-              </button>
-              <button
-                className="absolute right-3 top-3 flex size-9 items-center justify-center bg-white text-red-600 opacity-0 shadow-sm transition group-hover:opacity-100"
-                onClick={() => setDeleteSheet(sheet)}
-                type="button"
-                aria-label="Delete price sheet"
-              >
-                <Trash2 className="size-4" />
-              </button>
-            </article>
-          ))}
+        <div className="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+          {sheets.map(sheet => <article key={sheet._id} className="overflow-hidden rounded-xl border border-[#e7e3ee] bg-white shadow-sm">
+            <div className="relative aspect-[1.8]">
+              <PriceSheetCover url={sheet.coverImage} name={sheet.name} />
+              <Button type="button" size="sm" variant="outline" className="absolute left-3 top-3 bg-white text-[#222] shadow-md" onClick={() => router.push("/dashboard/store-gallery/products/" + sheet._id)}><Pencil className="size-4" />Edit</Button>
+              <PriceSheetCoverUpload label={sheet.coverImage ? "Change image" : "Upload image"} className="absolute right-3 top-3 bg-white shadow-md" onChange={async url => { await coverUpdate.mutateAsync({ sheetId: sheet._id, coverImage: url }); toast.success("Cover image saved"); }} />
+              {sheet.isDefault && <span className="absolute bottom-3 left-3 rounded-md bg-white/95 px-2 py-1 text-xs font-semibold text-[#6337d8]">Default</span>}
+            </div>
+            <div className="p-4">
+              <h2 className="break-words text-base font-semibold">{sheet.name}</h2>
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#667085]"><span className="inline-flex items-center gap-1.5"><Package className="size-4" />{sheet.productCount ?? 0} {(sheet.productCount ?? 0) === 1 ? "product" : "products"}</span><span className="inline-flex items-center gap-1.5"><Images className="size-4" />{sheet.collectionCount ?? 0} {(sheet.collectionCount ?? 0) === 1 ? "gallery" : "galleries"}</span></div>
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-3">
+                <Button type="button" className="flex-1 rounded-md bg-[#6337d8] text-white hover:bg-[#542bc2]" onClick={() => setAssignSheet(sheet)}><Images className="size-4" />Use in Galleries</Button>
+                <Button type="button" variant="ghost" size="sm" className="text-red-600 hover:text-red-700" onClick={() => setDeleteSheet(sheet)} aria-label={"Delete " + sheet.name}><Trash2 className="size-4" />Delete</Button>
+              </div>
+            </div>
+          </article>)}
         </div>
       )}
-
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="rounded-none sm:max-w-[630px]">
-          <DialogHeader>
-            <DialogTitle className="tracking-[0.18em]">
-              PRICE SHEET SETTINGS
-            </DialogTitle>
-            <DialogDescription>
-              Name, minimum order, and collection connection.
-            </DialogDescription>
-          </DialogHeader>
-          <Tabs defaultValue="general">
-            <TabsList className="rounded-none">
-              <TabsTrigger value="general">General</TabsTrigger>
-              <TabsTrigger value="advanced">Advanced</TabsTrigger>
-            </TabsList>
-            <TabsContent value="general" className="mt-7">
-              <FieldGroup className="gap-7">
-                <Field>
-                  <FieldLabel className="font-bold">
-                    Price Sheet Name
-                  </FieldLabel>
-                  <Input
-                    value={sheetName}
-                    onChange={(event) => setSheetName(event.target.value)}
-                    className="h-12 rounded-none bg-white"
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel className="font-bold">Fulfillment</FieldLabel>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {(
-                      [
-                        [
-                          "self-fulfilled",
-                          "Self fulfillment",
-                          "Empty sheet. You add products manually.",
-                        ],
-                        [
-                          "auto",
-                          "Auto defaults",
-                          "Create sheet with default Print and Wall Art products.",
-                        ],
-                      ] as const
-                    ).map(([value, label, text]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        className={cn(
-                          "border px-4 py-4 text-left",
-                          fulfillment === value &&
-                            "border-[#6337d8] bg-[#f2fbf9]",
-                        )}
-                        onClick={() => setFulfillment(value)}
-                      >
-                        <span className="block text-sm font-bold">{label}</span>
-                        <span className="mt-1 block text-xs leading-5 text-[#777]">
-                          {text}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </Field>
-                <Field>
-                  <FieldLabel className="font-bold">
-                    Minimum Order Amount
-                  </FieldLabel>
-                  <Input
-                    value={minimumOrderAmount}
-                    onChange={(event) =>
-                      setMinimumOrderAmount(event.target.value)
-                    }
-                    className="h-12 rounded-none bg-white"
-                    inputMode="decimal"
-                  />
-                </Field>
-              </FieldGroup>
-            </TabsContent>
-            <TabsContent
-              value="advanced"
-              className="mt-7 text-sm leading-6 text-[#666]"
-            >
-              Galleries use the Store Gallery Pricing defaults unless changed by
-              store settings.
-            </TabsContent>
-          </Tabs>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              className="rounded-none"
-              onClick={() => setSettingsOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              className="rounded-none bg-[#6337d8] text-white"
-              disabled={createPriceSheet.isPending}
-              onClick={addSheet}
-            >
-              {createPriceSheet.isPending ? "Saving..." : "Save"}
-            </Button>
-          </DialogFooter>
+      <Dialog open={settingsOpen} onOpenChange={open => { if (!busy) setSettingsOpen(open); }}>
+        <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl" showCloseButton={!busy}>
+          <DialogHeader><DialogTitle>Create a price sheet</DialogTitle><DialogDescription>Give your price sheet a name and choose how to start. You can edit the products and assign galleries afterward.</DialogDescription></DialogHeader>
+          <form className="grid gap-5" onSubmit={event => { event.preventDefault(); addSheet(); }}>
+            <PriceSheetCoverField name={sheetName || "Price sheet"} value={coverImage} onChange={setCoverImage} onBusyChange={setCoverUploading} disabled={createPriceSheet.isPending} />
+            <label className="grid gap-2 text-sm font-semibold">Price sheet name<Input autoFocus required maxLength={150} value={sheetName} onChange={event => setSheetName(event.target.value)} placeholder="e.g. Wedding Print Store" disabled={busy} /></label>
+            <div className="grid gap-2"><p className="text-sm font-semibold">Starting products</p><div className="grid gap-2 sm:grid-cols-2">
+              {([["auto", "Start with products", "Include the default print and wall art products."], ["self-fulfilled", "Start from scratch", "Create an empty list and add your own products."]] as const).map(([value, title, description]) => <button type="button" key={value} disabled={busy} aria-pressed={fulfillment === value} onClick={() => setFulfillment(value)} className={cn("rounded-lg border p-3 text-left", fulfillment === value && "border-[#6337d8] bg-[#f5f1ff]")}><span className="flex items-center gap-2 font-semibold">{title}{fulfillment === value && <Check className="size-4 text-[#6337d8]" />}</span><span className="mt-1 block text-xs leading-5 text-[#667085]">{description}</span></button>)}
+            </div></div>
+            <label className="grid gap-2 text-sm font-semibold">Minimum order amount<Input type="number" min="0" step="0.01" value={minimumOrderAmount} onChange={event => setMinimumOrderAmount(event.target.value)} disabled={busy} /><span className="text-xs font-normal text-[#667085]">Set 0 if there is no minimum order.</span></label>
+            <DialogFooter><Button type="button" variant="outline" onClick={() => setSettingsOpen(false)} disabled={busy}>Cancel</Button><Button type="submit" className="rounded-md bg-[#6337d8] text-white" disabled={busy || !sheetName.trim() || !validMinimum}>{createPriceSheet.isPending && <Loader2 className="size-4 animate-spin" />}Create Price Sheet</Button></DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
-      <DeleteConfirmDialog
-        open={Boolean(deleteSheet)}
-        title="Delete price sheet"
-        description={
-          deleteSheet
-            ? `Delete "${deleteSheet.name}" and all products inside it?`
-            : ""
-        }
-        pending={deletePriceSheet.isPending}
-        onCancel={() => setDeleteSheet(null)}
-        onConfirm={() => {
-          if (!deleteSheet) return;
-          deletePriceSheet.mutate(deleteSheet._id, {
-            onSuccess: () => setDeleteSheet(null),
-          });
-        }}
-      />
+      {assignSheet && <PriceSheetGalleryDialog key={assignSheet._id} sheet={assignSheet} onClose={() => setAssignSheet(null)} />}
+      <DeleteConfirmDialog open={Boolean(deleteSheet)} title="Delete price sheet" description={deleteSheet ? "Delete " + deleteSheet.name + " and all products inside it? Galleries using it will fall back to their available pricing." : ""} pending={deletePriceSheet.isPending} onCancel={() => setDeleteSheet(null)} onConfirm={() => { if (deleteSheet) deletePriceSheet.mutate(deleteSheet._id, { onSuccess: () => { setDeleteSheet(null); toast.success("Price sheet deleted"); }, onError: error => toast.error(error.message) }); }} />
     </div>
   );
 }
@@ -11265,11 +11112,14 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
   const currency = settingsQuery.data?.data?.currency ?? "EUR";
   const sheet = priceSheetQuery.data?.data;
   const products = sheet?.products ?? [];
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsForm, setSettingsForm] = useState({
-    name: "",
-    minimumOrderAmount: "0",
-  });
+  const [draft, setDraft] = useState<{ name: string; minimumOrderAmount: string; coverImage: string } | null>(null);
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [assignOpen, setAssignOpen] = useState(false);
+  const settingsForm = draft ?? { name: sheet?.name ?? "", minimumOrderAmount: String(sheet?.minimumOrderAmount ?? 0), coverImage: sheet?.coverImage ?? "" };
+  const changeSettings = (patch: Partial<typeof settingsForm>) => setDraft(current => ({ ...(current ?? settingsForm), ...patch }));
+  const validSettings = settingsForm.name.trim() !== "" && settingsForm.minimumOrderAmount.trim() !== "" && Number.isFinite(Number(settingsForm.minimumOrderAmount)) && Number(settingsForm.minimumOrderAmount) >= 0;
+  const saving = updatePriceSheet.isPending || coverUploading;
+  const dirty = Boolean(draft && (draft.name.trim() !== sheet?.name || Number(draft.minimumOrderAmount) !== Number(sheet?.minimumOrderAmount ?? 0) || draft.coverImage !== (sheet?.coverImage ?? "")));
   const [deleteTarget, setDeleteTarget] = useState<StoreProductRecord | null>(
     null,
   );
@@ -11277,14 +11127,6 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
   const [freePrintForm, setFreePrintForm] = useState<FreePrintConfigForm>(() =>
     freePrintConfigForm(),
   );
-
-  useEffect(() => {
-    if (!sheet) return;
-    setSettingsForm({
-      name: sheet.name,
-      minimumOrderAmount: String(sheet.minimumOrderAmount ?? 0),
-    });
-  }, [sheet]);
 
   const groupedProducts = products.reduce<Record<string, StoreProductRecord[]>>(
     (groups, product) => {
@@ -11301,13 +11143,11 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
   );
 
   const saveSettings = () => {
-    updatePriceSheet.mutate(
-      {
-        name: settingsForm.name.trim() || sheet?.name,
-        minimumOrderAmount: Number(settingsForm.minimumOrderAmount) || 0,
-      },
-      { onSuccess: () => setSettingsOpen(false) },
-    );
+    if (!validSettings || saving) return;
+    updatePriceSheet.mutate({ name: settingsForm.name.trim(), minimumOrderAmount: Number(settingsForm.minimumOrderAmount), coverImage: settingsForm.coverImage }, {
+      onSuccess: () => { setDraft(null); toast.success("Price sheet saved. You can now use it in galleries."); },
+      onError: error => toast.error(error.message),
+    });
   };
 
   const saveFreePrintConfig = () => {
@@ -11324,45 +11164,34 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
 
   if (!sheet) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-[#666]">
-        Loading price sheet...
+      <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-sm text-[#666]">
+        {priceSheetQuery.isError ? <><p>Could not load this price sheet.</p><Button variant="outline" onClick={() => void priceSheetQuery.refetch()}>Try again</Button><Button variant="ghost" onClick={() => router.push("/dashboard/store-gallery")}>Back to price sheets</Button></> : <><Loader2 className="size-5 animate-spin text-[#6337d8]" />Loading price sheet...</>}
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-[855px] px-5 py-8">
+    <div className="mx-auto max-w-[1100px] px-3 py-6 sm:px-5 sm:py-8">
       <button
         className="inline-flex items-center gap-2 text-sm text-[#777]"
         onClick={() => router.push("/dashboard/store-gallery")}
       >
         <ArrowLeft className="size-4" />
-        Price Sheets
+        All Price Sheets
       </button>
 
-      <div className="mt-7 flex items-center justify-between gap-5 border-b pb-5">
-        <div className="flex items-center gap-4">
-          <h1 className="text-[26px] font-medium">{sheet.name}</h1>
-          {sheet.isDefault && (
-            <span className="bg-[#e7e7e7] px-2 py-1 text-[10px] font-bold uppercase">
-              Default
-            </span>
-          )}
+      <div className="mt-5 flex flex-wrap items-start justify-between gap-4 border-b pb-5">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[#6337d8]">Edit price sheet</p>
+          <h1 className="mt-1 break-words text-[26px] font-semibold">{sheet.name}</h1>
+          <p className="mt-2 text-sm text-[#667085]">Manage your products, save your pricing, then choose the galleries that will use it.</p>
         </div>
-        <div className="flex items-center gap-5">
-          <button className="text-[#333]" aria-label="More">
-            <MoreHorizontal className="size-5" />
-          </button>
-          <button
-            className="inline-flex items-center gap-2 text-sm text-[#333]"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings className="size-4" />
-            Settings
-          </button>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="button" variant="outline" className="h-10 rounded-md" disabled={!validSettings || saving} onClick={saveSettings}>{updatePriceSheet.isPending ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}Save Price Sheet</Button>
+          <Button type="button" className="h-10 rounded-md bg-[#6337d8] text-white hover:bg-[#542bc2]" disabled={saving || dirty} onClick={() => setAssignOpen(true)}><Images className="size-4" />Use in Galleries</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button className="h-10 rounded-none bg-[#6337d8] px-6 text-sm font-bold text-white">
+              <Button variant="outline" className="h-10 rounded-md border-[#6337d8] text-[#6337d8]">
                 <PlusCircle data-icon="inline-start" />
                 Add Product
               </Button>
@@ -11437,34 +11266,27 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
         </div>
       </div>
 
-      <div className="mt-7 bg-[#f7f7f7] p-7">
-        <p className="mb-5 text-xs font-bold uppercase tracking-wide">
-          Price Sheet Details
-        </p>
-        <div className="grid gap-7 text-sm sm:grid-cols-3">
-          <DetailStat label="Name" value={sheet.name} />
-          <DetailStat
-            label="Assigned To"
-            value={`${sheet.collectionCount ?? 0} Collection`}
-          />
-          <DetailStat label="Fulfillment" value="Self Fulfillment" />
-          <DetailStat
-            label="Minimum Order Value"
-            value={money(sheet.minimumOrderAmount ?? 0, currency)}
-          />
-          <DetailStat
-            label="Available Products"
-            value={`${products.length} Items`}
-          />
-        </div>
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e8e1fc] bg-[#faf8ff] p-3 text-sm">
+        <p className="text-[#65557e]">{dirty ? "You have unsaved price sheet changes. Save them before assigning this sheet to galleries." : "Product changes are saved in each product editor. Use Save Price Sheet for the name, cover and minimum order."}</p>
+        <span className="shrink-0 text-xs font-semibold text-[#6337d8]">{dirty ? "Unsaved changes" : "Saved"}</span>
       </div>
+      <section className="mt-5 grid gap-5 rounded-xl border bg-white p-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <PriceSheetCoverField name={settingsForm.name || sheet.name} value={settingsForm.coverImage} onChange={coverImage => changeSettings({ coverImage })} onBusyChange={setCoverUploading} disabled={updatePriceSheet.isPending} />
+        <div className="grid content-start gap-4">
+          <label className="grid gap-2 text-sm font-semibold">Price sheet name<Input value={settingsForm.name} maxLength={150} onChange={event => changeSettings({ name: event.target.value })} disabled={saving} /></label>
+          <label className="grid gap-2 text-sm font-semibold">Minimum order amount<Input type="number" min="0" step="0.01" value={settingsForm.minimumOrderAmount} onChange={event => changeSettings({ minimumOrderAmount: event.target.value })} disabled={saving} /><span className="text-xs font-normal text-[#667085]">Set 0 for no minimum order ({currency}).</span></label>
+          <div className="grid grid-cols-2 gap-3 rounded-lg bg-[#f8f7fa] p-3"><DetailStat label="Products" value={String(products.length)} /><DetailStat label="Assigned galleries" value={String(sheet.collectionCount ?? 0)} /></div>
+          {sheet.isDefault && <p className="text-xs font-semibold text-[#6337d8]">Default price sheet</p>}
+        </div>
+      </section>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-semibold">Products and prices</h2><p className="mt-1 text-sm text-[#667085]">Edit a product to change its price, image or available options.</p></div></div>
 
       {products.length ? (
-        <div className="mt-9 flex flex-col gap-12">
+        <div className="mt-5 flex flex-col gap-8">
           {Object.entries(groupedProducts).map(([category, items]) => (
             <section key={category}>
               <h2 className="text-lg font-medium">{category}</h2>
-              <div className="mt-5 grid gap-8 border-t pt-5 sm:grid-cols-2 md:grid-cols-4">
+              <div className="mt-3 grid gap-4 border-t pt-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {items.map((product) => (
                   <ProductTile
                     key={product._id}
@@ -11487,7 +11309,7 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
           <Package className="size-10 text-[#aaa]" />
           <p className="mt-5 font-bold">No products yet</p>
           <p className="mt-2 text-sm text-[#666]">
-            Add digital downloads or self fulfilled items.
+            Click Add Product above to add prints, digital downloads or packages.
           </p>
         </div>
       )}
@@ -11501,70 +11323,7 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
         onSave={saveFreePrintConfig}
       />
 
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="rounded-none sm:max-w-[630px]">
-          <DialogHeader>
-            <DialogTitle className="tracking-[0.18em]">
-              PRICE SHEET SETTINGS
-            </DialogTitle>
-            <DialogDescription>
-              General settings for this sheet.
-            </DialogDescription>
-          </DialogHeader>
-          <FieldGroup className="gap-7">
-            <Field>
-              <FieldLabel className="font-bold">Price Sheet Name</FieldLabel>
-              <Input
-                value={settingsForm.name}
-                onChange={(event) =>
-                  setSettingsForm((value) => ({
-                    ...value,
-                    name: event.target.value,
-                  }))
-                }
-                className="h-12 rounded-none"
-              />
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold">Fulfillment</FieldLabel>
-              <p className="text-sm">Self Fulfillment</p>
-            </Field>
-            <Field>
-              <FieldLabel className="font-bold">
-                Minimum Order Amount
-              </FieldLabel>
-              <Input
-                value={settingsForm.minimumOrderAmount}
-                onChange={(event) =>
-                  setSettingsForm((value) => ({
-                    ...value,
-                    minimumOrderAmount: event.target.value,
-                  }))
-                }
-                className="h-12 rounded-none"
-              />
-              <p className="text-sm text-[#777]">
-                Your clients must meet this order amount in order to checkout.
-              </p>
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              className="rounded-none"
-              onClick={() => setSettingsOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              className="rounded-none bg-[#6337d8] text-white"
-              onClick={saveSettings}
-            >
-              Save
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {assignOpen && <PriceSheetGalleryDialog sheet={sheet} onClose={() => setAssignOpen(false)} />}
       <DeleteConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete product"
@@ -11722,7 +11481,7 @@ function ProductTile({
   onDelete: () => void;
 }) {
   return (
-    <div className="group">
+    <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
       <div className="relative flex aspect-square items-center justify-center bg-[#f3f3f3]">
         {product.images?.[0] ? (
           <img
@@ -11735,8 +11494,9 @@ function ProductTile({
         ) : (
           <Package className="size-9 text-[#999]" />
         )}
-        <button
-          className="absolute right-2 top-2 hidden size-8 items-center justify-center bg-white text-red-600 shadow-sm group-hover:flex"
+        <Button type="button" variant="outline" size="sm" className="absolute left-2 top-2 bg-white shadow-sm" onClick={onEdit}><Pencil className="size-4" />Edit</Button>
+        <button type="button"
+          className="absolute right-2 top-2 flex size-8 items-center justify-center rounded-md bg-white text-red-600 shadow-sm"
           onClick={onDelete}
           aria-label="Delete product"
         >
@@ -11744,7 +11504,8 @@ function ProductTile({
         </button>
       </div>
       <button
-        className="mt-3 flex w-full items-start justify-between gap-3 text-left"
+        type="button"
+        className="flex w-full items-start justify-between gap-3 p-3 text-left"
         onClick={onEdit}
       >
         <div className="min-w-0">
@@ -11757,7 +11518,7 @@ function ProductTile({
             {product.active === false ? " \u00B7 Hidden" : ""}
           </p>
         </div>
-        <MoreHorizontal className="size-5 shrink-0 text-[#6337d8]" />
+        <span className="shrink-0 text-xs font-semibold text-[#6337d8]">Edit</span>
       </button>
     </div>
   );

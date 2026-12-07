@@ -137,7 +137,7 @@ export function CollectionStoreSettingsPanel({ form, busy, priceSheets, onChange
             onChange={(event) => onChange({ priceSheetId: event.target.value })}
             className="mt-3 h-12 w-full border bg-white px-4 text-sm outline-none focus:border-[#555]"
           >
-            <option value="">My Price Sheet</option>
+            <option value="">Use default price sheet</option>
             {sheets.map((sheet) => (
               <option key={sheet._id} value={sheet._id}>
                 {sheet.name}

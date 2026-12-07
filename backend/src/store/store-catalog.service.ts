@@ -250,13 +250,10 @@ export class StoreCatalogService {
         },
       );
     } else if (sheet && paidStoreEnabled) {
-      await Promise.all([
-        this.priceSheetModel.updateOne(
-          { _id: sheet._id, userId },
-          { $addToSet: { collectionIds: collection._id.toString() } },
-        ),
-        this.ensureDefaultProducts(userId, sheet._id.toString()),
-      ]);
+      await this.priceSheetModel.updateOne(
+        { _id: sheet._id, userId },
+        { $addToSet: { collectionIds: collection._id.toString() } },
+      );
     }
 
     const config: CollectionStoreConfig = {
