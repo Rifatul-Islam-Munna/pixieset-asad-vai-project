@@ -12,9 +12,13 @@ workflows:
       app_store_connect: gallerista
 
     environment:
-      # No vars here: the app uses everything from gallerista/.env, which
-      # must be committed to the repo (it is bundled into the app, so never
-      # put private secrets in it).
+      vars:
+        # Change APP_VERSION for each new App Store release (not each CI build).
+        APP_VERSION: "1.0.1"
+        # The last attempted upload was build 13.
+        MIN_BUILD_NUMBER: "14"
+        APP_BUNDLE_ID: "com.example.gallerista"
+      # Runtime app configuration still comes from gallerista/.env.
       flutter: stable
       xcode: 26.5
       cocoapods: default
@@ -48,6 +52,23 @@ workflows:
           echo "Using gallerista/.env:"
           grep -E '^[[:space:]]*[A-Z_]+=' .env | sed -E 's/=.*/=…/'
 
+      - name: Resolve iOS release version and build number
+        script: |
+          set -euo pipefail
+          if ! [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: APP_VERSION must be a three-part version, e.g. 1.0.1."
+            exit 1
+          fi
+          # Use the existing App Store Connect integration to resolve the exact app.
+          APPLE_APP_ID=$(app-store-connect apps list --bundle-id-identifier "$APP_BUNDLE_ID" --strict-match-identifier --json | python3 -c 'import json,sys; apps=json.load(sys.stdin); assert isinstance(apps,list) and len(apps)==1 and apps[0]["attributes"]["bundleId"]==sys.argv[1], "Expected one matching App Store Connect app"; print(apps[0]["id"])' "$APP_BUNDLE_ID")
+          # Include all versions so build numbers also advance across releases.
+          LATEST_BUILD=$(app-store-connect get-latest-build-number "$APPLE_APP_ID" --platform IOS --all-versions)
+          # Choose the maximum of the next Apple build, the project counter, and the floor.
+          # A failed API lookup stops the build rather than guessing a duplicate number.
+          IOS_BUILD_NUMBER=$(python3 -c 'import sys; latest,project,minimum=map(int,sys.argv[1:]); assert latest>=0 and project>=1 and minimum>=1, "Invalid build number"; print(max(latest+1,project,minimum))' "$LATEST_BUILD" "$PROJECT_BUILD_NUMBER" "$MIN_BUILD_NUMBER")
+          echo "IOS_BUILD_NUMBER=$IOS_BUILD_NUMBER" >> "$CM_ENV"
+          echo "iOS release: $APP_VERSION ($IOS_BUILD_NUMBER); latest Apple build: $LATEST_BUILD"
+
       - name: Install Flutter dependencies
         script: flutter pub get
 
@@ -67,7 +88,8 @@ workflows:
           set -euo pipefail
           echo "Flutter project directory: $(pwd)"
           flutter build ipa --release \
-            --build-number="$PROJECT_BUILD_NUMBER" \
+            --build-name="$APP_VERSION" \
+            --build-number="$IOS_BUILD_NUMBER" \
             --export-options-plist=/Users/builder/export_options.plist
 
           # Flutter exports the signed .ipa into build/ios/ipa relative to the app.
@@ -90,6 +112,22 @@ workflows:
           mkdir -p "$ARTIFACT_DIR"
           cp "$IPA_PATH" "$ARTIFACT_DIR/Gallerista.ipa"
           test -s "$ARTIFACT_DIR/Gallerista.ipa"
+
+          # Verify the exported binary, not just Flutter command-line arguments.
+          python3 - "$ARTIFACT_DIR/Gallerista.ipa" "$APP_VERSION" "$IOS_BUILD_NUMBER" "$APP_BUNDLE_ID" <<'PY'
+          import plistlib, sys, zipfile
+          path, version, build, bundle = sys.argv[1:]
+          with zipfile.ZipFile(path) as ipa:
+              names = [n for n in ipa.namelist() if n.startswith("Payload/") and n.count("/") == 2 and n.endswith(".app/Info.plist")]
+              if len(names) != 1:
+                  raise SystemExit("ERROR: Expected exactly one application Info.plist in the IPA.")
+              info = plistlib.loads(ipa.read(names[0]))
+          actual = (info.get("CFBundleShortVersionString"), str(info.get("CFBundleVersion")), info.get("CFBundleIdentifier"))
+          expected = (version, build, bundle)
+          if actual != expected:
+              raise SystemExit(f"ERROR: IPA version or bundle mismatch: {actual!r} != {expected!r}")
+          print(f"Verified IPA: {bundle} {version} ({build})")
+          PY
           echo "IPA ready for Codemagic artifact collection and TestFlight:"
           ls -lh "$ARTIFACT_DIR/Gallerista.ipa"
 
