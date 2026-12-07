@@ -12,3 +12,14 @@ export function homepageSubdomainError(slug: string, existing: readonly string[]
   if (existing.includes(slug)) return "You already have this subdomain.";
   return "";
 }
+
+/** A PIN is required only when homepage protection is switched on. */
+export function homepagePinError(enabled: boolean, pin: string): string {
+  return enabled && !/^[0-9]{6,8}$/.test(pin) ? "Enter a PIN with 6 to 8 digits." : "";
+}
+
+export function homepagePinForCreate(enabled: boolean, pin: string): string | undefined {
+  const error = homepagePinError(enabled, pin);
+  if (error) throw new Error(error);
+  return enabled ? pin : undefined;
+}

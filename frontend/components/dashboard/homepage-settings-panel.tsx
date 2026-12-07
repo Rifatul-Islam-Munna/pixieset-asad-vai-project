@@ -1,7 +1,7 @@
 "use client";
 
 import { confirmAction } from "@/lib/app-dialog";
-import { homepageSubdomainError, suggestHomepageSubdomain } from "@/lib/homepage-subdomain";
+import { homepagePinError, homepagePinForCreate, homepageSubdomainError, suggestHomepageSubdomain } from "@/lib/homepage-subdomain";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Check,
@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { PlanFeatureLock } from "@/components/dashboard/plan-feature-lock";
+import { usePlanFeatureAccess } from "@/api-hooks/use-plan-capabilities";
 import { useCollections } from "@/api-hooks/use-collections";
 import {
   type HomepageRecord,
@@ -61,6 +61,8 @@ const emptyForm: Omit<HomepageRecord, "_id" | "userId" | "slug" | "publicPath" |
 export function HomepageSettingsPanel() {
   const { query, update, createSubdomain, updateSubdomain, deleteSubdomain } = useHomepageSettings();
   const { collectionsQuery } = useCollections();
+  const pinAccess = usePlanFeatureAccess("passwordProtection");
+  const canSetPin = !pinAccess.loading && !pinAccess.locked;
   const record = query.data?.data;
   const publishedCollections = useMemo(
     () => (collectionsQuery.data?.data ?? []).filter((collection) => collection.status === "published"),
@@ -68,17 +70,19 @@ export function HomepageSettingsPanel() {
   );
   const [form, setForm] = useState(emptyForm);
   const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({});
+  const [pinEnabling, setPinEnabling] = useState<Record<string, boolean>>({});
   const origin = useSyncExternalStore(subscribeOrigin, browserOrigin, serverOrigin);
   const [copied, setCopied] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
   const [siteDrafts, setSiteDrafts] = useState<Record<string, Pick<HomepageSite, "name" | "slug">>>({});
   const [newSite, setNewSite] = useState({ name: "", slug: "" });
   const [newSitePin, setNewSitePin] = useState("");
+  const [newSitePinEnabled, setNewSitePinEnabled] = useState(false);
   const [customSlug, setCustomSlug] = useState(false);
   const [siteError, setSiteError] = useState("");
   const newSlugError = homepageSubdomainError(newSite.slug.trim(), (record?.sites ?? []).map((site) => site.slug));
-  const newPinError = newSitePin && !/^[0-9]{6,8}$/.test(newSitePin) ? "PIN must contain 6 to 8 digits." : "";
-  const creatingAllowed = Boolean(newSite.name.trim() && !newSlugError && !newPinError);
+  const newPinError = homepagePinError(newSitePinEnabled, newSitePin);
+  const creatingAllowed = Boolean(newSite.name.trim() && !newSlugError && !newPinError && (!newSitePinEnabled || canSetPin));
   const updateNewSiteName = (name: string) => {
     setSiteError("");
     setNewSite((current) => ({ name, slug: customSlug ? current.slug : suggestHomepageSubdomain(name) }));
@@ -132,16 +136,19 @@ export function HomepageSettingsPanel() {
     if (!canCreateSubdomain || createSubdomain.isPending) return;
     const error = !name ? "Enter a site name." : homepageSubdomainError(slug, (record?.sites ?? []).map((site) => site.slug));
     if (error || newPinError) { setSiteError(error || newPinError); return; }
+    if (newSitePinEnabled && !canSetPin) { setSiteError("PIN protection is not available on your current plan."); return; }
+    const pin = homepagePinForCreate(newSitePinEnabled, newSitePin);
     setSiteError("");
     createSubdomain.mutate(
-      { name, slug, ...(newSitePin ? { pin: newSitePin } : {}) },
+      { name, slug, ...(pin !== undefined ? { pin } : {}) },
       {
         onSuccess: () => {
           setNewSite({ name: "", slug: "" });
           setNewSitePin("");
+          setNewSitePinEnabled(false);
           setCustomSlug(false);
           setSiteError("");
-          toast.success(newSitePin ? "PIN-protected subdomain created" : "Public subdomain created");
+          toast.success(pin !== undefined ? "PIN-protected subdomain created" : "Public subdomain created");
         },
         onError: (error) => { setSiteError(error.message); toast.error(error.message); },
       },
@@ -184,15 +191,31 @@ export function HomepageSettingsPanel() {
   const saveSitePin = async (site: HomepageSite, remove = false) => {
     if (updateSubdomain.isPending) return;
     const pin = remove ? "" : pinDrafts[site.id] ?? "";
-    if (!remove && !/^[0-9]{6,8}$/.test(pin)) { toast.error("Enter a PIN with 6 to 8 digits"); return; }
+    if (!remove && (!canSetPin || homepagePinError(true, pin))) { toast.error(!canSetPin ? "PIN protection is not available on your current plan." : homepagePinError(true, pin)); return; }
     if (remove && !(await confirmAction("Remove homepage protection for " + site.slug + "? Anyone will be able to view its homepage."))) return;
     updateSubdomain.mutate({ siteId: site.id, pin }, {
       onSuccess: () => {
         setPinDrafts((current) => ({ ...current, [site.id]: "" }));
-        toast.success(remove ? "Homepage protection removed" : "Homepage PIN saved");
+        setPinEnabling((current) => ({ ...current, [site.id]: false }));
+        toast.success(remove ? "Homepage protection turned off" : "Homepage PIN saved");
       },
       onError: (error) => toast.error(error.message),
     });
+  };
+
+  const toggleSitePin = (site: HomepageSite, enabled: boolean) => {
+    if (updateSubdomain.isPending) return;
+    if (enabled) {
+      if (!canSetPin) return;
+      setPinEnabling((current) => ({ ...current, [site.id]: true }));
+      return;
+    }
+    if (site.hasPassword) {
+      void saveSitePin(site, true);
+      return;
+    }
+    setPinEnabling((current) => ({ ...current, [site.id]: false }));
+    setPinDrafts((current) => ({ ...current, [site.id]: "" }));
   };
 
   const uploadLogo = async (file?: File) => {
@@ -314,6 +337,8 @@ export function HomepageSettingsPanel() {
             <div className="grid gap-3">
               {(record?.sites ?? []).map((site) => {
                 const draft = siteDrafts[site.id] ?? { name: site.name, slug: site.slug };
+                const pinEnabled = site.hasPassword || Boolean(pinEnabling[site.id]);
+                const pinDraft = pinDrafts[site.id] ?? "";
                 return (
                   <div key={site.id} className="border border-[#E8E5E1] bg-white p-4">
                     <div className="mb-3 flex items-center justify-between gap-3">
@@ -339,18 +364,20 @@ export function HomepageSettingsPanel() {
                       </label>
                     </div>
                     <div className="mt-4 rounded-lg border border-[#E8E5E1] bg-[#FAFAF8] p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-2 text-sm font-semibold"><LockKeyhole className="size-4 text-[#6F57D9]" />Homepage PIN (optional)</span>
-                        <span className={"text-xs font-semibold " + (site.hasPassword ? "text-emerald-700" : "text-[#667085]")}>{site.hasPin ? "PIN protected" : site.hasPassword ? "Password protected (legacy)" : "Public - no PIN"}</span>
-                      </div>
-                      <PlanFeatureLock feature="passwordProtection" label="PIN Protection" compact>
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} aria-label={"PIN for " + site.slug} value={pinDrafts[site.id] ?? ""} onChange={(event) => setPinDrafts((current) => ({ ...current, [site.id]: event.target.value.replace(/[^0-9]/g, "").slice(0, 8) }))} placeholder={site.hasPassword ? "Enter a new PIN" : "Enter a 6-8 digit PIN"} className="h-10 min-w-0 flex-1 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6F57D9]" />
-                          <button type="button" onClick={() => void saveSitePin(site)} disabled={updateSubdomain.isPending || !/^[0-9]{6,8}$/.test(pinDrafts[site.id] ?? "")} className="h-10 rounded-md bg-[#6337d8] px-3 text-xs font-semibold text-white disabled:opacity-50">{site.hasPassword ? "Change PIN" : "Set PIN"}</button>
+                      <PinProtectionSwitch checked={pinEnabled} onCheckedChange={(checked) => toggleSitePin(site, checked)} disabled={updateSubdomain.isPending || (!pinEnabled && !canSetPin)} label={"PIN protection for " + site.slug} description={site.hasPin ? "PIN protected" : site.hasPassword ? "Existing password protection is on" : pinEnabled ? "Enter and save a PIN to activate protection" : "Off - anyone can view this homepage"} />
+                      {pinEnabled && (
+                        <div className="mt-3 grid gap-2 border-t border-[#E8E5E1] pt-3">
+                          {site.hasPassword && <p className="text-xs text-[#667085]">Your current {site.hasPin ? "PIN" : "password"} remains active until you save a new PIN.</p>}
+                          <label className="grid gap-1.5 text-xs font-semibold">{site.hasPassword ? "Change PIN" : "Set PIN (required)"}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} aria-label={"PIN for " + site.slug} value={pinDraft} onChange={(event) => setPinDrafts((current) => ({ ...current, [site.id]: event.target.value.replace(/[^0-9]/g, "").slice(0, 8) }))} placeholder="Enter a 6-8 digit PIN" disabled={!canSetPin || updateSubdomain.isPending} className="h-10 min-w-0 flex-1 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6F57D9] disabled:opacity-50" />
+                              <button type="button" onClick={() => void saveSitePin(site)} disabled={!canSetPin || updateSubdomain.isPending || Boolean(homepagePinError(true, pinDraft))} className="h-10 rounded-md bg-[#6337d8] px-3 text-xs font-semibold text-white disabled:opacity-50">{site.hasPassword ? "Change PIN" : "Save PIN"}</button>
+                            </div>
+                          </label>
+                          {!site.hasPassword && <p className="text-xs text-[#667085]">Protection is not active until you save the PIN.</p>}
                         </div>
-                      </PlanFeatureLock>
-                      {site.hasPassword && <button type="button" disabled={updateSubdomain.isPending} onClick={() => void saveSitePin(site, true)} className="mt-2 text-xs font-semibold text-red-600 disabled:opacity-50">Remove protection</button>}
-                      <p className="mt-2 text-xs text-[#667085]">Visitors must enter the PIN before viewing this homepage. Other subdomains are unaffected.</p>
+                      )}
+                      {pinAccess.locked && <p className="mt-2 text-xs text-[#667085]">Setting a PIN is not included in your current plan.</p>}
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                       <a href={homepageUrl(origin, site.slug)} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#6337d8] hover:underline">
@@ -378,13 +405,17 @@ export function HomepageSettingsPanel() {
                 <label className="grid gap-1.5 text-xs font-semibold">Subdomain
                   <input value={newSite.slug} onChange={(event) => { setCustomSlug(true); setSiteError(""); setNewSite((current) => ({ ...current, slug: event.target.value.toLowerCase().trim() })); }} maxLength={63} placeholder="wedding-photography" disabled={!canCreateSubdomain || createSubdomain.isPending} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
                 </label>
-                <PlanFeatureLock feature="passwordProtection" label="PIN Protection" compact>
-                  <label className="grid gap-1.5 text-xs font-semibold">Homepage PIN (optional)
-                    <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={newSitePin} onChange={(event) => { setSiteError(""); setNewSitePin(event.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }} placeholder="Leave blank for a public homepage" disabled={!canCreateSubdomain || createSubdomain.isPending} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
-                    <span className="text-[11px] font-normal text-[#667085]">Set a 6-8 digit PIN now or leave blank. You can change or remove it later.</span>
-                  </label>
-                </PlanFeatureLock>
-                {newPinError && <p role="alert" className="text-xs text-red-600">{newPinError}</p>}
+                <div className="rounded-lg border border-[#e4ddfa] bg-white p-3">
+                  <PinProtectionSwitch checked={newSitePinEnabled} disabled={!canCreateSubdomain || createSubdomain.isPending || (!newSitePinEnabled && !canSetPin)} onCheckedChange={(checked) => { if (checked && !canSetPin) return; setNewSitePinEnabled(checked); setSiteError(""); if (!checked) setNewSitePin(""); }} label="PIN protection for new subdomain" description={newSitePinEnabled ? "On - visitors must enter a PIN" : "Off - public homepage"} />
+                  {newSitePinEnabled && (
+                    <label className="mt-3 grid gap-1.5 border-t border-[#E8E5E1] pt-3 text-xs font-semibold">Homepage PIN (required)
+                      <input type="password" inputMode="numeric" autoComplete="new-password" required pattern="[0-9]{6,8}" minLength={6} maxLength={8} value={newSitePin} onChange={(event) => { setSiteError(""); setNewSitePin(event.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }} placeholder="Enter a 6-8 digit PIN" disabled={!canCreateSubdomain || createSubdomain.isPending || !canSetPin} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
+                      <span className="text-[11px] font-normal text-[#667085]">A PIN is required while protection is on. You can change it anytime.</span>
+                    </label>
+                  )}
+                  {pinAccess.locked && <p className="mt-2 text-xs text-[#667085]">PIN protection is not included in your current plan.</p>}
+                </div>
+                {newSitePinEnabled && newSitePin && newPinError && <p role="alert" className="text-xs text-red-600">{newPinError}</p>}
                 {newSite.slug && <p className="break-all rounded-md bg-white p-3 text-xs text-[#6337d8]"><span className="mb-1 block font-semibold text-[#667085]">Your new address</span>{homepageUrl(origin, newSite.slug)}</p>}
                 {(siteError || (newSite.slug && newSlugError)) && <p role="alert" className="text-xs text-red-600">{siteError || newSlugError}</p>}
               </div>
@@ -542,6 +573,20 @@ function SocialIcon({ network }: { network: "instagram" | "facebook" | "youtube"
   const labels = { instagram: "IG", facebook: "f", youtube: "▶", linkedin: "in" };
   const colors = { instagram: "bg-[#E4405F]", facebook: "bg-[#1877F2]", youtube: "bg-[#FF0000]", linkedin: "bg-[#0A66C2]" };
   return <span aria-hidden="true" className={`inline-flex size-5 items-center justify-center rounded-[4px] text-[9px] font-black normal-case tracking-[-0.03em] text-white ${colors[network]}`}>{labels[network]}</span>;
+}
+
+function PinProtectionSwitch({ checked, disabled, onCheckedChange, label, description }: { checked: boolean; disabled?: boolean; onCheckedChange: (checked: boolean) => void; label: string; description: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <p className="flex items-center gap-2 text-sm font-semibold"><LockKeyhole className="size-4 shrink-0 text-[#6F57D9]" />PIN Protection</p>
+        <p className="mt-1 text-xs text-[#667085]">{description}</p>
+      </div>
+      <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onCheckedChange(!checked)} className={"relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-1 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6337d8] disabled:cursor-not-allowed disabled:opacity-50 " + (checked ? "bg-[#6337d8]" : "bg-[#d8d8d8]")}>
+        <span aria-hidden="true" className={"block size-4 rounded-full bg-white shadow-sm transition-transform " + (checked ? "translate-x-5" : "translate-x-0")} />
+      </button>
+    </div>
+  );
 }
 
 function HelpText({ children }: { children: ReactNode }) {

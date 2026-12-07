@@ -360,8 +360,8 @@ export function CollectionSharePage({
 
   return (
     <main className="flex min-h-screen flex-col bg-white text-[#151515]">
-      <header className="flex h-[88px] shrink-0 items-center justify-between border-b border-[#e7e7e7] px-5 md:px-10">
-        <div className="flex items-center gap-4 md:gap-5">
+      <header className="flex min-h-[88px] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-[#e7e7e7] bg-white px-4 py-3 md:px-10">
+        <div className="flex min-w-0 items-center gap-2 md:gap-5">
           <button
             type="button"
             onClick={() =>
@@ -369,14 +369,14 @@ export function CollectionSharePage({
                 `/dashboard/${section}/collections/${collectionId}`,
               )
             }
-            className="flex size-9 items-center justify-center text-[#555] transition hover:bg-[#f6f6f6]"
+            className="flex size-9 shrink-0 items-center justify-center text-[#555] transition hover:bg-[#f6f6f6]"
             aria-label="Close sharing"
           >
             <X className="size-5" />
           </button>
           <h1 className="text-[17px] font-medium">Share Collection</h1>
         </div>
-        <div className="flex items-center gap-4 text-sm md:gap-8">
+        <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-3 text-sm sm:w-auto md:gap-5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -424,6 +424,24 @@ export function CollectionSharePage({
           >
             Get direct link
           </button>
+          <div className="ml-auto flex shrink-0 items-center justify-end gap-2 sm:gap-3" aria-label="Email actions">
+            <Button type="button" variant="outline" className="h-10 gap-1.5 rounded-md border-[#008e80] px-3 text-xs sm:h-11 sm:gap-2 sm:px-4 sm:text-sm text-[#008e80] hover:bg-[#f2fbf9] hover:text-[#00796d]" disabled={sending || uploading || savingTemplate || !subject.trim()} onClick={openSaveTemplate}>
+              <Save className="size-4" /> Save as Template
+            </Button>
+            <Button
+              type="button"
+              className="h-10 rounded-md bg-[#22bda7] px-3 text-xs text-white hover:bg-[#19a995] sm:h-11 sm:min-w-24 sm:px-4 sm:text-sm"
+              disabled={sending || uploading || savingTemplate || !recipient.trim() || !subject.trim()}
+              onClick={() => void send()}
+            >
+              {sending ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Send className="size-4" />
+              )}
+              {sending ? "Sending..." : "Send"}
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -550,23 +568,7 @@ export function CollectionSharePage({
             </div>
           </div>
 
-          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-4 md:px-8">
-            <Button type="button" variant="outline" className="h-11 gap-2 border-[#008e80] text-[#008e80] hover:bg-[#f2fbf9] hover:text-[#00796d]" disabled={sending || uploading || savingTemplate || !subject.trim()} onClick={openSaveTemplate}>
-              <Save className="size-4" /> Save as Template
-            </Button>
-            <Button
-              className="h-11 min-w-32 rounded-none bg-[#22bda7] text-white hover:bg-[#19a995]"
-              disabled={sending || uploading || savingTemplate || !recipient.trim() || !subject.trim()}
-              onClick={() => void send()}
-            >
-              {sending ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Send className="size-4" />
-              )}
-              {sending ? "Sending..." : "Send"}
-            </Button>
-          </footer>
+
         </section>
 
         <aside className="min-w-0 min-h-[calc(100vh-5.5rem)] overflow-y-auto bg-[#f3f2ef] px-3 py-6 md:px-8 md:py-10 lg:sticky lg:top-0 lg:h-screen lg:self-start">
