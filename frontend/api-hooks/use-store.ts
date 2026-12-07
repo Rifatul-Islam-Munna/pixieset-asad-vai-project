@@ -1,5 +1,6 @@
 "use client";
 
+import { galleryCacheTargets, invalidateStoreOrders, invalidateStoreCatalog, invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DeleteRequestAxios,
@@ -243,13 +244,15 @@ export type StoreProductPayload = Omit<
   price: number;
 };
 
-export function useStorePriceSheets(collectionId?: string) {
+export function useStorePriceSheets(collectionId?: string, enabled = true) {
   const queryClient = useQueryClient();
   const queryKey = ["store-price-sheets", collectionId ?? "all"] as const;
   const queryString = collectionId
     ? `?collectionId=${encodeURIComponent(collectionId)}`
     : "";
   const priceSheetsQuery = useQuery({
+    enabled,
+    staleTime: 30_000,
     queryKey,
     queryFn: () =>
       GetRequestNormal<ListResponse<StorePriceSheetRecord[]>>(
@@ -273,9 +276,7 @@ export function useStorePriceSheets(collectionId?: string) {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
-    },
+    onSuccess: (_data, variables) => invalidateRelated(queryClient, [cacheTarget(["store-price-sheets"]), cacheTarget(["price-sheet-galleries"]), cacheTarget(["store-dashboard"]), ...galleryCacheTargets(variables.collectionIds ?? [])]),
   });
 
   const deletePriceSheet = useMutation({
@@ -287,8 +288,10 @@ export function useStorePriceSheets(collectionId?: string) {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
+    onSuccess: (_data, id) => {
+      queryClient.removeQueries({ queryKey: ["store-price-sheet", id] });
+      void invalidateStoreCatalog(queryClient, id);
+      void invalidateRelated(queryClient, [cacheTarget(["collections"], true), ...queryClient.getQueryCache().findAll({ queryKey: ["collections"] }).filter(q => q.queryKey.length === 2).map(q => cacheTarget(q.queryKey, true))]);
     },
   });
 
@@ -317,8 +320,8 @@ export function useAssignPriceSheet() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: async () => {
-      await Promise.all([["store-price-sheets"], ["store-price-sheet"], ["price-sheet-galleries"], ["collections"], ["collection-store-catalog"], ["store-dashboard"]].map(queryKey => client.invalidateQueries({ queryKey })));
+    onSuccess: async (_data, variables) => {
+      await invalidateRelated(client, [cacheTarget(["store-price-sheets"]), cacheTarget(["store-price-sheet", variables.sheetId]), cacheTarget(["price-sheet-galleries"]), cacheTarget(["store-dashboard"]), ...variables.collectionIds.map(id => cacheTarget(["collection-store-catalog", id])), ...galleryCacheTargets(variables.collectionIds)]);
     },
   });
 }
@@ -332,7 +335,7 @@ export function usePriceSheetCoverUpdate() {
       return data;
     },
     onSuccess: async (_data, variables) => {
-      await Promise.all([client.invalidateQueries({ queryKey: ["store-price-sheets"] }), client.invalidateQueries({ queryKey: ["store-price-sheet", variables.sheetId] })]);
+      await invalidateStoreCatalog(client, variables.sheetId);
     },
   });
 }
@@ -360,7 +363,7 @@ export function useStorePriceSheet(priceSheetId?: string) {
     },
     onSuccess: async (response) => {
       if (response?.data) queryClient.setQueryData<ListResponse<StorePriceSheetRecord & { products: StoreProductRecord[] }>>(["store-price-sheet", priceSheetId], current => current ? { ...current, data: { ...current.data, ...response.data, products: current.data.products } } : current);
-      await Promise.all([queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] }), queryClient.invalidateQueries({ queryKey: ["store-price-sheet", priceSheetId] })]);
+      await invalidateStoreCatalog(queryClient, priceSheetId);
     },
   });
 
@@ -375,8 +378,7 @@ export function useStorePriceSheet(priceSheetId?: string) {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheet", priceSheetId] });
+      void invalidateStoreCatalog(queryClient, priceSheetId);
     },
   });
 
@@ -397,7 +399,7 @@ export function useStorePriceSheet(priceSheetId?: string) {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheet", priceSheetId] });
+      void invalidateStoreCatalog(queryClient, priceSheetId);
     },
   });
 
@@ -412,8 +414,7 @@ export function useStorePriceSheet(priceSheetId?: string) {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheet", priceSheetId] });
+      void invalidateStoreCatalog(queryClient, priceSheetId);
     },
   });
 
@@ -460,8 +461,7 @@ export function useStoreProductUpdate() {
       return data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheet", variables.priceSheetId] });
+      void invalidateStoreCatalog(queryClient, variables.priceSheetId);
     },
   });
 }
@@ -485,8 +485,7 @@ export function useStoreProductDelete() {
       return data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheets"] });
-      queryClient.invalidateQueries({ queryKey: ["store-price-sheet", variables.priceSheetId] });
+      void invalidateStoreCatalog(queryClient, variables.priceSheetId);
     },
   });
 }
@@ -534,6 +533,7 @@ export function useStoreSettings() {
 }
 
 export function useStripePayments() {
+  const queryClient = useQueryClient();
   const createIntent = useMutation({
     mutationFn: async (payload: { amount: number; currency?: string; orderId?: string }) => {
       const [data, error] = await PostRequestAxios<{
@@ -565,16 +565,19 @@ export function useStripePayments() {
       if (error) throw new Error(error.message);
       return data;
     },
+    onSuccess: (response) => { if (response?.data?.success) void invalidateStoreOrders(queryClient); },
   });
 
   return { createIntent, verifyPayment };
 }
 
-export function useStoreOrders() {
+export function useStoreOrders(options: { enabled?: boolean; collectionId?: string } = {}) {
   const queryClient = useQueryClient();
   const ordersQuery = useQuery({
-    queryKey: ["store-orders"],
-    queryFn: () => GetRequestNormal<ListResponse<StoreOrderRecord[]>>("/store/orders"),
+    enabled: options.enabled !== false,
+    staleTime: 30_000,
+    queryKey: options.collectionId ? ["store-orders", options.collectionId] : ["store-orders"],
+    queryFn: () => GetRequestNormal<ListResponse<StoreOrderRecord[]>>("/store/orders" + (options.collectionId ? "?collectionId=" + encodeURIComponent(options.collectionId) : "")),
   });
 
   const createOrder = useMutation({
@@ -586,9 +589,7 @@ export function useStoreOrders() {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["store-customers"] });
-      queryClient.invalidateQueries({ queryKey: ["store-dashboard"] });
+      void invalidateStoreOrders(queryClient);
     },
   });
 
@@ -607,9 +608,7 @@ export function useStoreOrders() {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["store-customers"] });
-      queryClient.invalidateQueries({ queryKey: ["store-dashboard"] });
+      void invalidateStoreOrders(queryClient);
     },
   });
 
@@ -622,7 +621,7 @@ export function useStoreOrders() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['store-orders'] }),
+    onSuccess: () => invalidateStoreOrders(queryClient),
   });
 
   const deleteOrder = useMutation({
@@ -634,9 +633,7 @@ export function useStoreOrders() {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["store-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["store-customers"] });
-      queryClient.invalidateQueries({ queryKey: ["store-dashboard"] });
+      void invalidateStoreOrders(queryClient);
     },
   });
 

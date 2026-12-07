@@ -337,7 +337,7 @@ export function CollectionSharePage({
             : []),
         ],
       });
-      await recordEmailUsage(recipients.length).catch(() => null);
+      await recordEmailUsage(recipients.length).then(value => { window.dispatchEvent(new Event("gallerista-billing-changed")); return value; }).catch(() => null);
       toast.success(
         `Collection shared with ${recipients.length} recipient${recipients.length === 1 ? "" : "s"}`,
       );

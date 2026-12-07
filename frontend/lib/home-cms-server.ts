@@ -2,14 +2,15 @@ import { mergeHomeCms, type HomeCmsData } from "@/lib/home-cms";
 import { apiBaseUrl } from "@/lib/api-base-url";
 import { cache } from "react";
 
-export const getHomeCms = cache(async () => {
+const loadHomeCms = cache(async (scope: "" | "/shell" | "/email-templates"): Promise<HomeCmsData> => {
   try {
-    const response = await fetch(`${apiBaseUrl()}/home-cms`, {
+    const response = await fetch(`${apiBaseUrl()}/home-cms${scope}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
       next: { revalidate: 0 },
       headers: { "Cache-Control": "no-cache, no-store" },
     });
+    if (scope && (response.status === 404 || response.status === 405)) return loadHomeCms("");
     if (!response.ok) throw new Error(`Home CMS request failed (${response.status})`);
     const payload = await response.json();
     return mergeHomeCms(payload?.data as Partial<HomeCmsData>);
@@ -20,3 +21,7 @@ export const getHomeCms = cache(async () => {
     return mergeHomeCms();
   }
 });
+
+export const getHomeCms = () => loadHomeCms("");
+export const getHomeCmsShell = () => loadHomeCms("/shell");
+export const getHomeCmsEmailTemplates = () => loadHomeCms("/email-templates");

@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, invalidateBilling, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
 import {
@@ -144,7 +145,7 @@ export function useMobileGalleryApps(params?: { search?: string; page?: number; 
       if (error || !data) throw new Error(error?.message || "Could not update app");
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["mobile-gallery-apps"] }),
+    onSuccess: (_data, variables) => invalidateRelated(client, [cacheTarget(["mobile-gallery-apps"]), cacheTarget(["mobile-gallery-app", variables.id])]),
   });
   const deleteApp = useMutation({
     mutationFn: async (id: string) => {
@@ -152,8 +153,10 @@ export function useMobileGalleryApps(params?: { search?: string; page?: number; 
       if (error || !data) throw new Error(error?.message || "Could not delete app");
       return data;
     },
-    onSuccess: () => {
-      client.invalidateQueries({ queryKey: ["mobile-gallery-apps"] });
+    onSuccess: (_data, id) => {
+      client.removeQueries({ queryKey: ["mobile-gallery-app", id] });
+      void invalidateRelated(client, [cacheTarget(["mobile-gallery-apps"])]);
+      void invalidateBilling(client);
       notifyStorageChanged();
     },
   });
@@ -167,12 +170,10 @@ export function useMobileGalleryApp(appId?: string) {
     queryKey: ["mobile-gallery-app", appId],
     queryFn: () => GetRequestNormal<Data<MobileGalleryApp>>(`/mobile-gallery/apps/${appId}?limit=60&offset=0`),
   });
-  const refresh = () => {
-    client.invalidateQueries({ queryKey: ["mobile-gallery-app", appId] });
-    client.invalidateQueries({ queryKey: ["mobile-gallery-apps"] });
-  };
+  const refresh = () => invalidateRelated(client, [cacheTarget(["mobile-gallery-app", appId]), cacheTarget(["mobile-gallery-apps"])]);
   const refreshStorage = () => {
-    refresh();
+    void refresh();
+    void invalidateBilling(client);
     notifyStorageChanged();
   };
   const updateApp = useMutation({
@@ -217,7 +218,7 @@ export function useMobileGalleryApp(appId?: string) {
       }
       return { data: uploaded } as Data<MobileGalleryImage[]>;
     },
-    onSuccess: refreshStorage,
+    onSettled: refreshStorage,
   });
   const reorderImages = useMutation({
     mutationFn: async (imageIds: string[]) => {
@@ -250,6 +251,7 @@ export function useMobileGalleryApp(appId?: string) {
       if (error || !data) throw new Error(error?.message || "Could not process invitation");
       return data;
     },
+    onSuccess: () => invalidateBilling(client),
   });
   return { appQuery, updateApp, uploadImages, reorderImages, deleteImage, sendInvite };
 }
@@ -275,7 +277,7 @@ export function useMobileGalleryProfile() {
       if (error || !data) throw new Error(error?.message || "Could not update settings");
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["mobile-gallery-profile"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["mobile-gallery-profile"]), cacheTarget(["mobile-gallery-app"])]),
   });
   return { profileQuery, updateProfile };
 }

@@ -1,3 +1,4 @@
+import { runtimeRole } from 'src/lib/runtime-role';
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { JwtService } from '@nestjs/jwt';
@@ -48,6 +49,7 @@ export class AdminService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (runtimeRole() === "worker") return;
     const settings = await this.freePlanSettings.get();
     await this.syncFreeUsers(settings);
   }
@@ -1034,7 +1036,11 @@ export class AdminService implements OnModuleInit {
           planFeatures: features,
         };
 
-        await this.userModel.updateOne({ _id: userId }, { $set: current });
+        const previousFeatures = user.planFeatures ?? {};
+        const changed = Object.entries(current).some(([key, value]) => key === "planFeatures"
+          ? Object.keys(features).length !== Object.keys(previousFeatures).length || Object.entries(features).some(([feature, enabled]) => (previousFeatures as Record<string, unknown>)[feature] !== enabled)
+          : (user as unknown as Record<string, unknown>)[key] !== value);
+        if (changed) await this.userModel.updateOne({ _id: userId, planId: user.planId }, { $set: current });
 
         return {
           planName: current.planName,

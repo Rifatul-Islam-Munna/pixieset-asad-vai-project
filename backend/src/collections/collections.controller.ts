@@ -366,9 +366,14 @@ export class CollectionsController {
   }
 
   @Get()
-  async findAll(@Req() req: ExpressRequest) {
-    const data = await this.collectionsService.findAll(req.user.id);
+  async findAll(@Req() req: ExpressRequest, @Query("thumbnails") thumbnails?: string) {
+    const data = await this.collectionsService.findAll(req.user.id, thumbnails === "1");
     return { data };
+  }
+
+  @Get('dashboard-notifications')
+  async dashboardNotifications(@Req() req: ExpressRequest) {
+    return { data: await this.collectionsService.dashboardNotifications(req.user.id) };
   }
 
   @Get('dashboard-overview')
@@ -603,12 +608,14 @@ export class CollectionsController {
     @Req() req: ExpressRequest,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('compact') compact?: string,
   ) {
     const data = await this.collectionsService.findOne(
       req.user.id,
       id,
       limit,
       offset,
+      compact === "1",
     );
     return { data };
   }

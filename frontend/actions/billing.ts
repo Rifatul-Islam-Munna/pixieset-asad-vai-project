@@ -88,10 +88,10 @@ async function authedRequest<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
-export async function getBillingOverview() {
+export async function getBillingOverview(refreshStorage = true) {
   const [plans, user, paymentMethods] = await Promise.all([
     authedRequest<AdminPlan[]>("/billing/plans"),
-    authedRequest<BillingUser>("/user/get-my-profile"),
+    authedRequest<BillingUser>("/user/get-my-profile" + (refreshStorage ? "?refreshStorage=1" : "")),
     getPublicPaymentMethods(),
   ]);
   return { plans: plans.filter(plan => plan.productType !== "studio-manager"), user, paymentMethods };

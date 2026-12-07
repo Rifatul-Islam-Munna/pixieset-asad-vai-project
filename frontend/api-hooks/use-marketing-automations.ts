@@ -1,3 +1,4 @@
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
 
@@ -77,7 +78,7 @@ export function useMarketingAutomations() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["marketing-automations"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["marketing-automations"])]),
   });
   const update = useMutation({
     mutationFn: async ({ id, patch }: { id: string; patch: Partial<CreateMarketingAutomationPayload> }) => {
@@ -85,7 +86,7 @@ export function useMarketingAutomations() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["marketing-automations"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["marketing-automations"])]),
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
@@ -93,7 +94,7 @@ export function useMarketingAutomations() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["marketing-automations"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["marketing-automations"])]),
   });
   return { query, create, update, remove };
 }

@@ -1,3 +1,4 @@
+import { runtimeRole } from 'src/lib/runtime-role';
 import { HttpException, HttpStatus, Injectable, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -44,6 +45,7 @@ export class UserService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (runtimeRole() === "worker") return;
     const adminEmail = this.configService.get<string>('ADMIN_EMAIL') ?? 'test@gmail.com';
     const adminPassword = this.configService.get<string>('ADMIN_PASSWORD') ?? '11111111';
 
@@ -420,7 +422,7 @@ export class UserService implements OnModuleInit {
     return { message: 'User verified successfully', data: safeUser, access_token };
   }
 
-  async findProfile(id: string) {
+  async findProfile(id: string, refreshStorage = true) {
     const monthKey = new Date().toISOString().slice(0, 7);
     const userRecord = await this.userModel.findById(id).select('-password');
     if (userRecord?.planExpiresAt && userRecord.planExpiresAt <= new Date()) {
@@ -454,9 +456,8 @@ export class UserService implements OnModuleInit {
     if (!user) {
       throw new HttpException('User not found', HttpStatus.NOT_FOUND);
     }
-    // Auto-recalculate storage from actual images to fix any drift
-    const recalculated = await this.recalculateStorage(id);
-    user.storageUsedBytes = recalculated;
+    // The upload/delete paths maintain this counter; reconcile only on an explicit storage refresh.
+    if (refreshStorage) user.storageUsedBytes = await this.recalculateStorage(id);
 
     return { data: user };
   }
@@ -574,6 +575,7 @@ export class UserService implements OnModuleInit {
   }
 
   async recalculateStorage(userId: string): Promise<number> {
+    const snapshot = await this.userModel.findById(userId).select("storageUsedBytes").lean();
     const [collectionResult, mobileResult] = await Promise.all([
       this.collectionImageModel.aggregate([
         { $match: { userId } },
@@ -585,8 +587,11 @@ export class UserService implements OnModuleInit {
       ]),
     ]);
     const totalBytes = Math.max(0, Number(collectionResult[0]?.total ?? 0) + Number(mobileResult[0]?.total ?? 0));
-    await this.userModel.updateOne({ _id: userId }, { $set: { storageUsedBytes: totalBytes } });
-    return totalBytes;
+    if (!snapshot || Number(snapshot.storageUsedBytes ?? 0) === totalBytes) return totalBytes;
+    const updated = await this.userModel.updateOne({ _id: userId, storageUsedBytes: snapshot.storageUsedBytes ?? null }, { $set: { storageUsedBytes: totalBytes } });
+    if (updated.matchedCount) return totalBytes;
+    const current = await this.userModel.findById(userId).select("storageUsedBytes").lean();
+    return Math.max(0, Number(current?.storageUsedBytes ?? totalBytes));
   }
 
   private signToken(user: any) {

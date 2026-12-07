@@ -18,6 +18,14 @@ export class HomeCmsController {
     return { data };
   }
 
+  @Get("shell")
+  @Header("Cache-Control", "no-store")
+  async publicHomeCmsShell() { return { data: await this.homeCmsService.getHomeCms("shell") }; }
+
+  @Get("email-templates")
+  @Header("Cache-Control", "no-store")
+  async publicEmailTemplates() { return { data: await this.homeCmsService.getHomeCms("email-templates") }; }
+
   @Patch()
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0, s-maxage=0')
   @UseGuards(AuthGuard, RolesGuard)

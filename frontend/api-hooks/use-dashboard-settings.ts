@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DeleteRequestAxios,
@@ -34,17 +35,32 @@ type SaveSettingPayload<T = unknown> = {
 export function useDashboardSettings<T = unknown>(
   type: DashboardSettingType,
   collectionId?: string,
+  enabled = true,
 ) {
   const queryClient = useQueryClient();
   const queryKey = ["dashboard-settings", type, collectionId ?? "all"] as const;
   const queryString = collectionId ? `?collectionId=${encodeURIComponent(collectionId)}` : "";
 
   const query = useQuery({
+    enabled,
+    staleTime: 60_000,
     queryKey,
     queryFn: () =>
       GetRequestNormal<DashboardSettingsResponse<T>>(`/settings/${type}${queryString}`),
   });
 
+  const refresh = () => {
+    const targets = [cacheTarget(["dashboard-settings", type])];
+    if (type === "watermark" || type === "preset") {
+      targets.push(cacheTarget(["collection-images"]), cacheTarget(["image-metadata"]));
+      // A preset or watermark can affect multiple galleries. Refresh list and detail only, not all status/activity queries.
+      for (const query of queryClient.getQueryCache().findAll({ queryKey: ["collections"] })) {
+        if (query.queryKey.length <= 2) targets.push(cacheTarget(query.queryKey, true));
+      }
+    }
+    if (type === "branding" || type === "preference") targets.push(cacheTarget(["homepage-settings"]), cacheTarget(["account-profile"]));
+    return invalidateRelated(queryClient, targets);
+  };
   const saveSetting = useMutation({
     mutationFn: async (payload: SaveSettingPayload<T>) => {
       const [data, error] = await PostRequestAxios<{
@@ -62,16 +78,7 @@ export function useDashboardSettings<T = unknown>(
           data: [saved, ...(previous?.data ?? []).filter((row) => row.localId !== saved.localId)],
         }));
       }
-      void queryClient.invalidateQueries({ queryKey });
-      if (type === "watermark") {
-        // Collection image responses carry Imagor URLs derived from the saved
-        // watermark. Refetch them immediately so position/style changes never
-        // keep using an older transformed URL from React Query.
-        void queryClient.invalidateQueries({
-          queryKey: ["collections"],
-          refetchType: "all",
-        });
-      }
+      void refresh();
     },
   });
 
@@ -91,13 +98,7 @@ export function useDashboardSettings<T = unknown>(
           data: previous.data.filter((row) => row.localId !== localId),
         }) : previous);
       }
-      void queryClient.invalidateQueries({ queryKey });
-      if (type === "watermark") {
-        void queryClient.invalidateQueries({
-          queryKey: ["collections"],
-          refetchType: "all",
-        });
-      }
+      void refresh();
     },
   });
 

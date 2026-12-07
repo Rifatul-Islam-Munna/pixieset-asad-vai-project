@@ -1,3 +1,4 @@
+import { runtimeRole } from 'src/lib/runtime-role';
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
 import { streamPhotoZip, type PhotoZipEntry } from 'src/lib/stream-photo-zip';
@@ -369,7 +370,7 @@ export class CollectionDownloadDeliveryService {
 
   @Interval(3000)
   async processQueue() {
-    if (this.processing) return;
+    if (runtimeRole() === "api" || this.processing) return;
     this.processing = true;
     try {
       if (Date.now() - this.lastCleanupAt > 10 * 60 * 1000) {

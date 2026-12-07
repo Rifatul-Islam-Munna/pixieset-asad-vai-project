@@ -118,7 +118,7 @@ export const GetRequestNormalResult = async <T>(url: string,revalidate=0,revalid
     const { access_token } = await getToken();
     try {
       const data = await fetchBackendJson<T>(`${apiBaseUrl()}${url}`, {
-        next: { revalidate, tags: [revalidateTags] },
+        ...(access_token || revalidate === 0 ? { cache: "no-store" as const } : { next: { revalidate, tags: [revalidateTags] } }),
         headers: { access_token: access_token || '' },
       });
       return { ok: true, data };

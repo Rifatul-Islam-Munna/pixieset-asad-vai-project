@@ -1,5 +1,5 @@
 import { getHeapStatistics } from 'node:v8';
-import { performance } from 'node:perf_hooks';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 
 const MiB = 1024 * 1024;
 function numberEnv(key: string, fallback: number, min: number, max: number) {
@@ -15,6 +15,14 @@ let lastCpu = process.cpuUsage();
 let cpuPercent = 0;
 let lastWarningAt = 0;
 let lastMetricsAt = 0;
+const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+let loopLagMs = 0;
+let diagnosticsStarted = false;
+
+export function runtimeRole(): "combined" | "api" | "worker" {
+  const role = process.env.APP_RUNTIME_ROLE?.trim().toLowerCase();
+  return role === "api" || role === "worker" ? role : "combined";
+}
 
 export function backgroundPressureReason(rssMb: number, heapRatio: number, cpu: number, rssLimit: number, cpuLimit: number) {
   if (rssMb >= rssLimit) return 'rss';
@@ -35,11 +43,12 @@ function pressure() {
   const constrained = process.constrainedMemory?.() || Infinity;
   const rssLimit = Math.min(numberEnv('BACKGROUND_RSS_LIMIT_MB', 1350, 128, 8192), constrained / MiB * 0.72);
   const heapRatio = memory.heapUsed / getHeapStatistics().heap_size_limit;
-  const reason = backgroundPressureReason(memory.rss / MiB, heapRatio, cpuPercent, rssLimit, numberEnv('BACKGROUND_CPU_LIMIT_PERCENT', 150, 10, 800));
+  const loopLimitMs = numberEnv('BACKGROUND_EVENT_LOOP_LIMIT_MS', 0, 0, 5000);
+  const reason = backgroundPressureReason(memory.rss / MiB, heapRatio, cpuPercent, rssLimit, numberEnv('BACKGROUND_CPU_LIMIT_PERCENT', 150, 10, 800)) ?? (loopLimitMs > 0 && loopLagMs >= loopLimitMs ? 'event-loop' : undefined);
   const nowMs = Date.now();
   if (nowMs - lastMetricsAt >= 30_000) {
     lastMetricsAt = nowMs;
-    console.info('[runtime] rssMB=' + Math.round(memory.rss / MiB) + ' heapMB=' + Math.round(memory.heapUsed / MiB) + ' externalMB=' + Math.round(memory.external / MiB) + ' cpuPercent=' + Math.round(cpuPercent) + ' background=' + (active ?? 'idle'));
+    console.info('[runtime] rssMB=' + Math.round(memory.rss / MiB) + ' heapMB=' + Math.round(memory.heapUsed / MiB) + ' externalMB=' + Math.round(memory.external / MiB) + ' cpuPercent=' + Math.round(cpuPercent) + ' loopP95Ms=' + Math.round(loopLagMs) + ' role=' + runtimeRole() + ' background=' + (active ?? 'idle'));
   }
   if (reason && nowMs - lastWarningAt >= 30_000) {
     lastWarningAt = nowMs;
@@ -48,9 +57,16 @@ function pressure() {
   return reason;
 }
 export function startRuntimeDiagnostics() {
+  if (diagnosticsStarted) return;
+  diagnosticsStarted = true;
   startedAt = Date.now();
+  loopDelay.enable();
   pressure();
-  const timer = setInterval(() => pressure(), 5_000);
+  const timer = setInterval(() => {
+    loopLagMs = loopDelay.percentile(95) / 1e6;
+    loopDelay.reset();
+    pressure();
+  }, 5_000);
   timer.unref();
 }
 // Only fixed worker names are queued, never jobs or payloads.
@@ -72,8 +88,10 @@ export function releaseBackgroundWork(): void {
   nextAllowedAt = Date.now() + (process.env.NODE_ENV === 'test' ? 0 : numberEnv('BACKGROUND_JOB_GAP_MS', 2000, 0, 60_000));
 }
 export function backgroundWorkerEnabled() {
+  if (runtimeRole() === "api") return false;
   const explicit = String(process.env.APP_BACKGROUND_WORKER ?? '').trim();
   if (explicit) return !['0', 'false', 'no', 'off'].includes(explicit.toLowerCase());
+  if (runtimeRole() === 'worker') return true;
   const pm2Instance = String(process.env.NODE_APP_INSTANCE ?? '').trim();
   return !pm2Instance || pm2Instance === '0';
 }

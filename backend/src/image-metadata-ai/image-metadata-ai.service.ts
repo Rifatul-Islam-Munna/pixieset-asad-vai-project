@@ -77,6 +77,7 @@ export class ImageMetadataAiService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (!backgroundWorkerEnabled()) return;
     await this.lockModel
       .updateOne(
         { key: LOCK_KEY },

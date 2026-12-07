@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { GetRequestNormal, PostRequestAxios } from "@/api-hooks/api-hooks";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -77,7 +78,7 @@ export function MarketingContactsGrid() {
     onSuccess: (result) => {
       toast.success(`Added ${result?.data?.added ?? 0} contacts`);
       setManualEmail("");
-      queryClient.invalidateQueries({ queryKey: ["marketing-contacts"] });
+      void invalidateRelated(queryClient, [cacheTarget(["marketing-contacts"]), cacheTarget(["client-contacts"])]);
     },
   });
 

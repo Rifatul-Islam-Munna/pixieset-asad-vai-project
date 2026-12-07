@@ -45,8 +45,8 @@ export function usePlanCapabilities() {
       if (!response.ok) throw new Error(payload?.message ?? "Could not load plan features");
       return payload;
     },
-    staleTime: 5_000,
-    refetchInterval: 10_000,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
     refetchOnWindowFocus: true,
     retry: false,
   });

@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GetRequestNormal, PatchRequestAxios } from "./api-hooks";
 
@@ -57,6 +58,6 @@ export function useRenameFaceIdentity() {
       if (error || !response) throw new Error(error?.message || "Could not update person name.");
       return response.data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["face-identities"] }),
+    onSuccess: () => invalidateRelated(queryClient, [cacheTarget(["face-identities"])]),
   });
 }

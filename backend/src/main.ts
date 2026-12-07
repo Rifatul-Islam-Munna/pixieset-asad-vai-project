@@ -1,13 +1,14 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
-import { json, raw, static as serveStatic, urlencoded } from 'express';
+import { json, raw, static as serveStatic, urlencoded, type Request, type Response, type NextFunction } from 'express';
+import { performance } from 'node:perf_hooks';
 import { join } from 'path';
 import { cwd } from 'process';
 import compression from 'compression';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import { startRuntimeDiagnostics } from './lib/runtime-role';
+import { runtimeRole, startRuntimeDiagnostics } from './lib/runtime-role';
 
 function allowedOrigin(origin?: string) {
   if (!origin) return true;
@@ -25,8 +26,28 @@ function allowedOrigin(origin?: string) {
 }
 
 async function bootstrap() {
+  if (runtimeRole() === "worker") {
+    const worker = await NestFactory.createApplicationContext(AppModule);
+    worker.enableShutdownHooks();
+    startRuntimeDiagnostics();
+    console.info("[runtime] dedicated background worker started (no HTTP listener)");
+    return;
+  }
   const app = await NestFactory.create(AppModule);
   app.getHttpAdapter().getInstance().set('trust proxy', true);
+  // Route patterns only: never log URLs with IDs, query strings, headers or customer data.
+  const slowMs = Math.max(100, Number(process.env.SLOW_API_LOG_MS) || 750);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const start = performance.now();
+    res.once("finish", () => {
+      const elapsed = performance.now() - start;
+      if (elapsed >= slowMs) {
+        const route = typeof req.route?.path === "string" ? req.route.path : "unmatched";
+        console.warn("[slow-api] method=" + req.method + " route=" + route + " status=" + res.statusCode + " ms=" + Math.round(elapsed));
+      }
+    });
+    next();
+  });
   app.use(compression());
   app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
   app.use(cookieParser());

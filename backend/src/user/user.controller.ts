@@ -76,8 +76,8 @@ export class UserController {
 
   @Get('get-my-profile')
   @UseGuards(AuthGuard)
-  getMyProfile(@Req() req: ExpressRequest) {
-    return this.userService.findProfile(req.user.id);
+  getMyProfile(@Req() req: ExpressRequest, @Query("refreshStorage") refreshStorage?: string) {
+    return this.userService.findProfile(req.user.id, refreshStorage !== "0");
   }
 
   @Get('username-availability')

@@ -24,3 +24,5 @@ CollectionImageFavoriteSchema.index(
   { userId: 1, imageId: 1 },
   { unique: true },
 );
+
+CollectionImageFavoriteSchema.index({ collectionId: 1, updatedAt: -1 });

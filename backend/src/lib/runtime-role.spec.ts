@@ -1,4 +1,4 @@
-import { tryAcquireBackgroundWork, releaseBackgroundWork, backgroundPressureReason } from './runtime-role';
+import { tryAcquireBackgroundWork, releaseBackgroundWork, backgroundPressureReason, backgroundWorkerEnabled, runtimeRole } from './runtime-role';
 
 describe('shared background lane', () => {
   afterEach(() => releaseBackgroundWork());
@@ -22,5 +22,20 @@ describe('shared background lane', () => {
     expect(tryAcquireBackgroundWork()).toBe(false);
     releaseBackgroundWork();
     expect(tryAcquireBackgroundWork()).toBe(true);
+  });
+});
+
+describe('explicit API/worker isolation', () => {
+  it('disables workers in API mode and enables the dedicated worker without relying on a PM2 instance number', () => {
+    const oldRole = process.env.APP_RUNTIME_ROLE, oldWorker = process.env.APP_BACKGROUND_WORKER, oldInstance = process.env.NODE_APP_INSTANCE;
+    try {
+      process.env.APP_RUNTIME_ROLE = 'api'; process.env.APP_BACKGROUND_WORKER = '1';
+      expect(runtimeRole()).toBe('api'); expect(backgroundWorkerEnabled()).toBe(false);
+      process.env.APP_RUNTIME_ROLE = 'worker'; delete process.env.APP_BACKGROUND_WORKER; process.env.NODE_APP_INSTANCE = '1';
+      expect(backgroundWorkerEnabled()).toBe(true);
+      process.env.APP_RUNTIME_ROLE = 'combined'; expect(backgroundWorkerEnabled()).toBe(false);
+    } finally {
+      for (const [key, value] of Object.entries({ APP_RUNTIME_ROLE: oldRole, APP_BACKGROUND_WORKER: oldWorker, NODE_APP_INSTANCE: oldInstance })) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
   });
 });

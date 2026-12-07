@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
 
@@ -63,10 +64,11 @@ export function useHomepageSettings() {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["homepage-settings"],
+    staleTime: 30_000,
     queryFn: () => GetRequestNormal<HomepageResponse>("/homepages/me"),
   });
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["homepage-settings"] });
+  const invalidate = () => invalidateRelated(queryClient, [cacheTarget(["homepage-settings"]), cacheTarget(["account-profile"])]);
 
   const update = useMutation({
     mutationFn: async (payload: HomepageUpdatePayload) => {

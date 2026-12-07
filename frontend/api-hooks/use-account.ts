@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GetRequestNormal, PatchRequestAxios } from "./api-hooks";
 
@@ -22,14 +23,14 @@ type Response<T> = { data: T; message?: string };
 
 export function useAccount() {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["account-profile"], queryFn: () => GetRequestNormal<Response<AccountProfile>>("/user/get-my-profile") });
+  const query = useQuery({ queryKey: ["account-profile"], staleTime: 30_000, queryFn: () => GetRequestNormal<Response<AccountProfile>>("/user/get-my-profile") });
   const update = useMutation({
     mutationFn: async (payload: Partial<AccountProfile> & { password?: string }) => {
       const [data, error] = await PatchRequestAxios<Response<AccountProfile>>("/user/profile", payload as any);
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["account-profile"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["account-profile"]), cacheTarget(["homepage-settings"]), cacheTarget(["client-gallery-dashboard-overview"])]),
   });
   return { query, update };
 }

@@ -1,6 +1,7 @@
 "use client";
+import { invalidateGallery, invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { validFaceIndexProgress, type FaceIndexProgress } from "@/lib/face-index-progress";
 import { customerFacingStorageMessage } from "@/lib/customer-facing-storage-message";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,6 +29,7 @@ export type CollectionRecord = {
   eventDate?: string;
   presetId?: string;
   coverImage?: string;
+  coverThumbnailUrl?: string;
   imageCount?: number;
   setImageCounts?: Record<string, number>;
   sets?: CollectionSetRecord[];
@@ -177,7 +179,8 @@ export function useCollections() {
   const queryClient = useQueryClient();
   const collectionsQuery = useQuery({
     queryKey: ["collections"],
-    queryFn: () => GetRequestNormal<ListResponse<CollectionRecord[]>>("/collections"),
+    staleTime: 30_000,
+    queryFn: () => GetRequestNormal<ListResponse<CollectionRecord[]>>("/collections?thumbnails=1"),
   });
 
   const createCollection = useMutation({
@@ -198,7 +201,7 @@ export function useCollections() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["collections"] }),
+    onSuccess: () => invalidateGallery(queryClient, [], { contacts: true }),
   });
 
   const updateCollection = useMutation({
@@ -217,8 +220,7 @@ export function useCollections() {
       return data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", variables.collectionId] });
+      void invalidateGallery(queryClient, [variables.collectionId], { activity: true, contacts: true });
     },
   });
 
@@ -232,7 +234,7 @@ export function useCollections() {
       return data;
     },
     onMutate: async (collectionId) => {
-      await queryClient.cancelQueries({ queryKey: ["collections"] });
+      await queryClient.cancelQueries({ queryKey: ["collections"], exact: true });
       const previous = queryClient.getQueryData<ListResponse<CollectionRecord[]>>(["collections"]);
       queryClient.setQueryData<ListResponse<CollectionRecord[]>>(["collections"], (current) => current ? { ...current, data: current.data.filter((item) => item._id !== collectionId) } : current);
       return { previous };
@@ -240,9 +242,10 @@ export function useCollections() {
     onError: (_error, _collectionId, context) => {
       if (context?.previous) queryClient.setQueryData(["collections"], context.previous);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collection-images"] });
+    onSuccess: (_data, id) => {
+      queryClient.removeQueries({ queryKey: ["collections", id] });
+      queryClient.removeQueries({ queryKey: ["image-metadata", id] });
+      void invalidateGallery(queryClient, [], { media: true, storage: true, contacts: true });
       notifyStorageChanged();
     },
   });
@@ -257,7 +260,7 @@ export function useCollections() {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
+      void invalidateGallery(queryClient, [], { media: true, storage: true, contacts: true });
       notifyStorageChanged();
     },
   });
@@ -326,16 +329,16 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
   const collectionQuery = useQuery({
     enabled: Boolean(collectionId),
     queryKey: ["collections", collectionId],
-    queryFn: () =>
-      GetRequestNormal<
-        ListResponse<CollectionDetailRecord>
-      >(`/collections/${collectionId}?limit=60&offset=0`),
+    queryFn: async () => {
+      const response = await GetRequestNormal<ListResponse<CollectionDetailRecord>>(`/collections/${collectionId}?limit=60&offset=0&compact=1`);
+      const page = response.data?.imagesPage;
+      return page && !Array.isArray(page.items) ? { ...response, data: { ...response.data, imagesPage: { ...page, items: response.data.images } } } : response;
+    },
+    staleTime: 20_000,
     refetchInterval: (query) => {
-      const faceStatus = query.state.data?.data?.faceReindexStatus;
-      const cacheStatus = query.state.data?.data?.imageCacheStatus;
-      return faceStatus === "preparing" || faceStatus === "queued" || faceStatus === "processing" || cacheStatus === "warming"
-        ? 10_000
-        : false;
+      const data = query.state.data?.data;
+      const faceStatus = data?.faceReindexStatus;
+      return data?.imageCacheStatus === "warming" || faceStatus === "preparing" || faceStatus === "queued" || faceStatus === "processing" ? 10_000 : false;
     },
     refetchIntervalInBackground: false,
   });
@@ -353,13 +356,15 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       if (!validFaceIndexProgress(response?.data, id)) throw new Error("Invalid collection indexing progress");
       return response;
     },
-    refetchInterval: (query) => query.state.data?.data?.indexing ? 2000 : 3000,
+    staleTime: 10_000,
+    refetchInterval: (query) => query.state.data?.data?.indexing ? 2000 : 15_000,
     refetchOnWindowFocus: true,
     refetchIntervalInBackground: false,
   });
 
   const processingStatusQuery = useQuery({
     enabled: Boolean(collectionId),
+    staleTime: 15_000,
     queryKey: ["collections", collectionId, "upload-processing"],
     queryFn: () =>
       GetRequestNormal<ListResponse<DirectUploadProcessingStatus>>(
@@ -374,22 +379,28 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     refetchIntervalInBackground: false,
   });
 
+  const previousUploadStatus = useRef<{ id?: string; pending: number } | null>(null);
   useEffect(() => {
     const status = processingStatusQuery.data?.data;
     if (!status) return;
-    if (status.pending === 0) {
-      void queryClient.invalidateQueries({
-        queryKey: ["collections", collectionId],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["collections"] });
+    const previous = previousUploadStatus.current;
+    previousUploadStatus.current = { id: collectionId, pending: status.pending };
+    if (previous && previous.id === collectionId && previous.pending > 0 && status.pending === 0) {
+      void invalidateGallery(queryClient, [collectionId], { media: true, storage: true });
       notifyStorageChanged();
     }
-  }, [
-    collectionId,
-    processingStatusQuery.dataUpdatedAt,
-    processingStatusQuery.data?.data,
-    queryClient,
-  ]);
+  }, [collectionId, processingStatusQuery.data?.data, queryClient]);
+
+  const previousFaceStatus = useRef<{ id?: string; indexing: boolean; indexedImages?: number; lastIndexedAt?: string } | null>(null);
+  useEffect(() => {
+    const status = faceReindexStatusQuery.data?.data;
+    if (!status) return;
+    const previous = previousFaceStatus.current;
+    previousFaceStatus.current = { id: collectionId, indexing: status.indexing, indexedImages: status.indexedImages, lastIndexedAt: status.lastIndexedAt };
+    if (previous?.id === collectionId && previous && !status.indexing && (previous.indexing || previous.indexedImages !== status.indexedImages || previous.lastIndexedAt !== status.lastIndexedAt)) {
+      void invalidateRelated(queryClient, [cacheTarget(["collections", collectionId], true), cacheTarget(["face-identities"])]);
+    }
+  }, [collectionId, faceReindexStatusQuery.data?.data, queryClient]);
 
   const updateCollection = useMutation({
     mutationFn: async (payload: Partial<CollectionRecord>) => {
@@ -403,8 +414,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     },
     onSuccess: (response) => {
       if (response?.data) upsertCollectionInCaches(response.data);
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { activity: true, contacts: true });
     },
   });
 
@@ -420,8 +430,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     },
     onSuccess: (response) => {
       if (response?.data) appendSetInCaches(response.data);
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], {});
     },
   });
 
@@ -436,8 +445,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     },
     onSuccess: (response) => {
       if (response?.data) upsertCollectionInCaches(response.data);
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], {});
     },
   });
 
@@ -452,8 +460,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     },
     onSuccess: (response) => {
       if (response?.data) upsertCollectionInCaches(response.data);
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], {});
     },
   });
 
@@ -468,8 +475,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
     },
     onSuccess: (response) => {
       if (response?.data) upsertCollectionInCaches(response.data);
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { media: true, storage: true });
       notifyStorageChanged();
     },
   });
@@ -629,16 +635,10 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
         if (uploadGuardActive) endDirectUploadSessionGuard();
       }
     },
-    onSuccess: (_response, variables) => {
+    onSettled: (_response, _error, variables) => {
       const uploadedCollectionId =
         variables.targetCollectionId || collectionId;
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({
-        queryKey: ["collections", uploadedCollectionId],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ["collections", uploadedCollectionId, "upload-processing"],
-      });
+      void invalidateGallery(queryClient, [uploadedCollectionId], { media: true, storage: true });
       notifyStorageChanged();
     },
   });
@@ -681,8 +681,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { media: true, storage: true });
       notifyStorageChanged();
     },
   });
@@ -726,8 +725,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { media: true, storage: true });
       notifyStorageChanged();
     },
   });
@@ -743,8 +741,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { media: true });
     },
   });
 
@@ -764,8 +761,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { media: true });
     },
   });
 
@@ -797,12 +793,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       return data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      if (variables.targetCollectionId !== collectionId) {
-        queryClient.invalidateQueries({
-          queryKey: ["collections", variables.targetCollectionId],
-        });
-      }
+      void invalidateGallery(queryClient, [collectionId, variables.targetCollectionId], { media: true, activity: true });
     },
   });
 
@@ -831,7 +822,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       if (response?.data) {
         queryClient.setQueryData(["collections", collectionId, "face-reindex-status"], { data: response.data });
       }
-      void queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateRelated(queryClient, [cacheTarget(["collections", collectionId], true), cacheTarget(["face-identities"])]);
     },
   });
 
@@ -858,9 +849,8 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+    onSuccess: (_data, variables) => {
+      void invalidateGallery(queryClient, [collectionId, variables.targetCollectionId], { media: true, storage: true });
       notifyStorageChanged();
     },
   });
@@ -899,9 +889,10 @@ export function fetchCollectionImagesPage(
   );
 }
 
-export function useCollectionActivity(collectionId?: string) {
+export function useCollectionActivity(collectionId?: string, enabled = true) {
   return useQuery({
-    enabled: Boolean(collectionId),
+    enabled: Boolean(collectionId) && enabled,
+    staleTime: 30_000,
     queryKey: ["collections", collectionId, "activity"],
     queryFn: () =>
       GetRequestNormal<
@@ -933,9 +924,7 @@ export function useCollectionActivities(collectionIds: string[]) {
 
 export function useCollectionActivityActions(collectionId?: string) {
   const queryClient = useQueryClient();
-  const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ["collections", collectionId, "activity"] });
-  };
+  const refresh = () => invalidateRelated(queryClient, [cacheTarget(["collections", collectionId, "activity"], true), cacheTarget(["dashboard-notifications"], true), cacheTarget(["marketing-contacts"]), cacheTarget(["client-contacts"])]);
   const deleteFavoriteInfo = useMutation({
     mutationFn: async (favoriteUserId: string) => {
       if (!collectionId) throw new Error("Collection is required");
@@ -970,9 +959,7 @@ export function useCollectionActivityActions(collectionId?: string) {
       return data;
     },
     onSuccess: () => {
-      refresh();
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", collectionId] });
+      void invalidateGallery(queryClient, [collectionId], { media: true, storage: true, activity: true });
       notifyStorageChanged();
     },
   });
@@ -988,8 +975,7 @@ export function useCollectionActivityActions(collectionId?: string) {
       return data;
     },
     onSuccess: () => {
-      refresh();
-      queryClient.invalidateQueries({ queryKey: ["collections"] });
+      void invalidateGallery(queryClient, [collectionId], { media: true, storage: true, activity: true });
       notifyStorageChanged();
     },
   });
@@ -1068,8 +1054,7 @@ export function useImageActions() {
       return data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["collection-images"] });
-      queryClient.invalidateQueries({ queryKey: ["collections", variables.collectionId] });
+      void invalidateRelated(queryClient, [cacheTarget(["collection-images"], true), cacheTarget(["collections", variables.collectionId], true), cacheTarget(["image-metadata", variables.collectionId, variables.imageId], true)]);
     },
   });
 

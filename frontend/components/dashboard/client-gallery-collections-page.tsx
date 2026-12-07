@@ -232,7 +232,7 @@ function CollectionCard({ collection, siteSlug }: { collection: CollectionRecord
   return (
     <article className="group">
       <Link href={`/dashboard/client-gallery/collections/${collection._id}`} className="block overflow-hidden bg-[#f2f2f2]">
-        {collection.coverImage ? <img src={imageSrc(collection.coverImage)} alt="" className="aspect-[1.33] w-full object-cover transition duration-300 group-hover:scale-105" /> : <span className="flex aspect-[1.33] items-center justify-center"><Images className="size-10 text-[#ccc]" /></span>}
+        {collection.coverImage ? <img src={imageSrc(collection.coverThumbnailUrl || collection.coverImage)} loading="lazy" decoding="async" alt="" className="aspect-[1.33] w-full object-cover transition duration-300 group-hover:scale-105" /> : <span className="flex aspect-[1.33] items-center justify-center"><Images className="size-10 text-[#ccc]" /></span>}
       </Link>
       <div className="pt-3">
         <div className="flex items-start justify-between gap-3">
@@ -249,7 +249,7 @@ function CollectionRow({ collection, siteSlug }: { collection: CollectionRecord;
   return (
     <article className="grid items-center gap-4 p-4 sm:grid-cols-[110px_1fr_auto]">
       <Link href={`/dashboard/client-gallery/collections/${collection._id}`} className="overflow-hidden bg-[#eee]">
-        {collection.coverImage ? <img src={imageSrc(collection.coverImage)} alt="" className="aspect-[1.4] w-full object-cover" /> : <span className="flex aspect-[1.4] items-center justify-center"><Images className="size-7 text-[#bbb]" /></span>}
+        {collection.coverImage ? <img src={imageSrc(collection.coverThumbnailUrl || collection.coverImage)} loading="lazy" decoding="async" alt="" className="aspect-[1.4] w-full object-cover" /> : <span className="flex aspect-[1.4] items-center justify-center"><Images className="size-7 text-[#bbb]" /></span>}
       </Link>
       <div className="min-w-0"><Link href={`/dashboard/client-gallery/collections/${collection._id}`} className="font-semibold">{collection.name}</Link><CollectionMeta collection={collection} /></div>
       <a href={publicPath(collection, siteSlug)} target="_blank" rel="noreferrer" className="text-sm font-semibold text-[#00a997]">Preview</a>

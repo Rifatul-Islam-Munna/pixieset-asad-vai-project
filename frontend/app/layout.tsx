@@ -9,7 +9,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { AppDialogHost } from "@/components/ui/app-dialog-host";
 import { GoogleTranslate } from "@/components/translation/google-translate";
 import { ChatwootWidget } from "@/components/chatwoot-widget";
-import { getHomeCms } from "@/lib/home-cms-server";
+import { getHomeCmsShell } from "@/lib/home-cms-server";
 import {
   JsonLdScript,
   collectSeoText,
@@ -38,16 +38,17 @@ const coverNeohellenic = GFS_Neohellenic({ subsets: ["greek", "greek-ext", "lati
 const coverFira = Fira_Sans({ subsets: ["greek", "greek-ext", "latin"], weight: ["400", "600", "700"], variable: "--font-cover-fira", display: "swap", adjustFontFallback: false, preload: false });
 const coverRoboto = Roboto({ subsets: ["greek", "greek-ext", "latin"], variable: "--font-cover-roboto", display: "swap", adjustFontFallback: false, preload: false });
 const coverSerifDisplay = Noto_Serif_Display({ subsets: ["greek", "greek-ext", "latin"], variable: "--font-cover-serif-display", display: "swap", adjustFontFallback: false, preload: false });
-const arabicSans = Noto_Sans_Arabic({ subsets: ["arabic"], variable: "--font-arabic-sans", display: "swap" });
-const arabicSerif = Noto_Naskh_Arabic({ subsets: ["arabic"], variable: "--font-arabic-serif", display: "swap" });
+const arabicSans = Noto_Sans_Arabic({ subsets: ["arabic"], variable: "--font-arabic-sans", display: "swap", preload: false });
+const arabicSerif = Noto_Naskh_Arabic({ subsets: ["arabic"], variable: "--font-arabic-serif", display: "swap", preload: false });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
+  preload: false,
   subsets: ["latin"],
 });
 
 export async function generateMetadata(): Promise<Metadata> {
-  const cms = await getHomeCms();
+  const cms = await getHomeCmsShell();
   return siteMetadata(
     cms.seo,
     collectSeoText({ auth: cms.auth, content: cms.content, media: cms.media }),
@@ -59,7 +60,7 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const cms = await getHomeCms();
+  const cms = await getHomeCmsShell();
   const autoJsonLd = defaultOrganizationJsonLd(cms.seo);
   const customJsonLd = parseJsonLd(cms.seo.jsonLd);
   const gtmId =

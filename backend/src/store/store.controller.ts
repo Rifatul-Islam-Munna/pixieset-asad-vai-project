@@ -267,8 +267,8 @@ export class StoreController {
   }
 
   @Get('orders')
-  async findOrders(@Req() req: ExpressRequest) {
-    const data = await this.storeService.findOrders(req.user.id);
+  async findOrders(@Req() req: ExpressRequest, @Query('collectionId') collectionId?: string) {
+    const data = await this.storeService.findOrders(req.user.id, collectionId);
     return { data };
   }
 

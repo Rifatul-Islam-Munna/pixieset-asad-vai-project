@@ -112,3 +112,6 @@ CollectionImageSchema.index({
   faceIndexNextAttemptAt: 1,
   faceIndexAttempts: 1,
 });
+
+CollectionImageSchema.index({ userId: 1, collectionId: 1, url: 1 });
+CollectionImageSchema.index({ userId: 1, collectionId: 1, thumbnailUrl: 1 });

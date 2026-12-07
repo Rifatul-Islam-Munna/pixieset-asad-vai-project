@@ -11,5 +11,5 @@ export async function GET() {
     cache: "no-store",
   });
   const payload = await response.json().catch(() => null);
-  return NextResponse.json(payload, { status: response.status });
+  return NextResponse.json(payload, { status: response.status, headers: { "Cache-Control": "private, no-store" } });
 }

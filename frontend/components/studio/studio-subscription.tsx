@@ -43,6 +43,7 @@ export function StudioSubscription() {
         window.history.replaceState(null,"",window.location.pathname);
       }
       try{
+        if(params.get("plan")==="success") window.dispatchEvent(new Event("gallerista-billing-changed"));
         const [current,purchases,publicPlans]=await Promise.all([getStudioSubscription(),getPurchaseHistory('studio-manager'),getPublicPlans()]);
         if(!cancelled){setData(current);setHistory(purchases);setAvailable(publicPlans.plans.filter(p=>p.productType==='studio-manager'&&p.active));}
       }catch(err){if(!cancelled)setError(err instanceof Error?err.message:"Could not load subscription.");}

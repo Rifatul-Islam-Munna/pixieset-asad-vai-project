@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DeleteRequestAxios, GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
 
@@ -59,7 +60,7 @@ async function remove(url: string) {
 
 export function useBookingManager() {
   const client = useQueryClient();
-  const invalidate = () => client.invalidateQueries({ queryKey: ["booking-overview"] });
+  const invalidate = () => invalidateRelated(client, [cacheTarget(["booking-overview"])]);
   const query = useQuery({
     queryKey: ["booking-overview"],
     queryFn: () => GetRequestNormal<ApiResponse<BookingOverview>>("/bookings/overview"),

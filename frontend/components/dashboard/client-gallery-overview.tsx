@@ -87,7 +87,9 @@ export function ClientGalleryOverview({
       GetRequestNormal<{ data: GalleryDashboardOverview }>(
         "/collections/dashboard-overview",
       ),
+    staleTime: 45_000,
     refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
   if (query.isLoading) return <DashboardSkeleton />;
   if (query.isError || !query.data?.data)

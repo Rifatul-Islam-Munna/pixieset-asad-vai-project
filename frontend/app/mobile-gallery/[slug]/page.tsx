@@ -9,7 +9,7 @@ type PublicApp = MobileGalleryApp & { profile?: MobileGalleryProfile };
 
 async function getApp(slug: string): Promise<PublicApp | null> {
   const response = await fetch(`${baseUrl}/public/mobile-gallery/apps/${encodeURIComponent(slug)}?limit=48&offset=0`, {
-    next: { revalidate: 30, tags: [`mobile-gallery-${slug}`] },
+    cache: "no-store",
   }).catch(() => null);
   if (!response?.ok) return null;
   const payload = await response.json().catch(() => null);

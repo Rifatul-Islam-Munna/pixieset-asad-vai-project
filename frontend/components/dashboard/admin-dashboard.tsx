@@ -569,7 +569,7 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
   const logout = () => {
     startTransition(async () => {
       await logOutUser();
-      router.push("/login");
+      window.location.replace("/login");
     });
   };
 

@@ -25,7 +25,9 @@ import { DashboardProductSwitcher } from "@/components/dashboard/dashboard-produ
 import { resolveTemplateStudioName } from "@/lib/template-studio-name";
 import { useRouter } from "next/navigation";
 import Masonry from "react-responsive-masonry";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { invalidateBilling } from "@/lib/cache-invalidation";
+import dynamic from "next/dynamic";
 import { format, isValid, parse, parseISO } from "date-fns";
 import LinkExtension from "@tiptap/extension-link";
 import UnderlineExtension from "@tiptap/extension-underline";
@@ -194,7 +196,6 @@ import {
 import {
   useCollectionDetail,
   useCollectionActivity,
-  useCollectionActivities,
   useCollectionActivityActions,
   useCollectionImages,
   useCollections,
@@ -227,7 +228,7 @@ import {
   CoverPreview,
   coverOptions,
 } from "@/components/dashboard/cover-designs";
-import { CoverAnimationStudio } from "@/components/dashboard/cover-animation-studio";
+
 import {
   useStorePriceSheet,
   useStorePriceSheetDetails,
@@ -281,19 +282,19 @@ import { CLIENT_GALLERY_CATEGORIES } from "@/lib/gallery-categories";
 import { GALLERY_FONT_CATEGORIES, GALLERY_FONT_OPTIONS, galleryFontSample, resolveGalleryFontFamily, type GalleryFontCategory } from "@/lib/gallery-fonts";
 import { galleryGridDensity } from "@/lib/gallery-grid-density";
 import { CoverFontSelector } from "@/components/dashboard/cover-font-selector";
-import { ClientGalleryOverview } from "@/components/dashboard/client-gallery-overview";
+
 import { EmailBlockOrderEditor } from "@/components/dashboard/email-block-order-editor";
 import { usePlanFeatureAccess } from "@/api-hooks/use-plan-capabilities";
 import {
   PlanFeatureLock,
   PlanFeatureNotice,
 } from "@/components/dashboard/plan-feature-lock";
-import { HomepageSettingsPanel } from "@/components/dashboard/homepage-settings-panel";
-import { AlbumDesigner } from "@/components/dashboard/album-designer";
-import { ClientBlogManager } from "@/components/dashboard/client-blog-manager";
-import { SupportChat } from "@/components/dashboard/support-chat";
-import { BookingManager } from "@/components/dashboard/booking-manager";
-import { FaceIdentitySettings } from "@/components/dashboard/face-identity-settings";
+
+
+
+
+
+
 import { CollectionStoreSettingsPanel } from "@/components/dashboard/collection-store-settings-panel";
 import { CollectionRegistrationActivity } from "@/components/dashboard/collection-registration-activity";
 import { PublishRecipientsField } from "@/components/dashboard/publish-recipients-field";
@@ -314,6 +315,15 @@ import {
   useAccount,
   type AccountProfile,
 } from "@/api-hooks/use-account";
+
+const CoverAnimationStudio = dynamic(() => import("@/components/dashboard/cover-animation-studio").then(module => module.CoverAnimationStudio), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const ClientGalleryOverview = dynamic(() => import("@/components/dashboard/client-gallery-overview").then(module => module.ClientGalleryOverview), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const HomepageSettingsPanel = dynamic(() => import("@/components/dashboard/homepage-settings-panel").then(module => module.HomepageSettingsPanel), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const AlbumDesigner = dynamic(() => import("@/components/dashboard/album-designer").then(module => module.AlbumDesigner), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const ClientBlogManager = dynamic(() => import("@/components/dashboard/client-blog-manager").then(module => module.ClientBlogManager), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const SupportChat = dynamic(() => import("@/components/dashboard/support-chat").then(module => module.SupportChat), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const BookingManager = dynamic(() => import("@/components/dashboard/booking-manager").then(module => module.BookingManager), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
+const FaceIdentitySettings = dynamic(() => import("@/components/dashboard/face-identity-settings").then(module => module.FaceIdentitySettings), { loading: () => <div className="min-h-24 animate-pulse rounded-lg bg-neutral-100" aria-label="Loading section" /> });
 
 export type DashboardSection = "client-gallery" | "store-gallery";
 export type DashboardPage =
@@ -533,10 +543,12 @@ export function ClientDashboard({
     setActiveNav,
     toggleCollapsed,
   } = useDashboardStore();
+  const needsEmailTemplates = page === "email-templates" || page === "marketing" || Boolean(collectionId) || wizardOpen || campaignBuilderOpen;
   const globalEmailTemplatesQuery = useQuery({
+    enabled: needsEmailTemplates,
     queryKey: ["global-email-templates"],
     queryFn: async () => {
-      const response = await fetch("/api/home-cms", { cache: "no-store" });
+      const response = await fetch("/api/home-cms?scope=email-templates", { cache: "no-store" });
       if (!response.ok) throw new Error("Pre-built templates could not be loaded");
       const payload = (await response.json()) as { data?: HomeCmsData };
       return payload.data?.emailTemplates ?? [];
@@ -548,7 +560,7 @@ export function ClientDashboard({
       hydrateGlobalEmailTemplates(globalEmailTemplatesQuery.data);
     }
   }, [globalEmailTemplatesQuery.data, hydrateGlobalEmailTemplates]);
-  const savedTemplateSettings = useDashboardSettings<EmailTemplateItem>("email-template").query;
+  const savedTemplateSettings = useDashboardSettings<EmailTemplateItem>("email-template", undefined, needsEmailTemplates).query;
   useEffect(() => {
     if (savedTemplateSettings.isSuccess && Array.isArray(savedTemplateSettings.data?.data)) {
       hydrateUserEmailTemplates(savedEmailTemplates(savedTemplateSettings.data.data));
@@ -574,27 +586,15 @@ export function ClientDashboard({
   const [logoutPending, startLogoutTransition] = useTransition();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [adminImpersonating, setAdminImpersonating] = useState(false);
-  const [billingUser, setBillingUser] = useState<BillingUser | null>(null);
+  const queryClient = useQueryClient();
+  const profileQuery = useQuery({
+    queryKey: ["account-profile"],
+    queryFn: () => GetRequestNormal<{ data: BillingUser }>("/user/get-my-profile"),
+    staleTime: 30_000,
+  });
+  const billingUser = profileQuery.data?.data ?? null;
   useEffect(() => {
     setAdminImpersonating(document.cookie.split(";").some((item) => item.trim() === "admin_impersonating=1"));
-  }, []);
-  useEffect(() => {
-    let active = true;
-    const loadBilling = () =>
-      getBillingOverview()
-        .then((value) => {
-          if (active) setBillingUser(value.user);
-        })
-        .catch(() => undefined);
-    const onStorageChanged = () => {
-      void loadBilling();
-    };
-    void loadBilling();
-    window.addEventListener("storage-usage-changed", onStorageChanged);
-    return () => {
-      active = false;
-      window.removeEventListener("storage-usage-changed", onStorageChanged);
-    };
   }, []);
   const hasPaidPlan = Boolean(
     billingUser?.planName && !/free|starter/i.test(billingUser.planName),
@@ -620,7 +620,8 @@ export function ClientDashboard({
   const logout = () => {
     startLogoutTransition(async () => {
       await logOutUser();
-      router.push("/login");
+      queryClient.clear();
+      window.location.replace("/login");
     });
   };
   const returnToAdmin = () => {
@@ -1701,6 +1702,7 @@ function StoreGetStartedPanel() {
 }
 
 function StoragePlanPanel() {
+  const billingQueryClient = useQueryClient();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -1720,10 +1722,13 @@ function StoragePlanPanel() {
     const sessionId = params.get("session_id");
     const paypalOrderId = params.get("provider") === "paypal" ? params.get("token") : null;
     const load = async (confirmCheckout = false) => {
-      if (confirmCheckout && paypalOrderId)
-        await confirmPayPalPlanCheckout(paypalOrderId).catch(() => null);
-      else if (confirmCheckout && sessionId)
-        await confirmPlanCheckout(sessionId).catch(() => null);
+      if (confirmCheckout && paypalOrderId) {
+        const confirmed = await confirmPayPalPlanCheckout(paypalOrderId).catch(() => null);
+        if (confirmed) void invalidateBilling(billingQueryClient);
+      } else if (confirmCheckout && sessionId) {
+        const confirmed = await confirmPlanCheckout(sessionId).catch(() => null);
+        if (confirmed) void invalidateBilling(billingQueryClient);
+      }
       return getBillingOverview();
     };
     const applyBilling = (
@@ -1772,6 +1777,7 @@ function StoragePlanPanel() {
         if (result.checkoutUrl) window.location.href = result.checkoutUrl;
         else if (result.activated) {
           setData(await getBillingOverview());
+          void invalidateBilling(billingQueryClient);
           setNotice("Free plan activated successfully");
         } else setError("Plan activation failed");
       } catch (err) {
@@ -2005,86 +2011,16 @@ type DashboardNotificationItem = {
 };
 
 function DashboardNotifications({ mobile = false }: { mobile?: boolean }) {
-  const { collectionsQuery } = useCollections();
-  const { ordersQuery } = useStoreOrders();
-  const collections = collectionsQuery.data?.data ?? [];
-  const activities = useCollectionActivities(
-    collections.map((collection) => collection._id),
-  );
+  const feed = useQuery({
+    queryKey: ["dashboard-notifications"],
+    queryFn: () => GetRequestNormal<{ data: DashboardNotificationItem[] }>("/collections/dashboard-notifications"),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  });
+  const recentItems = feed.data?.data ?? [];
   const [readIds, setReadIds] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
-  const recentItems = useMemo(() => {
-    const collectionMap = new Map(
-      collections.map((collection) => [collection._id, collection]),
-    );
-    const items: Array<DashboardNotificationItem & { timestamp: number }> = [];
-
-    activities.forEach((query, index) => {
-      const collection = collections[index];
-      const data = query.data?.data;
-      if (!collection || !data) return;
-
-      data.downloads.forEach((download) => {
-        items.push({
-          id: `download-${collection._id}-${download._id}`,
-          title: `${collection.name}: download`,
-          meta: `${download.email || "Visitor"} downloaded ${download.imageName || "collection files"}`,
-          time: download.updatedAt,
-          timestamp: new Date(
-            download.updatedAt ?? download.createdAt ?? 0,
-          ).getTime(),
-        });
-      });
-
-      data.favoriteLists.forEach((favorite) => {
-        items.push({
-          id: `favorite-${collection._id}-${favorite.id}`,
-          title: `${collection.name}: favorites`,
-          meta: `${favorite.email || favorite.name || "Visitor"} saved ${favorite.photos} photo${favorite.photos === 1 ? "" : "s"}`,
-          time: favorite.updatedAt,
-          timestamp: new Date(
-            favorite.updatedAt ?? favorite.createdAt ?? 0,
-          ).getTime(),
-        });
-      });
-    });
-
-    collections.forEach((collection) => {
-      const requests =
-        (collection.settings?.access as CollectionAccessSettings | undefined)
-          ?.requests ?? [];
-      requests
-        .filter((request) => (request.status ?? "pending") === "pending")
-        .forEach((request) => {
-          items.push({
-            id: `access-${collection._id}-${request.id || request.email}`,
-            title: `${collection.name}: access request`,
-            meta: `${request.email} requested gallery access`,
-            time: request.createdAt,
-            timestamp: new Date(request.createdAt ?? 0).getTime(),
-          });
-        });
-    });
-
-    (ordersQuery.data?.data ?? []).forEach((order) => {
-      const collection = order.collectionId
-        ? collectionMap.get(order.collectionId)
-        : null;
-      items.push({
-        id: `order-${order._id}`,
-        title: `${collection?.name ?? "Store"}: order`,
-        meta: `${order.customer?.name || order.customer?.email || "Customer"} placed ${order.orderNumber}`,
-        time: order.createdAt,
-        timestamp: new Date(order.createdAt ?? 0).getTime(),
-      });
-    });
-
-    return items
-      .filter((item) => Number.isFinite(item.timestamp) && item.timestamp > 0)
-      .sort((a, b) => b.timestamp - a.timestamp)
-      .slice(0, 10);
-  }, [activities, collections, ordersQuery.data?.data]);
-
   useEffect(() => {
     const saved = window.localStorage.getItem(
       "dashboard-notification-read-ids",
@@ -3222,6 +3158,8 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
       });
       if (error) throw new Error(error.message);
       await contactsQuery.refetch();
+      // The contact picker has a separate cache key.
+      window.dispatchEvent(new Event("gallerista-contacts-changed"));
       if (!selectedRecipients.includes(email)) toggleRecipient(email);
       setNewContactEmail("");
       setAddContactOpen(false);
@@ -3359,7 +3297,7 @@ function CampaignBuilder({ section, onClose }: { section: DashboardSection; onCl
     startSendTransition(async () => {
       try {
         const emails = selectedEmails;
-        await recordEmailUsage(emails.length);
+        await recordEmailUsage(emails.length).then(value => { window.dispatchEvent(new Event("gallerista-billing-changed")); return value; });
         if (emails.length) {
           await sendUniversalEmail({
             to: [],
@@ -13055,7 +12993,9 @@ function CollectionsPanel({ section }: { section: DashboardSection }) {
               >
                 {collection.coverImage ? (
                   <img
-                    src={imageSrc(collection.coverImage)}
+                    src={imageSrc(collection.coverThumbnailUrl || collection.coverImage)}
+                    loading="lazy"
+                    decoding="async"
                     alt=""
                     className="aspect-[1.33] w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
@@ -13117,7 +13057,9 @@ function CollectionsPanel({ section }: { section: DashboardSection }) {
               >
                 {collection.coverImage ? (
                   <img
-                    src={imageSrc(collection.coverImage)}
+                    src={imageSrc(collection.coverThumbnailUrl || collection.coverImage)}
+                    loading="lazy"
+                    decoding="async"
                     alt=""
                     className="aspect-[1.35] w-full object-cover"
                   />
@@ -13620,6 +13562,20 @@ function CollectionDetailView({
   collectionId: string;
 }) {
   const router = useRouter();
+  const [activeTab, setActiveTab] = useState<
+    "photos" | "design" | "settings" | "download"
+  >("photos");
+  const [activeDesignPanel, setActiveDesignPanel] = useState<
+    "cover" | "typography" | "color" | "grid"
+  >("cover");
+  const [activityPage, setActivityPage] = useState<
+    "download" | "favorite" | "orders" | "email" | "contacts" | "private"
+  >("favorite");
+  const [activeSettingsPanel, setActiveSettingsPanel] = useState<
+    "general" | "marketing" | "privacy" | "email-access" | "pin-access" | "download" | "favorite" | "store"
+  >("general");
+  const activityEnabled = activeTab === "download" || (activeTab === "settings" && activeSettingsPanel === "email-access");
+  const storeSettingsEnabled = activeTab === "settings" && activeSettingsPanel === "store";
   const coverImageAccess = usePlanFeatureAccess("coverImage");
   const advancedFaceSearchAccess = usePlanFeatureAccess("advancedFaceSearch");
   const presetSettings = useDashboardSettings("preset").query;
@@ -13640,7 +13596,7 @@ function CollectionDetailView({
   const { collectionsQuery, duplicateCollection, deleteCollection } =
     useCollections();
   const homepageQuery = useHomepageSettings().query;
-  const { ordersQuery } = useStoreOrders();
+  const { ordersQuery } = useStoreOrders({ enabled: activeTab === "download" && activityPage === "orders", collectionId });
   const {
     collectionQuery,
     processingStatusQuery,
@@ -13659,7 +13615,7 @@ function CollectionDetailView({
     copyMoveImage,
     reindexFaces,
   } = useCollectionDetail(collectionId, true);
-  const activityQuery = useCollectionActivity(collectionId);
+  const activityQuery = useCollectionActivity(collectionId, activityEnabled);
   const activityActions = useCollectionActivityActions(collectionId);
   const collections = collectionsQuery.data?.data ?? [];
   const collection =
@@ -13791,18 +13747,6 @@ function CollectionDetailView({
     [detail?.sets],
   );
   const [activeImageId, setActiveImageId] = useState("");
-  const [activeTab, setActiveTab] = useState<
-    "photos" | "design" | "settings" | "download"
-  >("photos");
-  const [activeDesignPanel, setActiveDesignPanel] = useState<
-    "cover" | "typography" | "color" | "grid"
-  >("cover");
-  const [activityPage, setActivityPage] = useState<
-    "download" | "favorite" | "orders" | "email" | "contacts" | "private"
-  >("favorite");
-  const [activeSettingsPanel, setActiveSettingsPanel] = useState<
-    "general" | "marketing" | "privacy" | "email-access" | "pin-access" | "download" | "favorite" | "store"
-  >("general");
   const [marketingTemplateOpen, setMarketingTemplateOpen] = useState(false);
   const [setSelection, setSetSelection] = useState<CollectionSetSelection | null>(null);
   // Follow the saved set order as soon as collection data arrives. Do not
@@ -14013,9 +13957,9 @@ function CollectionDetailView({
       ),
     [collectionId, ordersQuery.data?.data],
   );
-  const collectionStoreAdmin = useCollectionStoreAdmin(collectionId);
+  const collectionStoreAdmin = useCollectionStoreAdmin(collectionId, storeSettingsEnabled);
   const { priceSheetsQuery: collectionStorePriceSheetsQuery } =
-    useStorePriceSheets();
+    useStorePriceSheets(undefined, storeSettingsEnabled);
   const activeSetImages = useMemo(
     () =>
       orderedImages.filter(
@@ -14830,7 +14774,7 @@ function CollectionDetailView({
             : []),
         ],
       });
-      await recordEmailUsage(recipients.length).catch(() => null);
+      await recordEmailUsage(recipients.length).then(value => { window.dispatchEvent(new Event("gallerista-billing-changed")); return value; }).catch(() => null);
       toast.success(
         `Gallery shared with ${recipients.length} recipient${recipients.length === 1 ? "" : "s"}`,
       );
@@ -19096,7 +19040,7 @@ function CollectionActivityPanel({
         : mailBranding.blockOrder,
       brandingPosition: mailBranding.brandingPosition,
     });
-    await recordEmailUsage(1);
+    await recordEmailUsage(1).then(value => { window.dispatchEvent(new Event("gallerista-billing-changed")); return value; });
     const result = await sendUniversalEmail({
       to: mailList.email,
       subject: template.subject || collectionName,

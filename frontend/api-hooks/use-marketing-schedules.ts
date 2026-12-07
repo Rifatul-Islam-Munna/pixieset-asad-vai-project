@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GetRequestNormal, PatchRequestAxios, PostRequestAxios } from "./api-hooks";
 
@@ -69,7 +70,7 @@ export function useMarketingSchedules() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["marketing-schedules"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["marketing-schedules"])]),
   });
   const cancel = useMutation({
     mutationFn: async (id: string) => {
@@ -77,7 +78,7 @@ export function useMarketingSchedules() {
       if (error) throw new Error(error.message);
       return data;
     },
-    onSuccess: () => client.invalidateQueries({ queryKey: ["marketing-schedules"] }),
+    onSuccess: () => invalidateRelated(client, [cacheTarget(["marketing-schedules"])]),
   });
   return { query, create, cancel };
 }

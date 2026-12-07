@@ -12,7 +12,7 @@ const heapMb = Number.isInteger(configuredHeapMb) && configuredHeapMb >= 128
   : Math.min(1024, safeHeapMb);
 const restartMb = Math.min(Math.floor(memoryMb * 0.85), heapMb + 640);
 
-module.exports = {
+const combined = {
   apps: [
     {
       name: "gallerista-backend",
@@ -34,3 +34,19 @@ module.exports = {
     },
   ],
 };
+
+// Split only on explicit request: two Nest processes need more baseline RAM.
+// The API serves traffic; a single dedicated worker consumes persisted jobs.
+if (process.env.BACKEND_PROCESS_MODE === "split") {
+  if (memoryMb < 3072) throw new Error("Split backend needs at least 3072 MB of available container RAM; use combined mode or separate containers.");
+  const api = combined.apps[0];
+  const apiHeap = Math.min(768, Math.floor(memoryMb * 0.23));
+  const workerHeap = Math.min(1024, Math.floor(memoryMb * 0.30));
+  const workerRss = Math.min(workerHeap + 384, Math.floor(memoryMb * 0.43));
+  module.exports = { apps: [
+    { ...api, node_args: "--max-old-space-size=" + apiHeap, max_memory_restart: (apiHeap + 256) + "M", env: { ...api.env, APP_RUNTIME_ROLE: "api", APP_BACKGROUND_WORKER: "0" } },
+    { ...api, name: "gallerista-worker", node_args: "--max-old-space-size=" + workerHeap, max_memory_restart: workerRss + "M", env: { ...api.env, APP_RUNTIME_ROLE: "worker", APP_BACKGROUND_WORKER: "1", BACKGROUND_RSS_LIMIT_MB: String(workerRss - 96) } },
+  ] };
+} else {
+  module.exports = combined;
+}

@@ -1,0 +1,72 @@
+jest.mock('src/image-metadata-ai/image-metadata-ai.service', () => ({ ImageMetadataAiService: class ImageMetadataAiService {} }));
+import { CollectionsService } from './collections.service';
+
+const query = (value: unknown) => ({ select: jest.fn().mockReturnThis(), sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(value), exec: jest.fn().mockResolvedValue(value) });
+describe('bounded collection reads', () => {
+  it('preserves exact logical counts, avoids writes for unchanged counts, and batches cover reads', async () => {
+    const service = Object.create(CollectionsService.prototype) as any;
+    const rows = Array.from({ length: 101 }, (_, i) => ({ _id: String(i), userId: 'owner', name: 'Gallery ' + i, coverImage: 'cover-' + i, imageCount: 500 }));
+    const list = { sort: jest.fn().mockReturnThis(), lean: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue(rows) };
+    service.collectionModel = { find: jest.fn(() => list), bulkWrite: jest.fn(), updateOne: jest.fn() };
+    service.imageModel = { find: jest.fn(() => query([])), aggregate: jest.fn().mockResolvedValue(rows.map(row => ({ _id: row._id, count: 500 }))) };
+    service.imagorService = { isEnabled: () => true };
+    service.resolveCollectionCover = jest.fn(async (row) => ({ url: row.coverImage, thumbnailUrl: row.coverImage + '-small' }));
+    const result = await service.findAll('owner', true);
+    expect(service.collectionModel.find).toHaveBeenCalledWith({ userId: 'owner' });
+    expect(service.imageModel.find).toHaveBeenCalledTimes(3);
+    expect(service.imageModel.aggregate).toHaveBeenCalledTimes(1);
+    expect(service.collectionModel.bulkWrite).not.toHaveBeenCalled();
+    expect(service.collectionModel.updateOne).not.toHaveBeenCalled();
+    expect(result).toHaveLength(101);
+    expect(result[0]).toMatchObject({ imageCount: 500, coverThumbnailUrl: 'cover-0-small' });
+  });
+  it('repairs only stale legacy gallery counts, without changing unaffected records', async () => {
+    const service = Object.create(CollectionsService.prototype) as any;
+    const rows = [{_id:'old',userId:'owner',imageCount:999},{_id:'ok',userId:'owner',imageCount:3}];
+    const list = {sort:jest.fn().mockReturnThis(),lean:jest.fn().mockReturnThis(),exec:jest.fn().mockResolvedValue(rows)};
+    service.collectionModel={find:jest.fn(()=>list),bulkWrite:jest.fn().mockResolvedValue({})};
+    service.imageModel={aggregate:jest.fn().mockResolvedValue([{_id:'old',count:2},{_id:'ok',count:3}])};
+    service.imagorService={isEnabled:()=>false};
+    service.resolveCollectionCover=jest.fn().mockResolvedValue({url:'',thumbnailUrl:''});
+    const result=await service.findAll('owner');
+    expect(result.map(row=>row.imageCount)).toEqual([2,3]);
+    expect(result[0]).not.toHaveProperty("coverThumbnailUrl");
+    expect(service.collectionModel.bulkWrite).toHaveBeenCalledWith([{updateOne:{filter:{_id:'old',userId:'owner',imageCount:999},update:{$set:{imageCount:2}}}}],{ordered:false});
+  });
+  it('returns photos once in compact mode and preserves the original response for other clients', async () => {
+    const service = Object.create(CollectionsService.prototype) as any;
+    const row = { _id: 'gallery', userId: 'owner', imageCount: 1, coverImage: 'cover' };
+    service.collectionModel = { findOne: jest.fn(() => query(row)), updateOne: jest.fn() };
+    service.imageModel = { aggregate: jest.fn().mockResolvedValue([{ _id: 'highlights', count: 1 }]) };
+    service.findImagesPage = jest.fn().mockResolvedValue({ items: [{ _id: 'photo' }], total: 1, limit: 60, offset: 0, hasMore: false });
+    service.currentCollectionCover = jest.fn().mockResolvedValue('cover');
+    service.ensureCollectionPreviews = jest.fn();
+    const compact = await service.findOne('owner', 'gallery', '60', '0', true);
+    expect(compact.images).toHaveLength(1);
+    expect(compact.imagesPage.items).toBeUndefined();
+    expect(compact.imagesPage.total).toBe(1);
+    expect(service.findImagesPage).toHaveBeenCalledWith({ collectionId: 'gallery', userId: 'owner' }, '60', '0', row);
+    expect(service.collectionModel.updateOne).not.toHaveBeenCalled();
+    expect((await service.findOne('owner', 'gallery')).imagesPage.items).toHaveLength(1);
+  });
+  it('returns a ten-item notification feed without loading gallery photo documents', async () => {
+    const service = Object.create(CollectionsService.prototype) as any;
+    const downloads = Array.from({ length: 10 }, (_, i) => ({ _id: String(i), collectionId: 'gallery', updatedAt: new Date(1000+i), email: 'visitor' }));
+    const orders = Array.from({ length: 10 }, (_, i) => ({ _id: String(i), collectionId: 'gallery', createdAt: new Date(2000+i), orderNumber: 'order' }));
+    const downloadsQuery = query(downloads), ordersQuery = query(orders);
+    service.collectionModel = { find: jest.fn(() => query([{ _id: 'gallery', name: 'Gallery' }])), aggregate: jest.fn().mockResolvedValue([]) };
+    service.downloadActivityModel = { find: jest.fn(() => downloadsQuery) };
+    service.orderModel = { find: jest.fn(() => ordersQuery) };
+    service.imageFavoriteModel = { aggregate: jest.fn().mockResolvedValue([]) };
+    service.favoriteModel = { collection: { name: 'favorites' } };
+    service.imageModel = { find: jest.fn() };
+    const feed = await service.dashboardNotifications('owner');
+    expect(feed).toHaveLength(10);
+    expect(feed[0].id).toBe('order-9');
+    expect(service.downloadActivityModel.find).toHaveBeenCalledWith({ collectionId: { $in: ['gallery'] } });
+    expect(service.orderModel.find).toHaveBeenCalledWith(expect.objectContaining({ userId: 'owner' }));
+    expect(downloadsQuery.limit).toHaveBeenCalledWith(10);
+    expect(ordersQuery.limit).toHaveBeenCalledWith(10);
+    expect(service.imageModel.find).not.toHaveBeenCalled();
+  });
+});

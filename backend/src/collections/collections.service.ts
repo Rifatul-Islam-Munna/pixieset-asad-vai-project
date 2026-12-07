@@ -327,9 +327,10 @@ export class CollectionsService implements OnModuleInit {
       registrations,
       user,
     ] = await Promise.all([
-      this.collectionModel.find({ userId }).sort({ createdAt: -1 }).lean(),
+      this.collectionModel.find({ userId }).select("_id name slug coverImage status imageCount createdAt updatedAt").sort({ createdAt: -1 }).lean(),
       this.viewModel
         .find({ ownerId: userId, createdAt: { $gte: periodStart } })
+        .select("createdAt")
         .sort({ createdAt: -1 })
         .lean(),
       this.viewModel.countDocuments({
@@ -426,9 +427,7 @@ export class CollectionsService implements OnModuleInit {
     const salesMap = new Map(
       salesGroups.map((x: any) => [String(x._id), Number(x.sales || 0)]),
     );
-    const imageCountMap = new Map(
-      imageCountGroups.map((x: any) => [String(x._id), Number(x.count || 0)]),
-    );
+    const imageCountMap = new Map(imageCountGroups.map((row: any) => [String(row._id), Number(row.count || 0)]));
     const dayKeys = Array.from({ length: 14 }, (_, i) => {
       const d = new Date(now.getTime() - (13 - i) * 86400000);
       return d.toISOString().slice(0, 10);
@@ -508,65 +507,91 @@ export class CollectionsService implements OnModuleInit {
     };
   }
 
-  async findAll(userId: string) {
-    const collections = await this.collectionModel
-      .find({ userId })
-      .sort({ createdAt: -1 })
-      .lean()
-      .exec();
-    const ids = collections.map((collection) => collection._id.toString());
-    const imageCounts = await this.imageModel.aggregate([
+  /** Exact legacy-compatible logical counts; batch cover reads and repair only drift. */
+  async findAll(userId: string, thumbnails = false) {
+    const collections = await this.collectionModel.find({ userId }).sort({ createdAt: -1 }).lean().exec();
+    const ids = collections.map(c => String(c._id));
+    const countRows = ids.length ? await this.imageModel.aggregate([
       { $match: { collectionId: { $in: ids } } },
-      {
-        $group: {
-          _id: {
-            collectionId: '$collectionId',
-            logicalId: {
-              $ifNull: ['$metadata.directUploadObjectKey', { $toString: '$_id' }],
-            },
-          },
-        },
-      },
-      { $group: { _id: '$_id.collectionId', count: { $sum: 1 } } },
-    ]);
-    const countMap = new Map(imageCounts.map((item) => [item._id, item.count]));
-    const currentCovers = await Promise.all(
-      collections.map((collection) => this.currentCollectionCover(collection)),
-    );
-    if (collections.length) {
-      void this.collectionModel
-        .bulkWrite(
-          collections.map((collection) => ({
-            updateOne: {
-              filter: { _id: collection._id, userId },
-              update: {
-                $set: {
-                  imageCount:
-                    countMap.get(collection._id.toString()) ?? 0,
-                },
-              },
-            },
-          })),
-          { ordered: false },
-        )
-        .catch(() => undefined);
+      { $group: { _id: { collectionId: "$collectionId", logicalId: { $ifNull: ["$metadata.directUploadObjectKey", { $toString: "$_id" }] } } } },
+      { $group: { _id: "$_id.collectionId", count: { $sum: 1 } } },
+    ]) : [];
+    const counts = new Map<string, number>(countRows.map(row => [String(row._id), Number(row.count || 0)]));
+    const drift = collections.filter(c => c.imageCount !== (counts.get(String(c._id)) ?? 0));
+    if (drift.length) void this.collectionModel.bulkWrite(drift.map(c => ({ updateOne: {
+      filter: { _id: c._id, userId, imageCount: c.imageCount ?? null },
+      update: { $set: { imageCount: counts.get(String(c._id)) ?? 0 } },
+    } })), { ordered: false }).catch(() => undefined);
+    const coverRows = new Map<string, any>();
+    const coverCollections = this.imagorService.isEnabled() ? collections.filter(c => String(c.coverImage ?? "").trim()) : [];
+    for (let offset = 0; offset < coverCollections.length; offset += 50) {
+      const batch = coverCollections.slice(offset, offset + 50);
+      const images = await this.imageModel.find({
+        userId, mediaType: { $ne: "video" },
+        $or: batch.map(c => ({ collectionId: String(c._id), $or: [{ url: String(c.coverImage).trim() }, { thumbnailUrl: String(c.coverImage).trim() }] })),
+      }).select("collectionId userId setId url thumbnailUrl width height mediaType watermarked +originalObjectKey metadata.directUploadObjectKey metadata.watermarkId metadata.imagorWatermark metadata.imgproxyWatermark metadata.imageCache").lean();
+      for (const image of images) if (!coverRows.has(String(image.collectionId))) coverRows.set(String(image.collectionId), image);
     }
-
-    return collections.map((collection, index) => ({
-      ...collection,
-      coverImage: currentCovers[index] || collection.coverImage,
-      imageCount: countMap.get(collection._id.toString()) ?? 0,
-    }));
+    const watermarkCache = new Map<string, Promise<WatermarkData | null>>();
+    const covers = new Map<string, { url: string; thumbnailUrl: string }>();
+    for (let offset = 0; offset < collections.length; offset += 8) {
+      await Promise.all(collections.slice(offset, offset + 8).map(async collection => {
+        const id = String(collection._id);
+        covers.set(id, await this.resolveCollectionCover(collection, coverRows.get(id) ?? null, false, watermarkCache));
+      }));
+    }
+    return collections.map(collection => {
+      const cover = covers.get(String(collection._id));
+      return { ...collection, coverImage: cover?.url || collection.coverImage, ...(thumbnails ? { coverThumbnailUrl: cover?.thumbnailUrl || collection.coverImage } : {}), imageCount: counts.get(String(collection._id)) ?? 0 };
+    });
   }
 
-  async findOne(userId: string, id: string, limit?: string, offset?: string) {
+  /** One bounded feed, instead of loading the full activity for every gallery. */
+  async dashboardNotifications(userId: string) {
+    const galleries = await this.collectionModel.find({ userId }).select("_id name").lean();
+    const ids = galleries.map(g => String(g._id));
+    const names = new Map(galleries.map(g => [String(g._id), g.name]));
+    const [downloads, favorites, requests, orders] = await Promise.all([
+      this.downloadActivityModel.find({ collectionId: { $in: ids } }).select("_id collectionId email imageName createdAt updatedAt").sort({ updatedAt: -1, createdAt: -1 }).limit(10).lean(),
+      this.imageFavoriteModel.aggregate<{ _id: { collectionId: string; userId: string }; photos: number; time: Date }>([
+        { $match: { collectionId: { $in: ids } } },
+        { $project: { collectionId: 1, userId: 1, photos: { $literal: 1 }, time: { $ifNull: ["$updatedAt", "$createdAt"] } } },
+        { $unionWith: { coll: this.favoriteModel.collection.name, pipeline: [
+          { $match: { collectionId: { $in: ids } } },
+          { $project: { collectionId: 1, userId: 1, photos: { $literal: 0 }, time: { $ifNull: ["$updatedAt", "$createdAt"] } } },
+        ] } },
+        { $group: { _id: { collectionId: "$collectionId", userId: "$userId" }, photos: { $sum: "$photos" }, time: { $max: "$time" } } },
+        { $sort: { time: -1 } }, { $limit: 10 },
+      ]),
+      this.collectionModel.aggregate<{ _id: unknown; name: string; request: { id?: string; email?: string }; time: Date }>([
+        { $match: { userId, "settings.access.requests.0": { $exists: true } } },
+        { $project: { name: 1, request: "$settings.access.requests" } }, { $unwind: "$request" },
+        { $match: { $or: [{ "request.status": "pending" }, { "request.status": { $exists: false } }, { "request.status": null }] } },
+        { $addFields: { time: { $convert: { input: "$request.createdAt", to: "date", onError: null, onNull: null } } } },
+        { $sort: { time: -1 } }, { $limit: 10 },
+      ]),
+      this.orderModel.find({ userId, $nor: [{ paymentStatus: "unpaid", status: "pending", customerCancelledAt: { $exists: false }, customerDeliveredAt: { $exists: false }, createdAt: { $lt: new Date(Date.now() - 60 * 60 * 1000) } }] }).select("_id collectionId customer.name customer.email orderNumber createdAt").sort({ createdAt: -1 }).limit(10).lean(),
+    ]);
+    const accountIds = [...new Set(favorites.map(f => f._id.userId).filter(id => Types.ObjectId.isValid(id)))];
+    const people = accountIds.length ? await this.userModel.find({ _id: { $in: accountIds } }).select("_id name email").lean() : [];
+    const peopleMap = new Map(people.map(person => [String(person._id), person.email || person.name]));
+    const items: Array<{ id: string; title: string; meta: string; time?: Date | string }> = [
+      ...downloads.map(d => ({ id: "download-" + d.collectionId + "-" + d._id, title: (names.get(d.collectionId) || "Gallery") + ": download", meta: (d.email || "Unknown") + " downloaded " + (d.imageName || "collection files"), time: d.updatedAt || d.createdAt })),
+      ...favorites.map(f => ({ id: "favorite-" + f._id.collectionId + "-" + f._id.userId, title: (names.get(f._id.collectionId) || "Gallery") + ": favorites", meta: (peopleMap.get(f._id.userId) || f._id.userId || "Visitor") + " saved " + f.photos + (f.photos === 1 ? " photo" : " photos"), time: f.time })),
+      ...requests.map(r => ({ id: "access-" + r._id + "-" + (r.request.id || r.request.email), title: r.name + ": access request", meta: (r.request.email || "Visitor") + " requested gallery access", time: r.time })),
+      ...orders.map(o => ({ id: "order-" + o._id, title: (names.get(o.collectionId || "") || "Store") + ": order", meta: (o.customer?.name || o.customer?.email || "Customer") + " placed " + o.orderNumber, time: (o as any).createdAt })),
+    ];
+    return items.filter(item => item.time && Number.isFinite(new Date(item.time).getTime()) && new Date(item.time).getTime() > 0).sort((a,b) => new Date(b.time!).getTime() - new Date(a.time!).getTime()).slice(0,10);
+  }
+
+  async findOne(userId: string, id: string, limit?: string, offset?: string, compact = false) {
     const collection = await this.collectionModel
       .findOne({ _id: id, userId })
       .lean();
     if (!collection) throw new NotFoundException('Collection not found');
 
-    const [imagesPage, setCountRows] = await Promise.all([
-      this.findImages(userId, id, limit, offset),
+    const [imagesPage, setCountRows, coverImage] = await Promise.all([
+      this.findImagesPage({ collectionId: id, userId }, limit, offset, collection),
       this.imageModel.aggregate<{ _id: string; count: number }>([
         { $match: { collectionId: id, userId } },
         {
@@ -581,6 +606,7 @@ export class CollectionsService implements OnModuleInit {
         },
         { $group: { _id: '$_id.setId', count: { $sum: 1 } } },
       ]),
+      this.currentCollectionCover(collection),
     ]);
     const setImageCounts = Object.fromEntries(
       setCountRows.map((row) => [String(row._id || 'highlights'), Number(row.count || 0)]),
@@ -589,11 +615,11 @@ export class CollectionsService implements OnModuleInit {
       (sum, count) => sum + Number(count || 0),
       0,
     );
-    void this.collectionModel
-      .updateOne({ _id: id, userId }, { $set: { imageCount } })
+    // Repair legacy count drift only if no concurrent update changed the snapshot.
+    if (Number(collection.imageCount ?? 0) !== imageCount) void this.collectionModel
+      .updateOne({ _id: id, userId, imageCount: collection.imageCount ?? 0 }, { $set: { imageCount } })
       .catch(() => undefined);
     void this.ensureCollectionPreviews(id);
-    const coverImage = await this.currentCollectionCover(collection);
 
     return {
       ...collection,
@@ -601,7 +627,7 @@ export class CollectionsService implements OnModuleInit {
       imageCount,
       setImageCounts,
       images: imagesPage.items,
-      imagesPage,
+      imagesPage: compact ? { total: imagesPage.total, limit: imagesPage.limit, offset: imagesPage.offset, hasMore: imagesPage.hasMore } : imagesPage,
     };
   }
 
@@ -645,8 +671,9 @@ export class CollectionsService implements OnModuleInit {
 
   /** Owner-only: returns the app key for one of the user's galleries. */
   async getMobileGalleryKey(userId: string, id: string) {
-    const collection: any = await this.findOne(userId, id, '1', '0');
-    const collectionId = String(collection?._id ?? id);
+    const collection = await this.collectionModel.findOne({ _id: id, userId }).select('_id').lean();
+    if (!collection) throw new NotFoundException('Collection not found');
+    const collectionId = String(collection._id);
     return { key: this.mobileGalleryKey(collectionId) };
   }
 
@@ -1822,7 +1849,6 @@ export class CollectionsService implements OnModuleInit {
       collectionFavorites,
       imageFavorites,
       downloads,
-      images,
       emailRegistrations,
       privatePhotos,
     ] = await Promise.all([
@@ -1834,10 +1860,6 @@ export class CollectionsService implements OnModuleInit {
       this.downloadActivityModel
         .find({ collectionId })
         .sort({ updatedAt: -1, createdAt: -1 })
-        .lean(),
-      this.imageModel
-        .find({ collectionId })
-        .select('_id originalName url thumbnailUrl metadata')
         .lean(),
       this.emailRegistrationModel
         .find({ collectionId })
@@ -1862,6 +1884,8 @@ export class CollectionsService implements OnModuleInit {
           .select('_id email name')
           .lean()
       : [];
+    const referencedImageIds = [...new Set([...imageFavorites.map(item => item.imageId), ...privatePhotos.map(item => item.imageId)])].filter(id => Types.ObjectId.isValid(id));
+    const images = referencedImageIds.length ? await this.imageModel.find({ collectionId, _id: { $in: referencedImageIds } }).select("_id originalName url thumbnailUrl metadata").lean() : [];
     const userMap = new Map(users.map((user) => [user._id.toString(), user]));
     const imageMap = new Map(
       images.map((image) => [image._id.toString(), image]),
@@ -6259,12 +6283,16 @@ export class CollectionsService implements OnModuleInit {
   }
 
   private async currentCollectionCover(collection: any) {
+    return (await this.resolveCollectionCover(collection)).url;
+  }
+
+  private async resolveCollectionCover(collection: any, preloadedImage?: any, lightweight = false, watermarkCache?: Map<string, Promise<WatermarkData | null>>) {
     const storedCover = String(collection?.coverImage ?? '').trim();
     if (!storedCover || !this.imagorService.isEnabled()) {
-      return storedCover;
+      return { url: storedCover, thumbnailUrl: storedCover };
     }
 
-    const image = await this.imageModel
+    const image = preloadedImage !== undefined ? preloadedImage : await this.imageModel
       .findOne({
         userId: String(collection.userId),
         collectionId: String(collection._id),
@@ -6275,7 +6303,7 @@ export class CollectionsService implements OnModuleInit {
         '+originalObjectKey +originalFilename +originalMimeType +originalSizeBytes',
       )
       .lean();
-    if (!image) return storedCover;
+    if (!image) return { url: storedCover, thumbnailUrl: storedCover };
     const originalObjectKey =
       String(image?.originalObjectKey ?? '').trim() ||
       String(
@@ -6288,18 +6316,21 @@ export class CollectionsService implements OnModuleInit {
         !originalObjectKey.startsWith('direct/') &&
         !originalObjectKey.startsWith('originals/'))
     ) {
-      return storedCover;
+      return { url: storedCover, thumbnailUrl: storedCover };
     }
 
     const explicitWatermarkId = String(
       (image.metadata as Record<string, any> | undefined)?.watermarkId ?? '',
     ).trim();
-    const watermark = await this.resolveEffectiveWatermark(
-      String(collection.userId),
-      collection,
-      String(image.setId || 'highlights'),
-      explicitWatermarkId || undefined,
-    );
+    const setId = String(image.setId || "highlights");
+    const watermarkId = explicitWatermarkId || (Array.isArray(collection.sets) ? collection.sets.find((set: any) => set.id === setId)?.watermarkId : undefined) || collection.watermarkId;
+    const key = JSON.stringify([String(collection.userId), explicitWatermarkId === "No watermark" ? "none" : watermarkId ? "watermark" : "preset", watermarkId || collection.presetId || ""]);
+    let pendingWatermark = watermarkCache?.get(key);
+    if (!pendingWatermark) {
+      pendingWatermark = this.resolveEffectiveWatermark(String(collection.userId), collection, setId, explicitWatermarkId || undefined);
+      watermarkCache?.set(key, pendingWatermark);
+    }
+    const watermark = await pendingWatermark;
     const storedWidth = Number(image.width);
     const storedHeight = Number(image.height);
     const sourceDimensions =
@@ -6312,7 +6343,7 @@ export class CollectionsService implements OnModuleInit {
             height: Math.round(storedHeight),
           }
         : undefined;
-    if (!sourceDimensions) {
+    if (!sourceDimensions && !lightweight) {
       void this.imagorService
         .resolveSourceDimensions(originalObjectKey)
         .then((dimensions) => {
@@ -6329,18 +6360,19 @@ export class CollectionsService implements OnModuleInit {
         })
         .catch(() => undefined);
     }
-    const directCacheAllowed = await this.directImageCacheReady(collection);
+    const directCacheAllowed = !lightweight && await this.directImageCacheReady(collection);
     const publicImage = this.publicImageRecord(
       image as any,
       watermark,
       sourceDimensions,
       directCacheAllowed,
     );
-    return publicImage?.url || storedCover;
+    return { url: publicImage?.url || storedCover, thumbnailUrl: publicImage?.responsive?.small || publicImage?.thumbnailUrl || publicImage?.url || storedCover };
   }
 
   private async publicImageRecordsForCollection(
     images: Record<string, any>[],
+    knownCollection?: any,
   ) {
     if (!images.length) return [];
     if (!this.imagorService.isEnabled()) {
@@ -6363,7 +6395,7 @@ export class CollectionsService implements OnModuleInit {
     }
 
     const first = originalImages[0];
-    const collection = await this.collectionModel
+    const collection = knownCollection ?? await this.collectionModel
       .findOne({
         _id: first.collectionId,
         userId: first.userId,
@@ -6568,6 +6600,7 @@ export class CollectionsService implements OnModuleInit {
     query: Record<string, unknown>,
     limitValue?: string,
     offsetValue?: string,
+    knownCollection?: any,
   ) {
     const limit = this.pageLimit(limitValue);
     const offset = this.pageOffset(offsetValue);
@@ -6584,7 +6617,7 @@ export class CollectionsService implements OnModuleInit {
       this.imageModel.countDocuments(query),
     ]);
     const sorted = this.sortImagesForGallery(items);
-    const publicItems = await this.publicImageRecordsForCollection(sorted as any[]);
+    const publicItems = await this.publicImageRecordsForCollection(sorted as any[], knownCollection);
     return {
       items: publicItems,
       total,

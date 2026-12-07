@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -31,7 +32,7 @@ const defaults: StoreSettingsForm = {
   requireProfessionalInfo: false,
 };
 
-export function useCollectionStoreAdmin(collectionId: string) {
+export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
   const client = useQueryClient();
   const { collectionQuery, updateCollection } = useCollectionDetail(collectionId);
   const collection = collectionQuery.data?.data;
@@ -39,14 +40,14 @@ export function useCollectionStoreAdmin(collectionId: string) {
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const catalogQuery = useQuery({
-    enabled: Boolean(collectionId),
+    enabled: Boolean(collectionId) && enabled,
     queryKey: ["collection-store-catalog", collectionId],
     queryFn: () => getCollectionStoreCatalog(collectionId),
     retry: 1,
   });
 
   useEffect(() => {
-    if (!collection || loaded || catalogQuery.isLoading) return;
+    if (!enabled || !collection || loaded || catalogQuery.isLoading) return;
     const store = (collection.settings?.store ?? {}) as Record<string, any>;
     const catalog = catalogQuery.data?.data;
     setForm({
@@ -67,11 +68,9 @@ export function useCollectionStoreAdmin(collectionId: string) {
       requireProfessionalInfo: Boolean(store.requireProfessionalInfo),
     });
     setLoaded(true);
-  }, [collection, loaded, catalogQuery.isLoading, catalogQuery.data]);
+  }, [enabled, collection, loaded, catalogQuery.isLoading, catalogQuery.data]);
 
-  const refresh = () => client.invalidateQueries({
-    queryKey: ["collection-store-catalog", collectionId],
-  });
+  const refresh = () => invalidateRelated(client, [cacheTarget(["collection-store-catalog", collectionId]), cacheTarget(["store-activity", collectionId]), cacheTarget(["store-price-sheets"]), cacheTarget(["store-price-sheet"]), cacheTarget(["store-dashboard"])]);
 
   const run = async (action: () => Promise<unknown>, message: string) => {
     setBusy(true);

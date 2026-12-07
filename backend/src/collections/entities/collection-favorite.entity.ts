@@ -17,3 +17,5 @@ export class CollectionFavorite {
 
 export const CollectionFavoriteSchema = SchemaFactory.createForClass(CollectionFavorite);
 CollectionFavoriteSchema.index({ userId: 1, collectionId: 1 }, { unique: true });
+
+CollectionFavoriteSchema.index({ collectionId: 1, updatedAt: -1 });

@@ -669,9 +669,9 @@ export class StoreService {
     return product;
   }
 
-  async findOrders(userId: string) {
+  async findOrders(userId: string, collectionId?: string) {
     await this.deleteExpiredUnpaidOrders(userId);
-    return this.orderModel.find({ userId }).sort({ createdAt: -1 }).lean();
+    return this.orderModel.find({ userId, ...(collectionId ? { collectionId } : {}) }).sort({ createdAt: -1 }).lean();
   }
 
   async createOrder(userId: string, dto: any) {

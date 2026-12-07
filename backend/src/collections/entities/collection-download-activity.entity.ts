@@ -33,3 +33,5 @@ export class CollectionDownloadActivity {
 export const CollectionDownloadActivitySchema =
   SchemaFactory.createForClass(CollectionDownloadActivity);
 CollectionDownloadActivitySchema.index({ collectionId: 1, email: 1, imageId: 1, downloadType: 1 });
+
+CollectionDownloadActivitySchema.index({ collectionId: 1, updatedAt: -1, createdAt: -1 });
