@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
@@ -26,6 +27,8 @@ class PhotoViewerPage extends StatefulWidget {
 class _PhotoViewerPageState extends State<PhotoViewerPage> {
   late final _controller = PageController(initialPage: widget.initialIndex);
   late int _index = widget.initialIndex;
+  final _pageFrame = FrameActionGate();
+  int? _pendingIndex;
 
   @override
   void didChangeDependencies() {
@@ -35,6 +38,7 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
 
   @override
   void dispose() {
+    _pageFrame.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -48,17 +52,24 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
       if (image.isVideo || image.viewerUrl.isEmpty) continue;
       // A failed warm-up is harmless: that page shows its own fallback
       // (thumbnail, sample or broken icon) when the user swipes to it.
-      unawaited(precacheImage(
-        CachedNetworkImageProvider(image.viewerUrl),
-        context,
-        onError: (_, _) {},
-      ));
+      unawaited(
+        precacheImage(
+          CachedNetworkImageProvider(image.viewerUrl),
+          context,
+          onError: (_, _) {},
+        ),
+      );
     }
   }
 
   void _onPageChanged(int index) {
-    setState(() => _index = index);
-    _precacheAround(index);
+    _pendingIndex = index;
+    _pageFrame.schedule(() {
+      final next = _pendingIndex;
+      if (!mounted || next == null || next >= widget.images.length) return;
+      setState(() => _index = next);
+      _precacheAround(next);
+    });
   }
 
   @override

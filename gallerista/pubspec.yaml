@@ -46,6 +46,7 @@ dependencies:
   video_player: ^2.14.1
   get_thumbnail_video: ^0.7.3
   flutter_cache_manager: ^3.4.5
+  flutter_staggered_grid_view: 0.7.0
 
 dev_dependencies:
   flutter_test:
@@ -68,3 +69,50 @@ flutter:
     - assets/logo.png
     - assets/brand/
     - assets/samples/
+    - assets/cover_fonts/licenses/
+  fonts:
+    - family: GalleryManrope
+      fonts:
+        - asset: assets/cover_fonts/Manrope.ttf
+    - family: GalleryNotoSans
+      fonts:
+        - asset: assets/cover_fonts/NotoSans.ttf
+    - family: GalleryNotoSerif
+      fonts:
+        - asset: assets/cover_fonts/NotoSerif.ttf
+    - family: GalleryAlegreya
+      fonts:
+        - asset: assets/cover_fonts/Alegreya.ttf
+    - family: GalleryEBGaramond
+      fonts:
+        - asset: assets/cover_fonts/EBGaramond.ttf
+    - family: GalleryInter
+      fonts:
+        - asset: assets/cover_fonts/Inter.ttf
+    - family: GalleryGFSDidot
+      fonts:
+        - asset: assets/cover_fonts/GFSDidot.ttf
+    - family: GalleryGFSNeohellenic
+      fonts:
+        - asset: assets/cover_fonts/GFSNeohellenic.ttf
+        - asset: assets/cover_fonts/GFSNeohellenicBold.ttf
+          weight: 700
+    - family: GalleryFiraSans
+      fonts:
+        - asset: assets/cover_fonts/FiraSans.ttf
+        - asset: assets/cover_fonts/FiraSansSemiBold.ttf
+          weight: 600
+        - asset: assets/cover_fonts/FiraSansBold.ttf
+          weight: 700
+    - family: GalleryRoboto
+      fonts:
+        - asset: assets/cover_fonts/Roboto.ttf
+    - family: GalleryNotoSerifDisplay
+      fonts:
+        - asset: assets/cover_fonts/NotoSerifDisplay.ttf
+    - family: GalleryNotoSansArabic
+      fonts:
+        - asset: assets/cover_fonts/NotoSansArabic.ttf
+    - family: GalleryNotoNaskhArabic
+      fonts:
+        - asset: assets/cover_fonts/NotoNaskhArabic.ttf

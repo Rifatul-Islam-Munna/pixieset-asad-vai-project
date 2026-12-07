@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -32,38 +33,63 @@ class ScreenGuard {
   static bool get _supported =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
-  static Future<void> acquire() async {
-    _count++;
-    if (_count > 1 || !_supported) return;
-    try {
-      ScreenProtector.addListener(
-        () => AppToast.warning('Screenshots are not allowed in this gallery.'),
-        (captured) => recording.value = captured,
-      );
-      await ScreenProtector.preventScreenshotOn(
-        iosPlaceholderImage: iosShieldImage,
-        iosPlaceholderText: 'Protected by Gallerista',
-      );
-      await ScreenProtector.protectDataLeakageWithBlur();
-      recording.value = await ScreenProtector.isRecording();
-    } catch (e) {
-      debugPrint('ScreenGuard: protection unavailable: $e');
-    }
+  static Future<void> _operations = Future<void>.value();
+  static bool _nativeEnabled = false;
+  static int _generation = 0;
+  static void _updateRecording(bool captured, int generation) {
+    outsideBuild(() {
+      if (generation != _generation) return;
+      recording.value = _count > 0 && captured;
+    });
   }
 
-  static Future<void> release() async {
-    if (_count == 0) return;
-    _count--;
-    if (_count > 0) return;
-    recording.value = false;
-    if (!_supported) return;
-    try {
-      ScreenProtector.removeListener();
-      await ScreenProtector.preventScreenshotOff();
-      await ScreenProtector.protectDataLeakageWithBlurOff();
-    } catch (e) {
-      debugPrint('ScreenGuard: could not release protection: $e');
+  static Future<void> _sync() {
+    _operations = _operations.then((_) async {
+      if (!_supported) return;
+      try {
+        if (_count > 0 && !_nativeEnabled) {
+          ScreenProtector.addListener(() {
+            if (_count > 0)
+              AppToast.warning('Screenshots are not allowed in this gallery.');
+          }, (captured) => _updateRecording(captured, _generation));
+          await ScreenProtector.preventScreenshotOn(
+            iosPlaceholderImage: iosShieldImage,
+            iosPlaceholderText: 'Protected by Gallerista',
+          );
+          _nativeEnabled = true;
+          await ScreenProtector.protectDataLeakageWithBlur();
+          final generation = _generation;
+          final captured = await ScreenProtector.isRecording();
+          _updateRecording(captured, generation);
+        } else if (_count == 0 && _nativeEnabled) {
+          ScreenProtector.removeListener();
+          await ScreenProtector.preventScreenshotOff();
+          _nativeEnabled = false;
+          await ScreenProtector.protectDataLeakageWithBlurOff();
+        }
+      } catch (e) {
+        debugPrint('ScreenGuard: protection update failed: $e');
+      }
+    });
+    return _operations;
+  }
+
+  static Future<void> acquire() {
+    _count++;
+    if (_count == 1) {
+      _generation++;
+      return _sync();
     }
+    return _operations;
+  }
+
+  static Future<void> release() {
+    if (_count == 0) return _operations;
+    _count--;
+    if (_count > 0) return _operations;
+    _generation++;
+    _updateRecording(false, _generation);
+    return _sync();
   }
 }
 

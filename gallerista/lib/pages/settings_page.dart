@@ -47,60 +47,60 @@ class SettingsPage extends StatelessWidget {
 
   Future<void> _logout(BuildContext context) async {
     await AuthApi.logout();
-    if (context.mounted) await context.router.replaceAll([const WelcomeRoute()]);
+    if (context.mounted)
+      await context.router.replaceAll([const WelcomeRoute()]);
   }
 
   Future<void> _deleteAccount(BuildContext context) async {
-    final controller = TextEditingController();
-    bool confirmed = false;
-    try {
-      confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => StatefulBuilder(
-          builder: (dialogContext, refresh) => AlertDialog(
-            title: const Text('Delete account permanently?'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'This permanently deletes your Gallerista account, galleries, '
-                  'photos and associated data. This cannot be undone. '
-                  'Logging out does not delete your account.',
+    String draft = "";
+    final confirmed =
+        await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => StatefulBuilder(
+            builder: (dialogContext, refresh) => AlertDialog(
+              title: const Text('Delete account permanently?'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'This permanently deletes your Gallerista account, galleries, '
+                    'photos and associated data. This cannot be undone. '
+                    'Logging out does not delete your account.',
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Type DELETE to confirm:',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  TextField(
+                    autofocus: true,
+                    autocorrect: false,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(hintText: 'DELETE'),
+                    onChanged: (value) => refresh(() => draft = value),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Keep account'),
                 ),
-                const SizedBox(height: 16),
-                const Text('Type DELETE to confirm:',
-                    style: TextStyle(fontWeight: FontWeight.w600)),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  autocorrect: false,
-                  textCapitalization: TextCapitalization.characters,
-                  decoration: const InputDecoration(hintText: 'DELETE'),
-                  onChanged: (_) => refresh(() {}),
+                FilledButton(
+                  onPressed: draft.trim() == 'DELETE'
+                      ? () => Navigator.pop(dialogContext, true)
+                      : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.error,
+                  ),
+                  child: const Text('Delete account permanently'),
                 ),
               ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('Keep account'),
-              ),
-              FilledButton(
-                onPressed: controller.text.trim() == 'DELETE'
-                    ? () => Navigator.pop(dialogContext, true)
-                    : null,
-                style: FilledButton.styleFrom(backgroundColor: AppColors.error),
-                child: const Text('Delete account permanently'),
-              ),
-            ],
           ),
-        ),
-      ) ?? false;
-    } finally {
-      // Delay disposal until the dialog exit animation is complete.
-      WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
-    }
+        ) ??
+        false;
     if (!confirmed || !context.mounted) return;
     try {
       await AuthApi.deleteAccount();
@@ -121,8 +121,10 @@ class SettingsPage extends StatelessWidget {
     final user = SessionStorage.getUser();
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Settings',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+        title: const Text(
+          'Settings',
+          style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+        ),
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 40),
@@ -155,15 +157,25 @@ class SettingsPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(user?.name ?? 'Account',
-                          style: const TextStyle(
-                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      Text(
+                        user?.name ?? 'Account',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       if ((user?.email ?? user?.phoneNumber) != null)
-                        Text(user?.email ?? user!.phoneNumber!,
-                            style: const TextStyle(color: AppColors.galleryMeta)),
-                      Text('${user?.planName ?? 'Free'} plan',
-                          style: const TextStyle(
-                              fontSize: 12, color: AppColors.galleryPurple)),
+                        Text(
+                          user?.email ?? user!.phoneNumber!,
+                          style: const TextStyle(color: AppColors.galleryMeta),
+                        ),
+                      Text(
+                        '${user?.planName ?? 'Free'} plan',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.galleryPurple,
+                        ),
+                      ),
                     ],
                   ),
                 ),

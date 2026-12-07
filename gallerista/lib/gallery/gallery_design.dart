@@ -27,11 +27,35 @@ class GalleryDesign {
 
   /// The 30 cover layouts from `coverOptions`, in web order.
   static const covers = [
-    'Center', 'Left', 'Novel', 'Vintage', 'Frame', 'Stripe', 'Divider',
-    'Journal', 'Stamp', 'Outline', 'Classic', 'Split', 'Editorial',
-    'Gallery', 'Minimal', 'Banner', 'Portal', 'Maison', 'Ceremony Wide',
-    'Cinematic', 'Lower Left', 'Lower Split', 'Top Frame', 'Side Button',
-    'Soft Center', 'Edge Title', 'Fine Art', 'Magazine', 'Mono Frame',
+    'Center',
+    'Left',
+    'Novel',
+    'Vintage',
+    'Frame',
+    'Stripe',
+    'Divider',
+    'Journal',
+    'Stamp',
+    'Outline',
+    'Classic',
+    'Split',
+    'Editorial',
+    'Gallery',
+    'Minimal',
+    'Banner',
+    'Portal',
+    'Maison',
+    'Ceremony Wide',
+    'Cinematic',
+    'Lower Left',
+    'Lower Split',
+    'Top Frame',
+    'Side Button',
+    'Soft Center',
+    'Edge Title',
+    'Fine Art',
+    'Magazine',
+    'Mono Frame',
     'Quiet Luxury',
   ];
 
@@ -48,23 +72,18 @@ class GalleryDesign {
   };
 
   static TextStyle fontFor(String typography) => switch (typography) {
-    'Sans' => const TextStyle(fontFamily: 'Arial', fontFamilyFallback: ['sans-serif']),
-    'Modern' || 'Subtle' => const TextStyle(
-      fontFamily: 'Helvetica',
-      fontFamilyFallback: ['sans-serif'],
-      letterSpacing: 1.5,
-    ),
+    'Sans' => const TextStyle(fontFamily: 'GalleryNotoSans'),
+    'Modern' ||
+    'Subtle' => const TextStyle(fontFamily: 'GalleryInter', letterSpacing: 1.5),
     'Timeless' => const TextStyle(
-      fontFamily: 'Times New Roman',
-      fontFamilyFallback: ['serif'],
+      fontFamily: 'GalleryEBGaramond',
       fontWeight: FontWeight.w300,
     ),
     'Bold' => const TextStyle(
-      fontFamily: 'Arial Black',
-      fontFamilyFallback: ['sans-serif'],
+      fontFamily: 'GalleryNotoSans',
       fontWeight: FontWeight.w900,
     ),
-    _ => const TextStyle(fontFamily: 'Georgia', fontFamilyFallback: ['serif']),
+    _ => const TextStyle(fontFamily: 'GalleryNotoSerif'),
   };
 
   /// `colorOptions` swatches and `collectionPreviewThemeMap`
@@ -97,11 +116,16 @@ class GalleryDesign {
 enum CoverFamily { centered, bottomLeft, split, framed, paper }
 
 CoverFamily coverFamily(String cover) => switch (cover) {
-  'Left' || 'Lower Left' || 'Edge Title' || 'Side Button' =>
-    CoverFamily.bottomLeft,
+  'Left' ||
+  'Lower Left' ||
+  'Edge Title' ||
+  'Side Button' => CoverFamily.bottomLeft,
   'Split' || 'Lower Split' || 'Divider' || 'Stripe' => CoverFamily.split,
-  'Frame' || 'Top Frame' || 'Mono Frame' || 'Outline' || 'Stamp' =>
-    CoverFamily.framed,
+  'Frame' ||
+  'Top Frame' ||
+  'Mono Frame' ||
+  'Outline' ||
+  'Stamp' => CoverFamily.framed,
   'Novel' || 'Journal' || 'Editorial' || 'Magazine' => CoverFamily.paper,
   _ => CoverFamily.centered,
 };

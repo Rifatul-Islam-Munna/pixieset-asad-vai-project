@@ -52,9 +52,13 @@ class _VideoPosterImageState extends State<VideoPosterImage> {
   }
 
   Future<void> _load(String url) async {
-    final path = await VideoPosters.posterFor(url);
-    if (!mounted || path == null || url != widget.videoUrl) return;
-    setState(() => _path = path);
+    try {
+      final path = await VideoPosters.posterFor(url);
+      if (!mounted || path == null || url != widget.videoUrl) return;
+      setState(() => _path = path);
+    } catch (_) {
+      /* A missing poster must not interrupt video playback. */
+    }
   }
 
   @override
@@ -67,6 +71,7 @@ class _VideoPosterImageState extends State<VideoPosterImage> {
       cacheWidth: widget.cacheWidth,
       gaplessPlayback: true,
       excludeFromSemantics: true,
+      errorBuilder: (_, _, _) => const SizedBox.expand(),
       frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
         if (_instant || wasSynchronouslyLoaded) return child;
         return AnimatedOpacity(

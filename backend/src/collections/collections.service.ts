@@ -727,11 +727,15 @@ export class CollectionsService implements OnModuleInit {
     siteSlug?: string,
     allowUnpublished = false,
     setId?: string,
+    verifiedOwnerId?: string,
   ) {
-    const collection = await this.findCollectionByIdentifier(
-      identifier,
-      siteSlug,
-    );
+    // Owner preview resolves the exact collection ID, never a matching slug/name.
+    // The public controller cannot supply this owner ID or enable unpublished access.
+    if (allowUnpublished && !verifiedOwnerId) throw new NotFoundException("Collection not found");
+    const collection = allowUnpublished
+      ? await this.collectionModel.findOne({ _id: identifier, userId: verifiedOwnerId }).lean()
+      : await this.findCollectionByIdentifier(identifier, siteSlug);
+    if (!collection) throw new NotFoundException("Collection not found");
     if (!allowUnpublished && !this.isPublicCollectionVisible(collection))
       throw new NotFoundException('Collection not found');
     const preset = collection.presetId
@@ -760,9 +764,11 @@ export class CollectionsService implements OnModuleInit {
       },
     };
     const accessRaw = (accessSourceSettings as any)?.access ?? {};
-    const pinRequired = this.boolSetting(accessRaw.pinEnabled);
+    const pinRequired = !allowUnpublished && this.boolSetting(accessRaw.pinEnabled);
     const pinAuthorized = !pinRequired || (String(pin ?? '').trim() && String(pin ?? '').trim() === String(accessRaw.pinCode ?? '').trim());
-    const emailAccess = pinRequired
+    const emailAccess = allowUnpublished
+      ? { required: false, authorized: true, status: 'owner-preview', email: '' }
+      : pinRequired
       ? { required: false, authorized: true, status: 'pin-mode', email: '' }
       : this.resolveEmailAccess(accessSourceSettings, email);
     const galleryAuthorized = pinAuthorized && emailAccess.authorized;
@@ -947,33 +953,17 @@ export class CollectionsService implements OnModuleInit {
     offset?: string,
     setId?: string,
   ) {
-    await this.findOne(userId, id, '1', '0');
-
-    // Self-heal old image rows in the background. The owner check above makes
-    // this safe, and future dashboard queries no longer lose legacy photos.
-    void this.imageModel
-      .updateMany(
-        {
-          collectionId: id,
-          $or: [
-            { userId: { $exists: false } },
-            { userId: { $ne: userId } },
-          ],
-        },
-        { $set: { userId } },
-      )
-      .catch(() => undefined);
-
     const publicCollection = await this.findPublic(
-      id,
-      undefined,
-      undefined,
-      limit,
-      offset,
-      undefined,
-      true,
-      setId,
+      id, undefined, undefined, limit, offset, undefined, true, setId, userId,
     );
+
+    // Repair legacy rows only after the exact owner-scoped read has succeeded.
+    if (this.pageOffset(offset) === 0) {
+      void this.imageModel.updateMany(
+        { collectionId: id, $or: [{ userId: { $exists: false } }, { userId: { $ne: userId } }] },
+        { $set: { userId } },
+      ).catch(() => undefined);
+    }
 
     return {
       ...publicCollection,
@@ -981,6 +971,8 @@ export class CollectionsService implements OnModuleInit {
       settings: {
         ...(publicCollection.settings ?? {}),
         access: {
+          pinRequired: false,
+          pinAuthorized: true,
           emailRequired: false,
           emailAuthorized: true,
           emailStatus: 'owner-preview',
@@ -1271,7 +1263,7 @@ export class CollectionsService implements OnModuleInit {
   async togglePublicPrivateImage(
     identifier: string,
     imageId: string,
-    body: { email?: string },
+    body: { email?: string; requested?: boolean },
     siteSlug?: string,
   ) {
     const collection = await this.findCollectionByIdentifier(
@@ -1296,7 +1288,9 @@ export class CollectionsService implements OnModuleInit {
       .lean();
     if (existing) {
       if (existing.status === 'pending') {
-        await this.privatePhotoModel.deleteOne({ _id: existing._id });
+        // New clients may specify intent. Legacy callers still toggle.
+        if (body.requested === true) return { private: false, requested: true, status: 'pending', collectionId, imageId, email };
+        await this.privatePhotoModel.deleteOne({ _id: existing._id, status: 'pending' });
         return {
           private: false,
           requested: false,
@@ -1316,6 +1310,7 @@ export class CollectionsService implements OnModuleInit {
           email,
         };
       }
+      if (body.requested === false) return { private: false, requested: false, status: 'cancelled', collectionId, imageId, email };
       await this.privatePhotoModel.updateOne(
         { _id: existing._id },
         { $set: { status: 'pending' } },
@@ -1330,6 +1325,7 @@ export class CollectionsService implements OnModuleInit {
       };
     }
 
+    if (body.requested === false) return { private: false, requested: false, status: 'cancelled', collectionId, imageId, email };
     await this.privatePhotoModel.updateOne(
       { collectionId, email, imageId },
       { $setOnInsert: { collectionId, email, imageId, status: 'pending' } },

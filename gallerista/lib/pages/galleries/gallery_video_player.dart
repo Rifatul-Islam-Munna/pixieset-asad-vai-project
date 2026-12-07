@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -14,10 +15,14 @@ class GalleryVideoPlayer extends StatefulWidget {
     super.key,
     required this.url,
     required this.active,
+    this.posterBuilder = _defaultPoster,
   });
 
   final String url;
   final bool active;
+  final Widget Function(String url) posterBuilder;
+  static Widget _defaultPoster(String url) =>
+      VideoPosterImage(videoUrl: url, fit: BoxFit.contain);
 
   @override
   State<GalleryVideoPlayer> createState() => _GalleryVideoPlayerState();
@@ -25,99 +30,165 @@ class GalleryVideoPlayer extends StatefulWidget {
 
 class _GalleryVideoPlayerState extends State<GalleryVideoPlayer> {
   late VideoPlayerController _controller;
-  var _failed = false;
+  bool _failed = false, _disposed = false, _wantPlaying = false;
   String? _failure;
-  var _controlsVisible = true;
+  bool _controlsVisible = true;
   Timer? _hideTimer;
+  int _playRevision = 0;
+  Future<void> _playback = Future<void>.value();
+  bool _current(VideoPlayerController controller) =>
+      mounted && !_disposed && identical(controller, _controller);
 
   @override
   void initState() {
     super.initState();
-    _controller = _createController();
-  }
-
-  VideoPlayerController _createController() {
-    final controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
-    unawaited(_initialize(controller));
-    return controller;
+    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+    _wantPlaying = widget.active;
+    final controller = _controller;
+    outsideBuild(() {
+      if (_current(controller)) unawaited(_initialize(controller));
+    });
   }
 
   Future<void> _initialize(VideoPlayerController controller) async {
     try {
       await controller.initialize();
-      if (!mounted || controller != _controller) return;
+      if (!_current(controller)) return;
       setState(() {});
-      if (widget.active) await _play();
-    } catch (e, s) {
-      logger.e('Video failed to load: ${widget.url}', error: e, stackTrace: s);
-      if (mounted && controller == _controller) {
-        setState(() {
-          _failed = true;
-          _failure = '$e';
-        });
-      }
+      if (_wantPlaying) await _play();
+    } catch (e, stack) {
+      _reportFailure(controller, e, stack);
     }
   }
 
-  Future<void> _retry() async {
-    final old = _controller;
+  void _reportFailure(
+    VideoPlayerController controller,
+    Object error,
+    StackTrace stack,
+  ) {
+    if (!_current(controller)) return;
+    logger.e('Video playback failed', error: error, stackTrace: stack);
+    _hideTimer?.cancel();
     setState(() {
-      _failed = false;
-      _failure = null;
-      _controller = _createController();
+      _failed = true;
+      _failure = '$error';
     });
-    await old.dispose();
+  }
+
+  Future<void> _release(VideoPlayerController controller) async {
+    try {
+      await controller.dispose();
+    } catch (e) {
+      logger.w('Video controller cleanup failed', error: e);
+    }
+  }
+
+  void _replaceController() {
+    final old = _controller;
+    _hideTimer?.cancel();
+    _playRevision++;
+    _playback = Future<void>.value();
+    _failed = false;
+    _failure = null;
+    _controlsVisible = true;
+    _wantPlaying = widget.active;
+    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+    final next = _controller;
+    // The old controller must outlive the widget tree that listens to it.
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      unawaited(_release(old));
+      if (_current(next)) unawaited(_initialize(next));
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  void _retry() {
+    if (mounted && !_disposed) setState(_replaceController);
   }
 
   @override
   void didUpdateWidget(GalleryVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_controller.value.isInitialized) return;
-    if (widget.active && !oldWidget.active) unawaited(_play());
-    if (!widget.active && oldWidget.active) unawaited(_pause());
+    if (oldWidget.url != widget.url) {
+      _replaceController();
+      return;
+    }
+    if (oldWidget.active != widget.active) {
+      _wantPlaying = widget.active;
+      final controller = _controller;
+      outsideBuild(() {
+        if (_current(controller)) unawaited(_setPlaying(_wantPlaying));
+      });
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _playRevision++;
     _hideTimer?.cancel();
-    unawaited(_controller.dispose());
+    final controller = _controller;
+    outsideBuild(() => unawaited(_release(controller)));
     super.dispose();
   }
 
-  Future<void> _play() async {
-    final value = _controller.value;
-    // Finished: start over instead of doing nothing.
-    if (value.duration > Duration.zero && value.position >= value.duration) {
-      await _controller.seekTo(Duration.zero);
+  Future<void> _setPlaying(bool play) {
+    if (_disposed || !mounted) return Future.value();
+    _wantPlaying = play;
+    final controller = _controller, revision = ++_playRevision;
+    if (!play) _hideTimer?.cancel();
+    if (!controller.value.isInitialized) return Future.value();
+    final operation = _playback.then((_) async {
+      if (!_current(controller) || revision != _playRevision) return;
+      try {
+        if (play) {
+          final value = controller.value;
+          if (value.duration > Duration.zero &&
+              value.position >= value.duration)
+            await controller.seekTo(Duration.zero);
+          if (!_current(controller) || revision != _playRevision) return;
+          await controller.play();
+          if (_current(controller) && revision == _playRevision)
+            _scheduleHide();
+        } else {
+          await controller.pause();
+          if (_current(controller) && revision == _playRevision)
+            setState(() => _controlsVisible = true);
+        }
+      } catch (e, stack) {
+        if (revision == _playRevision) _reportFailure(controller, e, stack);
+      }
+    });
+    return _playback = operation;
+  }
+
+  Future<void> _play() => _setPlaying(true);
+  Future<void> _pause() => _setPlaying(false);
+  Future<void> _togglePlay() => _wantPlaying ? _pause() : _play();
+  Future<void> _toggleMute() async {
+    final controller = _controller;
+    if (!_current(controller) || !controller.value.isInitialized) return;
+    try {
+      await controller.setVolume(controller.value.volume == 0 ? 1 : 0);
+    } catch (e, stack) {
+      _reportFailure(controller, e, stack);
     }
-    await _controller.play();
-    _scheduleHide();
   }
-
-  Future<void> _pause() async {
-    _hideTimer?.cancel();
-    await _controller.pause();
-    if (mounted) setState(() => _controlsVisible = true);
-  }
-
-  Future<void> _togglePlay() =>
-      _controller.value.isPlaying ? _pause() : _play();
-
-  Future<void> _toggleMute() =>
-      _controller.setVolume(_controller.value.volume == 0 ? 1 : 0);
 
   void _toggleControls() {
+    if (_disposed || !mounted) return;
     setState(() => _controlsVisible = !_controlsVisible);
     if (_controlsVisible) _scheduleHide();
   }
 
-  /// Fades the controls out after a few seconds of uninterrupted playback.
   void _scheduleHide() {
+    if (_disposed || !mounted) return;
+    final controller = _controller;
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && _controller.value.isPlaying) {
+      if (_current(controller) && controller.value.isPlaying)
         setState(() => _controlsVisible = false);
-      }
     });
   }
 
@@ -130,7 +201,8 @@ class _GalleryVideoPlayerState extends State<GalleryVideoPlayer> {
         if (value.hasError) {
           return _VideoError(onRetry: _retry, details: value.errorDescription);
         }
-        if (!value.isInitialized) return _VideoLoading(videoUrl: widget.url);
+        if (!value.isInitialized)
+          return _VideoLoading(poster: widget.posterBuilder(widget.url));
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _toggleControls,
@@ -139,7 +211,7 @@ class _GalleryVideoPlayerState extends State<GalleryVideoPlayer> {
             children: [
               // Same frame as the video's first one, so the switch from
               // "loading" to "playing" never flashes black.
-              VideoPosterImage(videoUrl: widget.url, fit: BoxFit.contain),
+              widget.posterBuilder(widget.url),
               Center(
                 child: AspectRatio(
                   aspectRatio: value.aspectRatio,
@@ -193,7 +265,10 @@ class _VideoControls extends StatelessWidget {
       children: [
         if (buffering)
           const Center(
-            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+            child: CircularProgressIndicator(
+              color: Colors.white,
+              strokeWidth: 2,
+            ),
           ),
         IgnorePointer(
           ignoring: !visible,
@@ -214,9 +289,11 @@ class _VideoControls extends StatelessWidget {
                         backgroundColor: const Color(0x66000000),
                         padding: const EdgeInsets.all(14),
                       ),
-                      icon: Icon(value.isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded),
+                      icon: Icon(
+                        value.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                      ),
                     ),
                   ),
                 PositionedDirectional(
@@ -234,8 +311,12 @@ class _VideoControls extends StatelessWidget {
                     child: SafeArea(
                       top: false,
                       child: Padding(
-                        padding:
-                            const EdgeInsetsDirectional.fromSTEB(16, 28, 4, 8),
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          16,
+                          28,
+                          4,
+                          8,
+                        ),
                         child: Row(
                           children: [
                             Text(_clock(value.position), style: _timeStyle),
@@ -244,8 +325,9 @@ class _VideoControls extends StatelessWidget {
                               child: VideoProgressIndicator(
                                 controller,
                                 allowScrubbing: true,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 14),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                ),
                                 colors: const VideoProgressColors(
                                   playedColor: Colors.white,
                                   bufferedColor: Color(0x66FFFFFF),
@@ -259,9 +341,11 @@ class _VideoControls extends StatelessWidget {
                               tooltip: muted ? 'Unmute' : 'Mute',
                               onPressed: onToggleMute,
                               color: Colors.white,
-                              icon: Icon(muted
-                                  ? Icons.volume_off_rounded
-                                  : Icons.volume_up_rounded),
+                              icon: Icon(
+                                muted
+                                    ? Icons.volume_off_rounded
+                                    : Icons.volume_up_rounded,
+                              ),
                             ),
                           ],
                         ),
@@ -289,16 +373,16 @@ String _clock(Duration d) {
 /// The video's poster frame with a spinner on top while the first chunks
 /// of the video download.
 class _VideoLoading extends StatelessWidget {
-  const _VideoLoading({required this.videoUrl});
+  const _VideoLoading({required this.poster});
 
-  final String videoUrl;
+  final Widget poster;
 
   @override
   Widget build(BuildContext context) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        VideoPosterImage(videoUrl: videoUrl, fit: BoxFit.contain),
+        poster,
         const Center(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -340,8 +424,11 @@ class _VideoError extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.videocam_off_outlined,
-                color: Colors.white70, size: 40),
+            const Icon(
+              Icons.videocam_off_outlined,
+              color: Colors.white70,
+              size: 40,
+            ),
             const SizedBox(height: 12),
             const Text(
               "This video couldn't be played.",

@@ -39,7 +39,7 @@ class GallerySetsBar extends StatelessWidget {
       hint: 'e.g. Ceremony',
       confirmLabel: 'Add set',
     );
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty || !context.mounted) return;
     await _run(() => CollectionsApi.addSet(collection.id, name), 'Set added');
   }
 
@@ -57,10 +57,14 @@ class GallerySetsBar extends StatelessWidget {
             onTap: () => Navigator.pop(context, 'rename'),
           ),
           ListTile(
-            leading: const Icon(Icons.delete_outline_rounded,
-                color: AppColors.error),
-            title: const Text('Delete set',
-                style: TextStyle(color: AppColors.error)),
+            leading: const Icon(
+              Icons.delete_outline_rounded,
+              color: AppColors.error,
+            ),
+            title: const Text(
+              'Delete set',
+              style: TextStyle(color: AppColors.error),
+            ),
             onTap: () => Navigator.pop(context, 'delete'),
           ),
         ],
@@ -73,7 +77,7 @@ class GallerySetsBar extends StatelessWidget {
         title: 'Rename set',
         initial: set.name,
       );
-      if (name == null || name.isEmpty) return;
+      if (name == null || name.isEmpty || !context.mounted) return;
       await _run(
         () => CollectionsApi.renameSet(collection.id, set.id, name),
         'Set renamed',
@@ -84,7 +88,7 @@ class GallerySetsBar extends StatelessWidget {
         title: 'Delete "${set.name}"?',
         message: 'The set and the photos in it will be deleted.',
       );
-      if (!ok) return;
+      if (!ok || !context.mounted) return;
       if (selectedSetId == set.id) onSelect(null);
       await _run(
         () => CollectionsApi.deleteSet(collection.id, set.id),

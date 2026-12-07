@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:gallerista/core/network/api_error.dart';
@@ -49,6 +50,14 @@ class _FavoriteListView extends StatefulWidget {
 class _FavoriteListViewState extends State<_FavoriteListView> {
   late final _images = List.of(widget.list.images);
   var _changed = false;
+  bool _closing = false;
+  final _closeFrame = FrameActionGate();
+
+  @override
+  void dispose() {
+    _closeFrame.dispose();
+    super.dispose();
+  }
 
   List<String> get _filenames => _images.isNotEmpty
       ? _images.map((e) => e.name).where((e) => e.isNotEmpty).toList()
@@ -77,7 +86,7 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
       initial: '${widget.list.name} - ${widget.list.email}',
       confirmLabel: 'Copy',
     );
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty || !mounted) return;
     final id = widget.collectionId;
     await _run(
       () => gallery
@@ -94,7 +103,7 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
         widget.list.id,
         image.imageId,
       );
-      setState(() => _images.remove(image));
+      if (mounted) setState(() => _images.remove(image));
     }, 'Removed from favorites');
   }
 
@@ -102,10 +111,11 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
     final ok = await confirmAction(
       context,
       title: 'Delete favorite list?',
-      message: '${widget.list.email}\'s list "${widget.list.name}" will be '
+      message:
+          '${widget.list.email}\'s list "${widget.list.name}" will be '
           'deleted. The photos stay in the gallery.',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     try {
       await ActivityApi.deleteFavoriteList(widget.collectionId, widget.list.id);
       AppToast.success('Favorite list deleted');
@@ -121,7 +131,12 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) Navigator.pop(context, _changed);
+        if (didPop || _closing) return;
+        _closing = true;
+        _closeFrame.schedule(() {
+          if (mounted && ModalRoute.of(context)?.isCurrent == true)
+            Navigator.pop(context, _changed);
+        });
       },
       child: CustomScrollView(
         controller: widget.scroll,
@@ -135,15 +150,21 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(list.name,
-                            style: const TextStyle(
-                                fontSize: 20, fontWeight: FontWeight.w600)),
+                        Text(
+                          list.name,
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                         const SizedBox(height: 2),
                         Text(
                           '${list.email}  •  ${_filenames.length} photos'
                           '${list.updatedAt == null ? '' : '  •  ${formatDate(list.updatedAt)}'}',
                           style: const TextStyle(
-                              fontSize: 13, color: AppColors.galleryMeta),
+                            fontSize: 13,
+                            color: AppColors.galleryMeta,
+                          ),
                         ),
                       ],
                     ),
@@ -156,14 +177,21 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
                       _ => _deleteList(),
                     },
                     itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'set', child: Text('Copy to new set')),
                       PopupMenuItem(
-                          value: 'gallery', child: Text('Copy to new gallery')),
+                        value: 'set',
+                        child: Text('Copy to new set'),
+                      ),
+                      PopupMenuItem(
+                        value: 'gallery',
+                        child: Text('Copy to new gallery'),
+                      ),
                       PopupMenuDivider(),
                       PopupMenuItem(
                         value: 'delete',
-                        child: Text('Delete list',
-                            style: TextStyle(color: AppColors.error)),
+                        child: Text(
+                          'Delete list',
+                          style: TextStyle(color: AppColors.error),
+                        ),
                       ),
                     ],
                   ),
@@ -219,8 +247,11 @@ class _FavoriteListViewState extends State<_FavoriteListView> {
                             backgroundColor: const Color(0xCC000000),
                           ),
                           onPressed: () => _remove(image),
-                          icon: const Icon(Icons.heart_broken_outlined,
-                              size: 16, color: AppColors.white),
+                          icon: const Icon(
+                            Icons.heart_broken_outlined,
+                            size: 16,
+                            color: AppColors.white,
+                          ),
                         ),
                       ),
                     ],

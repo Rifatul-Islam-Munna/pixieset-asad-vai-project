@@ -11,8 +11,17 @@ bool galleryBool(Object? value, {bool fallback = false}) {
 class PublicGalleryFeatures {
   PublicGalleryFeatures(Map<String, dynamic> raw, {this.ownerPreview = false})
     : settings = galleryMap(raw['settings']),
-      plan = galleryMap(raw['planCapabilities']);
-  final Map<String, dynamic> settings, plan;
+      plan = galleryMap(raw['planCapabilities']),
+      preferences = {
+        ...galleryMap(raw['preferences']),
+        ...galleryMap(galleryMap(raw['settings'])['preferences']),
+      };
+  final Map<String, dynamic> settings, plan, preferences;
+  bool get showFilename =>
+      (preferences['filenameDisplay'] ?? general['filenameDisplay'] ?? 'show')
+          .toString()
+          .toLowerCase() !=
+      'hide';
   final bool ownerPreview;
   Map<String, dynamic> get general => galleryMap(settings['general']);
   Map<String, dynamic> get download => galleryMap(settings['download']);

@@ -33,6 +33,7 @@ class _GalleriesPageState extends State<GalleriesPage> {
   var _grid = true;
   var _loading = true;
   String? _error;
+  int _loadRevision = 0;
 
   @override
   void initState() {
@@ -47,25 +48,32 @@ class _GalleriesPageState extends State<GalleriesPage> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final revision = ++_loadRevision;
     try {
       final items = await CollectionsApi.list();
-      if (!mounted) return;
+      if (!mounted || revision != _loadRevision) return;
       setState(() {
         _items = items;
         _error = null;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = ApiError.message(e));
+      if (mounted && revision == _loadRevision)
+        setState(() => _error = ApiError.message(e));
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _loadRevision)
+        setState(() => _loading = false);
     }
   }
 
-  void _replace(Collection updated) => setState(() {
-    _items = [
-      for (final item in _items) item.id == updated.id ? updated : item,
-    ];
-  });
+  void _replace(Collection updated) {
+    if (!mounted) return;
+    setState(() {
+      _items = [
+        for (final item in _items) item.id == updated.id ? updated : item,
+      ];
+    });
+  }
 
   Future<void> _run(Future<void> Function() action, {String? success}) async {
     try {
@@ -88,6 +96,7 @@ class _GalleriesPageState extends State<GalleriesPage> {
         name: form.name,
         eventDate: form.eventDate,
       );
+      if (!mounted) return;
       setState(() => _items = [created, ..._items]);
       if (mounted) await _open(created);
     }, success: 'Gallery created');
@@ -104,21 +113,25 @@ class _GalleriesPageState extends State<GalleriesPage> {
     switch (action) {
       case GalleryAction.quickEdit:
         final form = await showGalleryForm(context, initial: c);
-        if (form == null) return;
+        if (form == null || !mounted) return;
         await _run(() async {
-          _replace(await CollectionsApi.update(c.id, {
-            'name': form.name,
-            'eventDate': ?(form.eventDate == null
-                ? null
-                : CollectionsApi.dayString(form.eventDate!)),
-            'status': form.status,
-          }));
+          _replace(
+            await CollectionsApi.update(c.id, {
+              'name': form.name,
+              'eventDate': ?(form.eventDate == null
+                  ? null
+                  : CollectionsApi.dayString(form.eventDate!)),
+              'status': form.status,
+            }),
+          );
         }, success: 'Gallery updated');
       case GalleryAction.togglePublish:
         await _run(() async {
-          _replace(await CollectionsApi.update(c.id, {
-            'status': c.isPublished ? 'draft' : 'published',
-          }));
+          _replace(
+            await CollectionsApi.update(c.id, {
+              'status': c.isPublished ? 'draft' : 'published',
+            }),
+          );
         }, success: c.isPublished ? 'Moved to draft' : 'Gallery published');
       case GalleryAction.duplicate:
         await _run(() async {
@@ -129,13 +142,15 @@ class _GalleriesPageState extends State<GalleriesPage> {
         final ok = await confirmAction(
           context,
           title: 'Delete gallery?',
-          message: '"${c.name}" and all of its photos will be permanently '
+          message:
+              '"${c.name}" and all of its photos will be permanently '
               'deleted. This cannot be undone.',
         );
-        if (!ok) return;
+        if (!ok || !mounted) return;
         await _run(() async {
           await CollectionsApi.delete(c.id);
-          setState(() => _items = _items.where((e) => e.id != c.id).toList());
+          if (mounted)
+            setState(() => _items = _items.where((e) => e.id != c.id).toList());
         }, success: 'Gallery deleted');
     }
   }
@@ -151,16 +166,22 @@ class _GalleriesPageState extends State<GalleriesPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(user?.name ?? 'Account',
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+            Text(
+              user?.name ?? 'Account',
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            ),
             if (user?.email != null || user?.phoneNumber != null) ...[
               const SizedBox(height: 4),
-              Text(user?.email ?? user!.phoneNumber!,
-                  style: const TextStyle(color: AppColors.galleryMeta)),
+              Text(
+                user?.email ?? user!.phoneNumber!,
+                style: const TextStyle(color: AppColors.galleryMeta),
+              ),
             ],
             const SizedBox(height: 4),
-            Text('${user?.planName ?? 'Free'} plan',
-                style: const TextStyle(color: AppColors.galleryPurple)),
+            Text(
+              '${user?.planName ?? 'Free'} plan',
+              style: const TextStyle(color: AppColors.galleryPurple),
+            ),
             const SizedBox(height: 24),
             OutlinedButton.icon(
               onPressed: () => Navigator.pop(context, true),
@@ -176,9 +197,9 @@ class _GalleriesPageState extends State<GalleriesPage> {
     if (mounted) await context.router.replaceAll([const WelcomeRoute()]);
   }
 
-  void _scan() => Navigator.of(context).push(
-    MaterialPageRoute<void>(builder: (_) => const ScanGalleryPage()),
-  );
+  void _scan() => Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => const ScanGalleryPage()));
 
   Future<void> _openFilters() async {
     final next = await showGalleryFilterSheet(context, _filters);
@@ -192,9 +213,17 @@ class _GalleriesPageState extends State<GalleriesPage> {
     final photos = _items.fold<int>(0, (sum, c) => sum + c.imageCount);
     final published = _items.where((c) => c.isPublished).length;
     final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 1100 ? 4 : width >= 720 ? 3 : 2;
-    final firstName = (SessionStorage.getUser()?.name ?? '').trim().split(' ').first;
-    final browsing = _filters.search.isEmpty &&
+    final columns = width >= 1100
+        ? 4
+        : width >= 720
+        ? 3
+        : 2;
+    final firstName = (SessionStorage.getUser()?.name ?? '')
+        .trim()
+        .split(' ')
+        .first;
+    final browsing =
+        _filters.search.isEmpty &&
         _filters.status == 'all' &&
         sheetFilterCount(_filters) == 0;
 
@@ -205,7 +234,10 @@ class _GalleriesPageState extends State<GalleriesPage> {
         foregroundColor: AppColors.white,
         shape: const RoundedRectangleBorder(),
         icon: const Icon(Icons.add_rounded),
-        label: const Text('New Gallery', style: TextStyle(fontWeight: FontWeight.w700)),
+        label: const Text(
+          'New Gallery',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
       ),
       body: SafeArea(
         bottom: false,
@@ -230,9 +262,8 @@ class _GalleriesPageState extends State<GalleriesPage> {
                     published: published,
                     drafts: _items.length - published,
                     photos: photos,
-                    onStatus: (s) => setState(
-                      () => _filters = _filters.copyWith(status: s),
-                    ),
+                    onStatus: (s) =>
+                        setState(() => _filters = _filters.copyWith(status: s)),
                   ),
                 ),
               if (browsing) ...[
@@ -256,12 +287,10 @@ class _GalleriesPageState extends State<GalleriesPage> {
                     'draft': _items.length - published,
                   },
                   activeFilters: sheetFilterCount(_filters),
-                  onSearch: (v) => setState(
-                    () => _filters = _filters.copyWith(search: v),
-                  ),
-                  onStatus: (s) => setState(
-                    () => _filters = _filters.copyWith(status: s),
-                  ),
+                  onSearch: (v) =>
+                      setState(() => _filters = _filters.copyWith(search: v)),
+                  onStatus: (s) =>
+                      setState(() => _filters = _filters.copyWith(status: s)),
                   onFilters: _openFilters,
                 ),
               ),
@@ -272,9 +301,11 @@ class _GalleriesPageState extends State<GalleriesPage> {
                     IconButton(
                       tooltip: _grid ? 'List view' : 'Grid view',
                       onPressed: () => setState(() => _grid = !_grid),
-                      icon: Icon(_grid
-                          ? Icons.view_agenda_outlined
-                          : Icons.grid_view_rounded),
+                      icon: Icon(
+                        _grid
+                            ? Icons.view_agenda_outlined
+                            : Icons.grid_view_rounded,
+                      ),
                     ),
                   ],
                 ),
@@ -299,7 +330,8 @@ class _GalleriesPageState extends State<GalleriesPage> {
                       ? _EmptyState(
                           icon: Icons.photo_library_outlined,
                           title: 'Your first gallery starts here',
-                          text: 'Create a gallery, upload your photos and '
+                          text:
+                              'Create a gallery, upload your photos and '
                               'share it with your client in minutes.',
                           action: 'Create Gallery',
                           onAction: _create,
@@ -309,9 +341,8 @@ class _GalleriesPageState extends State<GalleriesPage> {
                           title: 'No matching galleries',
                           text: 'Try another search, tab or filter.',
                           action: 'Clear filters',
-                          onAction: () => setState(
-                            () => _filters = const GalleryFilters(),
-                          ),
+                          onAction: () =>
+                              setState(() => _filters = const GalleryFilters()),
                         ),
                 )
               else if (_grid)
@@ -399,14 +430,21 @@ class _EmptyState extends StatelessWidget {
               child: Icon(icon, size: 32, color: AppColors.galleryPurple),
             ),
             const SizedBox(height: 18),
-            Text(title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
             const SizedBox(height: 8),
-            Text(text,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                    fontSize: 14, height: 1.5, color: AppColors.galleryMutedText)),
+            Text(
+              text,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.5,
+                color: AppColors.galleryMutedText,
+              ),
+            ),
             const SizedBox(height: 22),
             FilledButton(onPressed: onAction, child: Text(action)),
           ],

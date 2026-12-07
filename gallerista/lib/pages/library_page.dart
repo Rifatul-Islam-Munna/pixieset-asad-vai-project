@@ -48,6 +48,7 @@ class _LibraryPageState extends State<LibraryPage> {
   String? _collectionId;
   var _loading = true;
   String? _error;
+  int _loadRevision = 0;
   Timer? _debounce;
 
   @override
@@ -69,17 +70,21 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final revision = ++_loadRevision;
     try {
       final images = await CollectionsApi.allImages();
-      if (!mounted) return;
+      if (!mounted || revision != _loadRevision) return;
       setState(() {
         _images = images;
         _error = null;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = ApiError.message(e));
+      if (mounted && revision == _loadRevision)
+        setState(() => _error = ApiError.message(e));
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _loadRevision)
+        setState(() => _loading = false);
     }
   }
 
@@ -99,7 +104,7 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       await CollectionsApi.starImage(image, starred);
     } catch (e) {
-      swap(image);
+      if (mounted) swap(image);
       AppToast.error(ApiError.message(e));
     }
   }
@@ -108,17 +113,27 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget build(BuildContext context) {
     final galleries = <String, String>{
       for (final i in _images)
-        if (i.collectionId != null) i.collectionId!: i.collectionName ?? 'Gallery',
+        if (i.collectionId != null)
+          i.collectionId!: i.collectionName ?? 'Gallery',
     };
     final visible = filterLibrary(_images, _query, collectionId: _collectionId);
     final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 1100 ? 7 : width >= 900 ? 6 : width >= 600 ? 4 : 3;
-    final thumbPx = (width / columns * MediaQuery.devicePixelRatioOf(context)).round();
+    final columns = width >= 1100
+        ? 7
+        : width >= 900
+        ? 6
+        : width >= 600
+        ? 4
+        : 3;
+    final thumbPx = (width / columns * MediaQuery.devicePixelRatioOf(context))
+        .round();
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Photo Library',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+        title: const Text(
+          'Photo Library',
+          style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+        ),
       ),
       body: RefreshIndicator(
         color: AppColors.galleryPrimary,
@@ -149,11 +164,17 @@ class _LibraryPageState extends State<LibraryPage> {
                       isExpanded: true,
                       decoration: const InputDecoration(isDense: true),
                       items: [
-                        const DropdownMenuItem(value: null, child: Text('All galleries')),
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('All galleries'),
+                        ),
                         for (final e in galleries.entries)
                           DropdownMenuItem(
                             value: e.key,
-                            child: Text(e.value, overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              e.value,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                       ],
                       onChanged: (v) => setState(() => _collectionId = v),
@@ -161,7 +182,10 @@ class _LibraryPageState extends State<LibraryPage> {
                     const SizedBox(height: 10),
                     Text(
                       '${visible.length} of ${_images.length} photos',
-                      style: const TextStyle(fontSize: 12, color: AppColors.galleryMeta),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.galleryMeta,
+                      ),
                     ),
                   ],
                 ),
@@ -209,7 +233,9 @@ class _LibraryPageState extends State<LibraryPage> {
                     onLongPress: visible[i].collectionId == null
                         ? null
                         : () => context.router.push(
-                            GalleryDetailRoute(collectionId: visible[i].collectionId!),
+                            GalleryDetailRoute(
+                              collectionId: visible[i].collectionId!,
+                            ),
                           ),
                   ),
                 ),
@@ -252,8 +278,11 @@ class LibraryTile extends StatelessWidget {
             CollectionThumbnail(image: image, memCacheWidth: memCacheWidth),
             if (image.isVideo)
               const Center(
-                child: Icon(Icons.play_circle_fill_rounded,
-                    color: Color(0xDDFFFFFF), size: 30),
+                child: Icon(
+                  Icons.play_circle_fill_rounded,
+                  color: Color(0xDDFFFFFF),
+                  size: 30,
+                ),
               ),
             if (onStar != null)
               PositionedDirectional(
@@ -263,9 +292,15 @@ class LibraryTile extends StatelessWidget {
                   tooltip: image.isStarred ? 'Unstar photo' : 'Star photo',
                   onPressed: onStar,
                   icon: Icon(
-                    image.isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
-                    color: image.isStarred ? AppColors.galleryLavender : AppColors.white,
-                    shadows: const [Shadow(color: Color(0x99000000), blurRadius: 6)],
+                    image.isStarred
+                        ? Icons.star_rounded
+                        : Icons.star_outline_rounded,
+                    color: image.isStarred
+                        ? AppColors.galleryLavender
+                        : AppColors.white,
+                    shadows: const [
+                      Shadow(color: Color(0x99000000), blurRadius: 6),
+                    ],
                   ),
                 ),
               ),

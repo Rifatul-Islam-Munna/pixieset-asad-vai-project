@@ -37,57 +37,70 @@ Widget _label(String text) => Padding(
   ),
 );
 
-Widget _chips(List<String> options, String value, ValueChanged<String> onChanged,
-        {Map<String, String> labels = const {}}) =>
-    Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final o in options)
-            ChoiceChip(
-              label: Text(labels[o] ?? o),
-              selected: o == value,
-              showCheckmark: false,
-              selectedColor: AppColors.galleryPrimary,
-              labelStyle: TextStyle(
-                color: o == value ? AppColors.white : AppColors.galleryText,
-                fontWeight: FontWeight.w600,
-              ),
-              onSelected: (_) => onChanged(o),
-            ),
-        ],
-      ),
-    );
+Widget _chips(
+  List<String> options,
+  String value,
+  ValueChanged<String> onChanged, {
+  Map<String, String> labels = const {},
+}) => Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 16),
+  child: Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    children: [
+      for (final o in options)
+        ChoiceChip(
+          label: Text(labels[o] ?? o),
+          selected: o == value,
+          showCheckmark: false,
+          selectedColor: AppColors.galleryPrimary,
+          labelStyle: TextStyle(
+            color: o == value ? AppColors.white : AppColors.galleryText,
+            fontWeight: FontWeight.w600,
+          ),
+          onSelected: (_) => onChanged(o),
+        ),
+    ],
+  ),
+);
 
-Widget _switch(String title, bool value, ValueChanged<bool> onChanged,
-        {String? subtitle}) =>
-    SwitchListTile(
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
-      subtitle: subtitle == null
-          ? null
-          : Text(subtitle,
-              style: const TextStyle(fontSize: 12, color: AppColors.galleryMeta)),
-      value: value,
-      activeTrackColor: AppColors.galleryPurple,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-      onChanged: onChanged,
-    );
+Widget _switch(
+  String title,
+  bool value,
+  ValueChanged<bool> onChanged, {
+  String? subtitle,
+}) => SwitchListTile(
+  title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
+  subtitle: subtitle == null
+      ? null
+      : Text(
+          subtitle,
+          style: const TextStyle(fontSize: 12, color: AppColors.galleryMeta),
+        ),
+  value: value,
+  activeTrackColor: AppColors.galleryPurple,
+  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+  onChanged: onChanged,
+);
 
-Widget _field(String label, String initial, ValueChanged<String> onChanged,
-        {String? hint, int maxLines = 1, bool digits = false}) =>
-    Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: TextFormField(
-        initialValue: initial,
-        maxLines: maxLines,
-        keyboardType: digits ? TextInputType.number : null,
-        inputFormatters: [if (digits) FilteringTextInputFormatter.digitsOnly],
-        onChanged: onChanged,
-        decoration: InputDecoration(labelText: label, hintText: hint),
-      ),
-    );
+Widget _field(
+  String label,
+  String initial,
+  ValueChanged<String> onChanged, {
+  String? hint,
+  int maxLines = 1,
+  bool digits = false,
+}) => Padding(
+  padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+  child: TextFormField(
+    initialValue: initial,
+    maxLines: maxLines,
+    keyboardType: digits ? TextInputType.number : null,
+    inputFormatters: [if (digits) FilteringTextInputFormatter.digitsOnly],
+    onChanged: onChanged,
+    decoration: InputDecoration(labelText: label, hintText: hint),
+  ),
+);
 
 String _today() => formatDate(DateTime.now());
 
@@ -114,9 +127,11 @@ class _PresetsPageState extends State<PresetsPage> {
     try {
       final records = await AccountSettingsApi.list('preset');
       if (mounted) {
-        setState(() => _mine = [
-          for (final r in records) normalizePreset(r.data, r.localId),
-        ]);
+        setState(
+          () => _mine = [
+            for (final r in records) normalizePreset(r.data, r.localId),
+          ],
+        );
       }
     } catch (e) {
       if (mounted) setState(() => _mine = const []);
@@ -143,13 +158,21 @@ class _PresetsPageState extends State<PresetsPage> {
           border: Border.all(color: AppColors.galleryBorder),
         ),
         alignment: Alignment.center,
-        child: Text('Aa',
-            style: GalleryDesign.fontFor('${design['typography']}')
-                .copyWith(color: accent, fontSize: 16)),
+        child: Text(
+          'Aa',
+          style: GalleryDesign.fontFor(
+            '${design['typography']}',
+          ).copyWith(color: accent, fontSize: 16),
+        ),
       ),
-      title: Text('${p['name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text('${design['cover']} cover · ${design['typography']} · '
-          '${p['updatedAt'] ?? ''}'),
+      title: Text(
+        '${p['name']}',
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      subtitle: Text(
+        '${design['cover']} cover · ${design['typography']} · '
+        '${p['updatedAt'] ?? ''}',
+      ),
       trailing: const Icon(Icons.chevron_right_rounded),
       onTap: () => _open(p),
     );
@@ -161,10 +184,12 @@ class _PresetsPageState extends State<PresetsPage> {
     return Scaffold(
       appBar: AppBar(title: const Text('Presets')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _open(buildPreset(
-          id: 'preset-${DateTime.now().millisecondsSinceEpoch}',
-          name: 'Untitled Preset',
-        )),
+        onPressed: () => _open(
+          buildPreset(
+            id: 'preset-${DateTime.now().millisecondsSinceEpoch}',
+            name: 'Untitled Preset',
+          ),
+        ),
         backgroundColor: AppColors.galleryPrimary,
         foregroundColor: AppColors.white,
         shape: const RoundedRectangleBorder(),
@@ -180,9 +205,11 @@ class _PresetsPageState extends State<PresetsPage> {
                 if (mine.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 16),
-                    child: Text('No custom presets yet. Start from a built-in '
-                        'one or create a new preset.',
-                        style: TextStyle(color: AppColors.galleryMeta)),
+                    child: Text(
+                      'No custom presets yet. Start from a built-in '
+                      'one or create a new preset.',
+                      style: TextStyle(color: AppColors.galleryMeta),
+                    ),
                   ),
                 for (final p in mine) _tile(p),
                 _label('Built-in'),
@@ -206,7 +233,9 @@ class PresetEditorPage extends StatefulWidget {
 class _PresetEditorPageState extends State<PresetEditorPage> {
   late final Map<String, dynamic> _p = {
     for (final e in widget.preset.entries)
-      e.key: e.value is Map ? Map<String, dynamic>.from(e.value as Map) : e.value,
+      e.key: e.value is Map
+          ? Map<String, dynamic>.from(e.value as Map)
+          : e.value,
   };
   var _saving = false;
 
@@ -215,21 +244,24 @@ class _PresetEditorPageState extends State<PresetEditorPage> {
   Map<String, dynamic> _g(String group) => _p[group] as Map<String, dynamic>;
   bool _b(String group, String key) => _g(group)[key] == true;
   String _s(String group, String key) => '${_g(group)[key] ?? ''}';
-  void _set(String group, String key, dynamic v) => setState(() => _g(group)[key] = v);
+  void _set(String group, String key, dynamic v) =>
+      setState(() => _g(group)[key] = v);
 
   Future<void> _savePreset() async {
     final id = _builtIn
         ? 'preset-${DateTime.now().millisecondsSinceEpoch}'
         : '${_p['id']}';
-    final name = '${_p['name']}'.trim().isEmpty ? 'Untitled Preset' : '${_p['name']}'.trim();
+    final name = '${_p['name']}'.trim().isEmpty
+        ? 'Untitled Preset'
+        : '${_p['name']}'.trim();
     setState(() => _saving = true);
     try {
-      await AccountSettingsApi.save('preset', localId: id, name: name, data: {
-        ..._p,
-        'id': id,
-        'name': name,
-        'updatedAt': _today(),
-      });
+      await AccountSettingsApi.save(
+        'preset',
+        localId: id,
+        name: name,
+        data: {..._p, 'id': id, 'name': name, 'updatedAt': _today()},
+      );
       AppToast.success(_builtIn ? 'Saved as your preset' : 'Preset saved');
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
@@ -243,7 +275,8 @@ class _PresetEditorPageState extends State<PresetEditorPage> {
     final ok = await confirmAction(
       context,
       title: 'Delete preset?',
-      message: '"${_p['name']}" will be deleted. Galleries keep their settings.',
+      message:
+          '"${_p['name']}" will be deleted. Galleries keep their settings.',
     );
     if (!ok) return;
     try {
@@ -285,113 +318,238 @@ class _PresetEditorPageState extends State<PresetEditorPage> {
         ),
         body: TabBarView(
           children: [
-            ListView(children: [
-              if (_builtIn)
-                Container(
-                  margin: const EdgeInsets.all(16),
-                  padding: const EdgeInsets.all(12),
-                  color: AppColors.galleryLavenderTint,
-                  child: const Text(
-                    'Built-in presets can’t be changed. Saving creates your own '
-                    'copy you can edit later.',
-                    style: TextStyle(fontSize: 13, height: 1.4),
+            ListView(
+              children: [
+                if (_builtIn)
+                  Container(
+                    margin: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(12),
+                    color: AppColors.galleryLavenderTint,
+                    child: const Text(
+                      'Built-in presets can’t be changed. Saving creates your own '
+                      'copy you can edit later.',
+                      style: TextStyle(fontSize: 13, height: 1.4),
+                    ),
                   ),
+                _field(
+                  'Preset name',
+                  '${_p['name']}',
+                  (v) => setState(() => _p['name'] = v),
                 ),
-              _field('Preset name', '${_p['name']}', (v) => setState(() => _p['name'] = v)),
-              _field('Gallery tags', _s('general', 'collectionTags'),
-                  (v) => _set('general', 'collectionTags', v), hint: 'Wedding, 2026'),
-              _field('Photo sets', _s('general', 'photoSets'),
+                _field(
+                  'Gallery tags',
+                  _s('general', 'collectionTags'),
+                  (v) => _set('general', 'collectionTags', v),
+                  hint: 'Wedding, 2026',
+                ),
+                _field(
+                  'Photo sets',
+                  _s('general', 'photoSets'),
                   (v) => _set('general', 'photoSets', v),
-                  hint: 'Featured, Ceremony, Portraits'),
-              _switch('Email registration', _b('general', 'emailRegistration'),
-                  (v) => _set('general', 'emailRegistration', v)),
-              _switch('Marketing subscription', _b('general', 'marketingSubscription'),
-                  (v) => _set('general', 'marketingSubscription', v)),
-              _switch('Social sharing', _b('general', 'socialSharing'),
-                  (v) => _set('general', 'socialSharing', v)),
-              _switch('Slideshow', _b('general', 'slideshow'),
-                  (v) => _set('general', 'slideshow', v)),
-              _switch('Gallery assist', _b('general', 'galleryAssist'),
-                  (v) => _set('general', 'galleryAssist', v)),
-              _label('Language'),
-              _chips(const ['English', 'Spanish', 'French', 'German', 'Greek', 'Arabic'],
-                  _s('general', 'language'), (v) => _set('general', 'language', v)),
-              const SizedBox(height: 32),
-            ]),
-            ListView(children: [
-              _label('Cover'),
-              _chips(GalleryDesign.covers, _s('design', 'cover'),
-                  (v) => _set('design', 'cover', v)),
-              _label('Typography'),
-              _chips(GalleryDesign.typography.keys.toList(), _s('design', 'typography'),
-                  (v) => _set('design', 'typography', v)),
-              _label('Color'),
-              _chips(GalleryDesign.palettes.keys.toList(),
-                  _s('design', 'color') == 'Light' ? 'White' : _s('design', 'color'),
-                  (v) => _set('design', 'color', v)),
-              _label('Grid style'),
-              _chips(GalleryDesign.gridStyles, _s('design', 'gridStyle'),
-                  (v) => _set('design', 'gridStyle', v)),
-              _label('Thumbnail size'),
-              _chips(GalleryDesign.thumbnailSizes, _s('design', 'thumbnailSize'),
-                  (v) => _set('design', 'thumbnailSize', v)),
-              _label('Grid spacing'),
-              _chips(GalleryDesign.gridSpacings, _s('design', 'gridSpacing'),
-                  (v) => _set('design', 'gridSpacing', v)),
-              _label('Navigation'),
-              _chips(GalleryDesign.navigationStyles, _s('design', 'navigationStyle'),
-                  (v) => _set('design', 'navigationStyle', v)),
-              const SizedBox(height: 32),
-            ]),
-            ListView(children: [
-              _switch('Photo download', _b('download', 'photoDownload'),
-                  (v) => _set('download', 'photoDownload', v)),
-              _switch('Download all', _b('download', 'galleryDownload'),
-                  (v) => _set('download', 'galleryDownload', v)),
-              _switch('Single photo download', _b('download', 'singlePhotoDownload'),
-                  (v) => _set('download', 'singlePhotoDownload', v)),
-              _switch('High resolution', _b('download', 'highResolution'),
-                  (v) => _set('download', 'highResolution', v)),
-              if (_b('download', 'highResolution'))
-                _chips(const ['Original', '3600px'], _s('download', 'highResolutionSize'),
-                    (v) => _set('download', 'highResolutionSize', v)),
-              _switch('Web size', _b('download', 'webSize'),
-                  (v) => _set('download', 'webSize', v)),
-              if (_b('download', 'webSize'))
-                _chips(const ['2048px', '1024px', '640px'], _s('download', 'webSizePx'),
-                    (v) => _set('download', 'webSizePx', v)),
-              _switch('Video download', _b('download', 'videoDownload'),
-                  (v) => _set('download', 'videoDownload', v)),
-              _switch('Download PIN', _b('download', 'downloadPin'),
-                  (v) => _set('download', 'downloadPin', v)),
-              if (_b('download', 'downloadPin'))
-                _field('Download PIN code', _s('download', 'downloadPinCode'),
-                    (v) => _set('download', 'downloadPinCode', v), digits: true),
-              _switch('Limit downloads', _b('download', 'limitDownloads'),
-                  (v) => _set('download', 'limitDownloads', v)),
-              const SizedBox(height: 32),
-            ]),
-            ListView(children: [
-              _switch('Favorite photos', _b('favorite', 'favoritePhotos'),
-                  (v) => _set('favorite', 'favoritePhotos', v)),
-              _switch('Favorite notes', _b('favorite', 'favoriteNotes'),
-                  (v) => _set('favorite', 'favoriteNotes', v)),
-              _field('Maximum favorites', _s('favorite', 'maxFavorites'),
+                  hint: 'Featured, Ceremony, Portraits',
+                ),
+                _switch(
+                  'Email registration',
+                  _b('general', 'emailRegistration'),
+                  (v) => _set('general', 'emailRegistration', v),
+                ),
+                _switch(
+                  'Marketing subscription',
+                  _b('general', 'marketingSubscription'),
+                  (v) => _set('general', 'marketingSubscription', v),
+                ),
+                _switch(
+                  'Social sharing',
+                  _b('general', 'socialSharing'),
+                  (v) => _set('general', 'socialSharing', v),
+                ),
+                _switch(
+                  'Slideshow',
+                  _b('general', 'slideshow'),
+                  (v) => _set('general', 'slideshow', v),
+                ),
+                _switch(
+                  'Gallery assist',
+                  _b('general', 'galleryAssist'),
+                  (v) => _set('general', 'galleryAssist', v),
+                ),
+                _label('Language'),
+                _chips(
+                  const [
+                    'English',
+                    'Spanish',
+                    'French',
+                    'German',
+                    'Greek',
+                    'Arabic',
+                  ],
+                  _s('general', 'language'),
+                  (v) => _set('general', 'language', v),
+                ),
+                const SizedBox(height: 32),
+              ],
+            ),
+            ListView(
+              children: [
+                _label('Cover'),
+                _chips(
+                  GalleryDesign.covers,
+                  _s('design', 'cover'),
+                  (v) => _set('design', 'cover', v),
+                ),
+                _label('Typography'),
+                _chips(
+                  GalleryDesign.typography.keys.toList(),
+                  _s('design', 'typography'),
+                  (v) => _set('design', 'typography', v),
+                ),
+                _label('Color'),
+                _chips(
+                  GalleryDesign.palettes.keys.toList(),
+                  _s('design', 'color') == 'Light'
+                      ? 'White'
+                      : _s('design', 'color'),
+                  (v) => _set('design', 'color', v),
+                ),
+                _label('Grid style'),
+                _chips(
+                  GalleryDesign.gridStyles,
+                  _s('design', 'gridStyle'),
+                  (v) => _set('design', 'gridStyle', v),
+                ),
+                _label('Thumbnail size'),
+                _chips(
+                  GalleryDesign.thumbnailSizes,
+                  _s('design', 'thumbnailSize'),
+                  (v) => _set('design', 'thumbnailSize', v),
+                ),
+                _label('Grid spacing'),
+                _chips(
+                  GalleryDesign.gridSpacings,
+                  _s('design', 'gridSpacing'),
+                  (v) => _set('design', 'gridSpacing', v),
+                ),
+                _label('Navigation'),
+                _chips(
+                  GalleryDesign.navigationStyles,
+                  _s('design', 'navigationStyle'),
+                  (v) => _set('design', 'navigationStyle', v),
+                ),
+                const SizedBox(height: 32),
+              ],
+            ),
+            ListView(
+              children: [
+                _switch(
+                  'Photo download',
+                  _b('download', 'photoDownload'),
+                  (v) => _set('download', 'photoDownload', v),
+                ),
+                _switch(
+                  'Download all',
+                  _b('download', 'galleryDownload'),
+                  (v) => _set('download', 'galleryDownload', v),
+                ),
+                _switch(
+                  'Single photo download',
+                  _b('download', 'singlePhotoDownload'),
+                  (v) => _set('download', 'singlePhotoDownload', v),
+                ),
+                _switch(
+                  'High resolution',
+                  _b('download', 'highResolution'),
+                  (v) => _set('download', 'highResolution', v),
+                ),
+                if (_b('download', 'highResolution'))
+                  _chips(
+                    const ['Original', '3600px'],
+                    _s('download', 'highResolutionSize'),
+                    (v) => _set('download', 'highResolutionSize', v),
+                  ),
+                _switch(
+                  'Web size',
+                  _b('download', 'webSize'),
+                  (v) => _set('download', 'webSize', v),
+                ),
+                if (_b('download', 'webSize'))
+                  _chips(
+                    const ['2048px', '1024px', '640px'],
+                    _s('download', 'webSizePx'),
+                    (v) => _set('download', 'webSizePx', v),
+                  ),
+                _switch(
+                  'Video download',
+                  _b('download', 'videoDownload'),
+                  (v) => _set('download', 'videoDownload', v),
+                ),
+                _switch(
+                  'Download PIN',
+                  _b('download', 'downloadPin'),
+                  (v) => _set('download', 'downloadPin', v),
+                ),
+                if (_b('download', 'downloadPin'))
+                  _field(
+                    'Download PIN code',
+                    _s('download', 'downloadPinCode'),
+                    (v) => _set('download', 'downloadPinCode', v),
+                    digits: true,
+                  ),
+                _switch(
+                  'Limit downloads',
+                  _b('download', 'limitDownloads'),
+                  (v) => _set('download', 'limitDownloads', v),
+                ),
+                const SizedBox(height: 32),
+              ],
+            ),
+            ListView(
+              children: [
+                _switch(
+                  'Favorite photos',
+                  _b('favorite', 'favoritePhotos'),
+                  (v) => _set('favorite', 'favoritePhotos', v),
+                ),
+                _switch(
+                  'Favorite notes',
+                  _b('favorite', 'favoriteNotes'),
+                  (v) => _set('favorite', 'favoriteNotes', v),
+                ),
+                _field(
+                  'Maximum favorites',
+                  _s('favorite', 'maxFavorites'),
                   (v) => _set('favorite', 'maxFavorites', v),
-                  hint: 'Empty = unlimited', digits: true),
-              _field('Instructions for clients', _s('favorite', 'description'),
-                  (v) => _set('favorite', 'description', v), maxLines: 3),
-              const SizedBox(height: 32),
-            ]),
-            ListView(children: [
-              _switch('Store', _b('store', 'storeStatus'),
-                  (v) => _set('store', 'storeStatus', v)),
-              _switch('Product preview', _b('store', 'productPreview'),
-                  (v) => _set('store', 'productPreview', v)),
-              _switch('"Buy photo" button', _b('store', 'showBuyPhotoButton'),
-                  (v) => _set('store', 'showBuyPhotoButton', v)),
-              const SizedBox(height: 32),
-            ]),
+                  hint: 'Empty = unlimited',
+                  digits: true,
+                ),
+                _field(
+                  'Instructions for clients',
+                  _s('favorite', 'description'),
+                  (v) => _set('favorite', 'description', v),
+                  maxLines: 3,
+                ),
+                const SizedBox(height: 32),
+              ],
+            ),
+            ListView(
+              children: [
+                _switch(
+                  'Store',
+                  _b('store', 'storeStatus'),
+                  (v) => _set('store', 'storeStatus', v),
+                ),
+                _switch(
+                  'Product preview',
+                  _b('store', 'productPreview'),
+                  (v) => _set('store', 'productPreview', v),
+                ),
+                _switch(
+                  '"Buy photo" button',
+                  _b('store', 'showBuyPhotoButton'),
+                  (v) => _set('store', 'showBuyPhotoButton', v),
+                ),
+                const SizedBox(height: 32),
+              ],
+            ),
           ],
         ),
       ),
@@ -446,7 +604,10 @@ class _EmailTemplatesPageState extends State<EmailTemplatesPage> {
     try {
       final results = await Future.wait([
         AccountSettingsApi.list('email-template'),
-        DioHelper.dio.get('/home-cms').then((r) => r.data).catchError((_) => null),
+        DioHelper.dio
+            .get('/home-cms')
+            .then((r) => r.data)
+            .catchError((_) => null),
       ]);
       final records = results[0] as List<SettingRecord>;
       final cms = results[1];
@@ -455,7 +616,8 @@ class _EmailTemplatesPageState extends State<EmailTemplatesPage> {
       if (!mounted) return;
       setState(() {
         _mine = [
-          for (final r in records) {...r.data, 'id': r.data['id'] ?? r.localId, 'source': 'user'},
+          for (final r in records)
+            {...r.data, 'id': r.data['id'] ?? r.localId, 'source': 'user'},
         ];
         _global = [
           for (final t in (global is List ? global : const []))
@@ -470,7 +632,9 @@ class _EmailTemplatesPageState extends State<EmailTemplatesPage> {
 
   Future<void> _open(Map<String, dynamic> template) async {
     final changed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => EmailTemplateEditorPage(template: template)),
+      MaterialPageRoute(
+        builder: (_) => EmailTemplateEditorPage(template: template),
+      ),
     );
     if (changed == true) await _load();
   }
@@ -479,12 +643,19 @@ class _EmailTemplatesPageState extends State<EmailTemplatesPage> {
     leading: Container(
       width: 44,
       height: 44,
-      color: hexColor(t['buttonColor'], AppColors.galleryPurple).withValues(alpha: .12),
-      child: Icon(Icons.mail_outline_rounded,
-          color: hexColor(t['buttonColor'], AppColors.galleryPurple)),
+      color: hexColor(
+        t['buttonColor'],
+        AppColors.galleryPurple,
+      ).withValues(alpha: .12),
+      child: Icon(
+        Icons.mail_outline_rounded,
+        color: hexColor(t['buttonColor'], AppColors.galleryPurple),
+      ),
     ),
-    title: Text('${t['name'] ?? 'Template'}',
-        style: const TextStyle(fontWeight: FontWeight.w600)),
+    title: Text(
+      '${t['name'] ?? 'Template'}',
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    ),
     subtitle: Text(
       [
         if ('${t['category'] ?? ''}'.isNotEmpty) '${t['category']}',
@@ -519,9 +690,11 @@ class _EmailTemplatesPageState extends State<EmailTemplatesPage> {
                 if (mine.isEmpty)
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 16),
-                    child: Text('No templates yet. Create one, or edit a '
-                        'ready-made template below to make your own copy.',
-                        style: TextStyle(color: AppColors.galleryMeta)),
+                    child: Text(
+                      'No templates yet. Create one, or edit a '
+                      'ready-made template below to make your own copy.',
+                      style: TextStyle(color: AppColors.galleryMeta),
+                    ),
                   ),
                 for (final t in mine) _tile(t),
                 if (_global.isNotEmpty) ...[
@@ -542,11 +715,14 @@ class EmailTemplateEditorPage extends StatefulWidget {
   final Map<String, dynamic> template;
 
   @override
-  State<EmailTemplateEditorPage> createState() => _EmailTemplateEditorPageState();
+  State<EmailTemplateEditorPage> createState() =>
+      _EmailTemplateEditorPageState();
 }
 
 class _EmailTemplateEditorPageState extends State<EmailTemplateEditorPage> {
-  late final Map<String, dynamic> _t = Map<String, dynamic>.from(widget.template);
+  late final Map<String, dynamic> _t = Map<String, dynamic>.from(
+    widget.template,
+  );
   var _saving = false;
 
   bool get _isUser => widget.template['source'] == 'user';
@@ -555,23 +731,36 @@ class _EmailTemplateEditorPageState extends State<EmailTemplateEditorPage> {
   void _set(String key, dynamic value) => setState(() => _t[key] = value);
 
   static const _colors = [
-    '#22bda7', '#6f57d9', '#1c1c1c', '#c89f65', '#a9807c', '#0973dc', '#444444',
+    '#22bda7',
+    '#6f57d9',
+    '#1c1c1c',
+    '#c89f65',
+    '#a9807c',
+    '#0973dc',
+    '#444444',
   ];
 
   Future<void> _saveTemplate() async {
     final copy = !_isUser;
     final id = copy ? 'tpl-${DateTime.now().millisecondsSinceEpoch}' : _v('id');
-    final name = _v('name').trim().isEmpty ? 'Untitled Template' : _v('name').trim();
+    final name = _v('name').trim().isEmpty
+        ? 'Untitled Template'
+        : _v('name').trim();
     setState(() => _saving = true);
     try {
-      await AccountSettingsApi.save('email-template', localId: id, name: name, data: {
-        ..._t,
-        'id': id,
-        'name': copy && name == widget.template['name'] ? '$name Copy' : name,
-        'source': 'user',
-        if (copy) 'sourceTemplateId': widget.template['id'],
-        'updatedAt': _today(),
-      });
+      await AccountSettingsApi.save(
+        'email-template',
+        localId: id,
+        name: name,
+        data: {
+          ..._t,
+          'id': id,
+          'name': copy && name == widget.template['name'] ? '$name Copy' : name,
+          'source': 'user',
+          if (copy) 'sourceTemplateId': widget.template['id'],
+          'updatedAt': _today(),
+        },
+      );
       AppToast.success(copy ? 'Saved as your template' : 'Template saved');
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
@@ -625,13 +814,23 @@ class _EmailTemplateEditorPageState extends State<EmailTemplateEditorPage> {
             ),
             child: Column(
               children: [
-                Text(_v('eyebrowText').toUpperCase(),
-                    style: const TextStyle(
-                        fontSize: 11, letterSpacing: 2, color: AppColors.galleryMeta)),
+                Text(
+                  _v('eyebrowText').toUpperCase(),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 2,
+                    color: AppColors.galleryMeta,
+                  ),
+                ),
                 const SizedBox(height: 10),
-                Text(_v('title'),
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+                Text(
+                  _v('title'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 if (_t['showImage'] == true && _v('image').isNotEmpty) ...[
                   const SizedBox(height: 14),
                   AspectRatio(
@@ -640,24 +839,42 @@ class _EmailTemplateEditorPageState extends State<EmailTemplateEditorPage> {
                   ),
                 ],
                 const SizedBox(height: 14),
-                Text(_v('message').isEmpty ? 'Your message to the client…' : _v('message'),
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(height: 1.5, color: AppColors.galleryMutedText)),
+                Text(
+                  _v('message').isEmpty
+                      ? 'Your message to the client…'
+                      : _v('message'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    height: 1.5,
+                    color: AppColors.galleryMutedText,
+                  ),
+                ),
                 const SizedBox(height: 18),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 22,
+                    vertical: 11,
+                  ),
                   color: button,
-                  child: Text(_v('buttonText').toUpperCase(),
-                      style: const TextStyle(
-                          color: AppColors.white,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.2)),
+                  child: Text(
+                    _v('buttonText').toUpperCase(),
+                    style: const TextStyle(
+                      color: AppColors.white,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
                 ),
                 if (_v('footerText').isNotEmpty) ...[
                   const SizedBox(height: 16),
-                  Text(_v('footerText'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 11, color: AppColors.galleryMeta)),
+                  Text(
+                    _v('footerText'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.galleryMeta,
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -665,16 +882,35 @@ class _EmailTemplateEditorPageState extends State<EmailTemplateEditorPage> {
           if (!_isUser)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 16),
-              child: Text('Saving creates your own copy of this template.',
-                  style: TextStyle(fontSize: 12, color: AppColors.galleryMeta)),
+              child: Text(
+                'Saving creates your own copy of this template.',
+                style: TextStyle(fontSize: 12, color: AppColors.galleryMeta),
+              ),
             ),
           _field('Template name', _v('name'), (v) => _set('name', v)),
-          _field('Subject', _v('subject'), (v) => _set('subject', v),
-              hint: 'Your photos are ready!'),
-          _field('Preview text', _v('previewText'), (v) => _set('previewText', v)),
-          _field('Small heading', _v('eyebrowText'), (v) => _set('eyebrowText', v)),
+          _field(
+            'Subject',
+            _v('subject'),
+            (v) => _set('subject', v),
+            hint: 'Your photos are ready!',
+          ),
+          _field(
+            'Preview text',
+            _v('previewText'),
+            (v) => _set('previewText', v),
+          ),
+          _field(
+            'Small heading',
+            _v('eyebrowText'),
+            (v) => _set('eyebrowText', v),
+          ),
           _field('Title', _v('title'), (v) => _set('title', v)),
-          _field('Message', _v('message'), (v) => _set('message', v), maxLines: 6),
+          _field(
+            'Message',
+            _v('message'),
+            (v) => _set('message', v),
+            maxLines: 6,
+          ),
           _field('Button text', _v('buttonText'), (v) => _set('buttonText', v)),
           _label('Button color'),
           Padding(
@@ -703,8 +939,17 @@ class _EmailTemplateEditorPageState extends State<EmailTemplateEditorPage> {
               ],
             ),
           ),
-          _switch('Show image', _t['showImage'] == true, (v) => _set('showImage', v)),
-          _field('Footer', _v('footerText'), (v) => _set('footerText', v), maxLines: 2),
+          _switch(
+            'Show image',
+            _t['showImage'] == true,
+            (v) => _set('showImage', v),
+          ),
+          _field(
+            'Footer',
+            _v('footerText'),
+            (v) => _set('footerText', v),
+            maxLines: 2,
+          ),
         ],
       ),
     );
@@ -729,6 +974,7 @@ class _PeoplePageState extends State<PeoplePage> {
   var _total = 0;
   var _search = '';
   Timer? _debounce;
+  int _revision = 0;
 
   @override
   void initState() {
@@ -738,34 +984,42 @@ class _PeoplePageState extends State<PeoplePage> {
 
   @override
   void dispose() {
+    _revision++;
     _debounce?.cancel();
     super.dispose();
   }
 
   Future<void> _load({bool reset = false}) async {
-    if (reset) _page = 1;
+    if (!mounted || (!reset && _loading)) return;
+    final revision = ++_revision;
+    final page = reset ? 1 : _page + 1;
+    final search = _search.trim();
     setState(() => _loading = true);
     try {
-      final res = await DioHelper.dio.get('/face-identities', queryParameters: {
-        'page': _page,
-        'limit': 30,
-        if (_search.trim().isNotEmpty) 'search': _search.trim(),
-      });
+      final res = await DioHelper.dio.get(
+        '/face-identities',
+        queryParameters: {
+          'page': page,
+          'limit': 30,
+          if (search.isNotEmpty) 'search': search,
+        },
+      );
       final data = Map<String, dynamic>.from((res.data as Map)['data'] as Map);
-      final items = (data['items'] as List? ?? const [])
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e));
-      if (!mounted) return;
+      final items = (data['items'] as List? ?? const []).whereType<Map>().map(
+        (e) => Map<String, dynamic>.from(e),
+      );
+      if (!mounted || revision != _revision) return;
       setState(() {
+        _page = page;
         if (reset) _items.clear();
         _items.addAll(items);
         _hasNext = data['hasNext'] == true;
         _total = int.tryParse('${data['total'] ?? 0}') ?? 0;
       });
     } catch (e) {
-      AppToast.error(ApiError.message(e));
+      if (mounted && revision == _revision) AppToast.error(ApiError.message(e));
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _revision) setState(() => _loading = false);
     }
   }
 
@@ -776,13 +1030,18 @@ class _PeoplePageState extends State<PeoplePage> {
       initial: '${person['name'] ?? ''}',
       hint: 'e.g. Sarah',
     );
-    if (name == null || name.isEmpty) return;
+    if (name == null || name.isEmpty || !mounted) return;
     try {
       await DioHelper.dio.patch(
         '/face-identities/${Uri.encodeComponent('${person['identityKey']}')}',
         data: {'name': name},
       );
-      setState(() => person['name'] = name);
+      if (!mounted) return;
+      setState(() {
+        for (final row in _items) {
+          if (row['identityKey'] == person['identityKey']) row['name'] = name;
+        }
+      });
       AppToast.success('Name saved');
     } catch (e) {
       AppToast.error(ApiError.message(e));
@@ -811,6 +1070,7 @@ class _PeoplePageState extends State<PeoplePage> {
               onChanged: (v) {
                 _debounce?.cancel();
                 _debounce = Timer(const Duration(milliseconds: 350), () {
+                  if (!mounted) return;
                   _search = v;
                   _load(reset: true);
                 });
@@ -846,7 +1106,6 @@ class _PeoplePageState extends State<PeoplePage> {
                                 ? const CircularProgressIndicator()
                                 : OutlinedButton(
                                     onPressed: () {
-                                      _page++;
                                       _load();
                                     },
                                     child: const Text('Load more'),
@@ -865,8 +1124,10 @@ class _PeoplePageState extends State<PeoplePage> {
                             child: url.isEmpty
                                 ? const ColoredBox(
                                     color: AppColors.galleryLavenderTint,
-                                    child: Icon(Icons.person_outline_rounded,
-                                        color: AppColors.galleryPurple),
+                                    child: Icon(
+                                      Icons.person_outline_rounded,
+                                      color: AppColors.galleryPurple,
+                                    ),
                                   )
                                 : AppNetworkImage(
                                     url: resolveImageUrl(url),
@@ -876,14 +1137,17 @@ class _PeoplePageState extends State<PeoplePage> {
                                   ),
                           ),
                         ),
-                        title: Text(name.isEmpty ? 'Unnamed person' : name,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: name.isEmpty ? AppColors.galleryMeta : null,
-                            )),
+                        title: Text(
+                          name.isEmpty ? 'Unnamed person' : name,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: name.isEmpty ? AppColors.galleryMeta : null,
+                          ),
+                        ),
                         subtitle: Text(
-                            '${p['imageCount'] ?? 0} photos · '
-                            '${p['collectionCount'] ?? 0} galleries'),
+                          '${p['imageCount'] ?? 0} photos · '
+                          '${p['collectionCount'] ?? 0} galleries',
+                        ),
                         trailing: const Icon(Icons.edit_outlined, size: 20),
                         onTap: () => _rename(p),
                       );
@@ -918,20 +1182,22 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
   @override
   void initState() {
     super.initState();
-    AccountSettingsApi.list('integration').then((records) {
-      final ga = records.where((r) => r.localId == 'google-analytics');
-      final data = ga.isEmpty ? const <String, dynamic>{} : ga.first.data;
-      if (mounted) {
-        setState(() {
-          _enabled = data['enabled'] == true;
-          _id = '${data['measurementId'] ?? ''}';
-          _ready = true;
+    AccountSettingsApi.list('integration')
+        .then((records) {
+          final ga = records.where((r) => r.localId == 'google-analytics');
+          final data = ga.isEmpty ? const <String, dynamic>{} : ga.first.data;
+          if (mounted) {
+            setState(() {
+              _enabled = data['enabled'] == true;
+              _id = '${data['measurementId'] ?? ''}';
+              _ready = true;
+            });
+          }
+        })
+        .catchError((Object e) {
+          if (mounted) setState(() => _ready = true);
+          AppToast.error(ApiError.message(e));
         });
-      }
-    }).catchError((Object e) {
-      if (mounted) setState(() => _ready = true);
-      AppToast.error(ApiError.message(e));
-    });
   }
 
   Future<void> _saveGa() async {
@@ -942,10 +1208,12 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
     }
     setState(() => _saving = true);
     try {
-      await AccountSettingsApi.save('integration',
-          localId: 'google-analytics',
-          name: 'Google Analytics',
-          data: {'enabled': _enabled, 'measurementId': id});
+      await AccountSettingsApi.save(
+        'integration',
+        localId: 'google-analytics',
+        name: 'Google Analytics',
+        data: {'enabled': _enabled, 'measurementId': id},
+      );
       AppToast.success('Google Analytics saved');
     } catch (e) {
       AppToast.error(ApiError.message(e));
@@ -979,14 +1247,24 @@ class _IntegrationsPageState extends State<IntegrationsPage> {
                           width: 44,
                           height: 44,
                           color: const Color(0xFFFFF4DF),
-                          child: const Icon(Icons.bar_chart_rounded,
-                              color: Color(0xFFE37400)),
+                          child: const Icon(
+                            Icons.bar_chart_rounded,
+                            color: Color(0xFFE37400),
+                          ),
                         ),
-                        title: const Text('Google Analytics',
-                            style: TextStyle(fontWeight: FontWeight.w700)),
-                        subtitle: const Text('Track visits to your public galleries.'),
+                        title: const Text(
+                          'Google Analytics',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: const Text(
+                          'Track visits to your public galleries.',
+                        ),
                       ),
-                      _switch('Enabled', _enabled, (v) => setState(() => _enabled = v)),
+                      _switch(
+                        'Enabled',
+                        _enabled,
+                        (v) => setState(() => _enabled = v),
+                      ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                         child: TextFormField(

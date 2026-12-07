@@ -26,6 +26,7 @@ class _StarredPageState extends State<StarredPage> {
   List<CollectionImage> _photos = const [];
   var _loading = true;
   String? _error;
+  int _loadRevision = 0;
 
   @override
   void initState() {
@@ -40,12 +41,14 @@ class _StarredPageState extends State<StarredPage> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final revision = ++_loadRevision;
     try {
       final results = await Future.wait([
         CollectionsApi.list(),
         CollectionsApi.allImages(),
       ]);
-      if (!mounted) return;
+      if (!mounted || revision != _loadRevision) return;
       setState(() {
         _galleries = (results[0] as List<Collection>)
             .where((c) => c.isStarred)
@@ -56,9 +59,11 @@ class _StarredPageState extends State<StarredPage> {
         _error = null;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = ApiError.message(e));
+      if (mounted && revision == _loadRevision)
+        setState(() => _error = ApiError.message(e));
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _loadRevision)
+        setState(() => _loading = false);
     }
   }
 
@@ -89,8 +94,10 @@ class _StarredPageState extends State<StarredPage> {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Starred',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+          title: const Text(
+            'Starred',
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
+          ),
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
@@ -108,7 +115,8 @@ class _StarredPageState extends State<StarredPage> {
                   _wrap(
                     _galleries.isEmpty
                         ? _Empty(
-                            title: _error ?? 'You have no starred galleries yet',
+                            title:
+                                _error ?? 'You have no starred galleries yet',
                             text: 'Track your favorite galleries with stars.',
                           )
                         : GridView.builder(
@@ -116,11 +124,15 @@ class _StarredPageState extends State<StarredPage> {
                             itemCount: _galleries.length,
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: width >= 900 ? 4 : width >= 600 ? 3 : 2,
-                              crossAxisSpacing: 16,
-                              mainAxisSpacing: 20,
-                              childAspectRatio: .95,
-                            ),
+                                  crossAxisCount: width >= 900
+                                      ? 4
+                                      : width >= 600
+                                      ? 3
+                                      : 2,
+                                  crossAxisSpacing: 16,
+                                  mainAxisSpacing: 20,
+                                  childAspectRatio: .95,
+                                ),
                             itemBuilder: (_, i) => _GalleryTile(
                               collection: _galleries[i],
                               onUnstar: () => _unstarGallery(_galleries[i]),
@@ -136,21 +148,25 @@ class _StarredPageState extends State<StarredPage> {
                         : GridView.builder(
                             padding: const EdgeInsets.fromLTRB(2, 2, 2, 40),
                             // Start loading photos ~1.5 screens early.
-                            scrollCacheExtent:
-                                const ScrollCacheExtent.viewport(1.5),
+                            scrollCacheExtent: const ScrollCacheExtent.viewport(
+                              1.5,
+                            ),
                             itemCount: _photos.length,
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: width >= 600 ? 5 : 3,
-                              crossAxisSpacing: 2,
-                              mainAxisSpacing: 2,
-                            ),
+                                  crossAxisCount: width >= 600 ? 5 : 3,
+                                  crossAxisSpacing: 2,
+                                  mainAxisSpacing: 2,
+                                ),
                             itemBuilder: (_, i) => LibraryTile(
                               image: _photos[i],
                               memCacheWidth: 400,
                               onStar: () => _unstarPhoto(_photos[i]),
                               onTap: () => context.router.push(
-                                PhotoViewerRoute(images: _photos, initialIndex: i),
+                                PhotoViewerRoute(
+                                  images: _photos,
+                                  initialIndex: i,
+                                ),
                               ),
                             ),
                           ),
@@ -199,23 +215,34 @@ class _GalleryTile extends StatelessWidget {
                   child: IconButton(
                     tooltip: 'Unstar gallery',
                     onPressed: onUnstar,
-                    icon: const Icon(Icons.star_rounded,
-                        color: AppColors.white,
-                        shadows: [Shadow(color: Color(0x99000000), blurRadius: 6)]),
+                    icon: const Icon(
+                      Icons.star_rounded,
+                      color: AppColors.white,
+                      shadows: [
+                        Shadow(color: Color(0x99000000), blurRadius: 6),
+                      ],
+                    ),
                   ),
                 ),
               ],
             ),
           ),
           const SizedBox(height: 10),
-          Text(collection.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF222222))),
+          Text(
+            collection.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF222222),
+            ),
+          ),
           const SizedBox(height: 2),
-          Text('${collection.imageCount} images',
-              style: const TextStyle(fontSize: 12, color: AppColors.galleryMeta)),
+          Text(
+            '${collection.imageCount} images',
+            style: const TextStyle(fontSize: 12, color: AppColors.galleryMeta),
+          ),
         ],
       ),
     );
@@ -242,18 +269,25 @@ class _Empty extends StatelessWidget {
               color: Color(0xFFEDF3EF),
               shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.photo_library_outlined,
-                size: 56, color: Color(0xFF444444)),
+            child: const Icon(
+              Icons.photo_library_outlined,
+              size: 56,
+              color: Color(0xFF444444),
+            ),
           ),
         ),
         const SizedBox(height: 28),
-        Text(title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
         const SizedBox(height: 12),
-        Text(text,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 14, color: Color(0xFF444444))),
+        Text(
+          text,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 14, color: Color(0xFF444444)),
+        ),
       ],
     );
   }

@@ -78,6 +78,7 @@ Future<void> main() async {
 
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
+  static final _routerConfig = appRouter.config();
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +91,7 @@ class MyApp extends StatelessWidget {
       // The web frontend renders light by default; use ThemeMode.system to
       // follow the phone setting instead.
       themeMode: ThemeMode.light,
-      routerConfig: appRouter.config(),
+      routerConfig: _routerConfig,
     );
   }
 }

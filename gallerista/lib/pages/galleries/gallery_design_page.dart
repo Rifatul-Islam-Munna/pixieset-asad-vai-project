@@ -1,3 +1,6 @@
+import 'package:gallerista/gallery/gallery_fonts.dart';
+import 'package:gallerista/gallery/account_settings_api.dart';
+import 'package:gallerista/pages/galleries/gallery_font_picker.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:gallerista/api-hooks/dio_helper.dart';
@@ -38,7 +41,69 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
   Map<String, dynamic>? _raw;
   final _changed = <String, dynamic>{};
   var _saving = false;
+  bool _discardDialogOpen = false;
   String? _error;
+  Future<List<SettingRecord>>? _fontLibrary;
+  Future<List<SettingRecord>> _loadFonts() {
+    if (_fontLibrary != null) return _fontLibrary!;
+    final future = AccountSettingsApi.list("branding");
+    _fontLibrary = future;
+    future.then<void>(
+      (_) {},
+      onError: (Object e, StackTrace st) {
+        if (identical(_fontLibrary, future)) _fontLibrary = null;
+      },
+    );
+    return future;
+  }
+
+  Future<void> _pickFont({required bool cover}) async {
+    final choice = await pickGalleryFont(
+      context,
+      selected: cover
+          ? GalleryFontChoice(
+              _design["coverFontName"]?.toString() ?? "",
+              _design["coverFontDataUrl"]?.toString() ?? "",
+            )
+          : GalleryFontChoice.fromDesign(_design, cover: false),
+      cover: cover,
+      base: galleryBaseFont(_design),
+      loadFonts: _loadFonts,
+    );
+    if (choice == null || !mounted) return;
+    setState(() {
+      if (cover) {
+        _changed["coverFontName"] = choice.name;
+        _changed["coverFontDataUrl"] = choice.url;
+      } else {
+        _changed["typography"] = "Custom";
+        _changed["customFontName"] = choice.name;
+        _changed["customFontDataUrl"] = choice.url;
+      }
+    });
+  }
+
+  Widget _fontRow({required bool cover}) {
+    final choice = cover
+        ? GalleryFontChoice(
+            _design["coverFontName"]?.toString() ?? "",
+            _design["coverFontDataUrl"]?.toString() ?? "",
+          )
+        : GalleryFontChoice.fromDesign(_design, cover: false);
+    return ListTile(
+      leading: const Icon(Icons.font_download_outlined),
+      title: Text(cover ? "Cover photo font" : "Gallery font"),
+      subtitle: Text(
+        choice.name.isEmpty
+            ? (cover
+                  ? "Same as gallery"
+                  : (_design["typography"]?.toString() ?? "Classic"))
+            : choice.name,
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: _saving ? null : () => _pickFont(cover: cover),
+    );
+  }
 
   @override
   void initState() {
@@ -73,7 +138,9 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
 
   String _text(String key, String fallback) {
     final value = '${_design[key] ?? ''}'.trim();
-    return value.isEmpty || _placeholderTexts.contains(value) ? fallback : value;
+    return value.isEmpty || _placeholderTexts.contains(value)
+        ? fallback
+        : value;
   }
 
   String get _titleFallback => '${_raw?['name'] ?? ''}';
@@ -85,13 +152,31 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
   }
 
   Future<void> _save() async {
+    if (_saving || _changed.isEmpty) return;
+    FocusScope.of(context).unfocus();
     setState(() => _saving = true);
     try {
+      final fresh = await DioHelper.dio.get(
+        '/collections/${widget.collectionId}',
+        queryParameters: {'limit': 1, 'offset': 0},
+      );
+      final latest = Map<String, dynamic>.from(
+        (fresh.data as Map)['data'] as Map,
+      );
+      if ((latest['_id'] ?? latest['id'])?.toString() != widget.collectionId)
+        throw const FormatException('Could not verify gallery design.');
+      final latestDesign = latest['design'] is Map
+          ? Map<String, dynamic>.from(latest['design'] as Map)
+          : <String, dynamic>{};
+      if (!mounted) return;
       final res = await DioHelper.dio.patch(
         '/collections/${widget.collectionId}',
-        data: {'design': {..._stored, ..._changed}},
+        data: {
+          'design': {...latestDesign, ..._changed},
+        },
       );
       final data = (res.data as Map)['data'];
+      if (!mounted) return;
       setState(() {
         if (data is Map) _raw = Map<String, dynamic>.from(data);
         _changed.clear();
@@ -109,16 +194,21 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
     final raw = _raw;
     final dirty = _changed.isNotEmpty;
     return PopScope(
-      canPop: !dirty,
+      canPop: !dirty && !_saving,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
+        if (didPop || _saving || _discardDialogOpen) return;
+        _discardDialogOpen = true;
         final leave = await confirmAction(
           context,
           title: 'Discard design changes?',
           message: 'Your design changes have not been saved.',
           confirmLabel: 'Discard',
         );
-        if (leave && context.mounted) Navigator.of(context).pop();
+        _discardDialogOpen = false;
+        if (leave && context.mounted) {
+          setState(_changed.clear);
+          Navigator.of(context).pop();
+        }
       },
       child: DefaultTabController(
         length: 4,
@@ -130,7 +220,9 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
                 padding: const EdgeInsetsDirectional.only(end: 12),
                 child: FilledButton(
                   onPressed: dirty && !_saving ? _save : null,
-                  style: FilledButton.styleFrom(minimumSize: const Size(72, 38)),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(72, 38),
+                  ),
                   child: Text(_saving ? 'Saving…' : 'Save'),
                 ),
               ),
@@ -142,23 +234,31 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
                       ? const CircularProgressIndicator()
                       : Text(_error!),
                 )
-              : Column(
-                  children: [
-                    _preview(raw),
-                    const TabBar(
-                      tabs: [
-                        Tab(text: 'Cover'),
-                        Tab(text: 'Type'),
-                        Tab(text: 'Color'),
-                        Tab(text: 'Grid'),
-                      ],
-                    ),
-                    Expanded(
-                      child: TabBarView(
-                        children: [_coverTab(raw), _typeTab(), _colorTab(), _gridTab()],
+              : AbsorbPointer(
+                  absorbing: _saving,
+                  child: Column(
+                    children: [
+                      _preview(raw),
+                      const TabBar(
+                        tabs: [
+                          Tab(text: 'Cover'),
+                          Tab(text: 'Type'),
+                          Tab(text: 'Color'),
+                          Tab(text: 'Grid'),
+                        ],
                       ),
-                    ),
-                  ],
+                      Expanded(
+                        child: TabBarView(
+                          children: [
+                            _coverTab(raw),
+                            _typeTab(),
+                            _colorTab(),
+                            _gridTab(),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
         ),
       ),
@@ -178,7 +278,9 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
               aspectRatio: 9 / 16,
               child: DecoratedBox(
                 decoration: const BoxDecoration(
-                  boxShadow: [BoxShadow(color: Color(0x22000000), blurRadius: 18)],
+                  boxShadow: [
+                    BoxShadow(color: Color(0x22000000), blurRadius: 18),
+                  ],
                 ),
                 child: CoverPreview(
                   design: _design,
@@ -242,19 +344,24 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
                         ),
                         child: CoverPreview(
                           design: {..._design, 'cover': name},
-                          imageUrl: resolveImageUrl('${raw['coverImage'] ?? ''}'),
+                          imageUrl: resolveImageUrl(
+                            '${raw['coverImage'] ?? ''}',
+                          ),
                           title: _text('coverTitle', _titleFallback),
                           smallTitle: _text('coverSmallTitle', _studioFallback),
                           date: _text('coverDate', _dateFallback),
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Text(name,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight:
-                                isSelected ? FontWeight.w700 : FontWeight.w400,
-                          )),
+                      Text(
+                        name,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: isSelected
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -262,6 +369,8 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
             },
           ),
         ),
+        const _Label('Cover font'),
+        _fontRow(cover: true),
         const _Label('Cover text'),
         _TextToggle(
           label: 'Studio name',
@@ -306,16 +415,28 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 8),
       children: [
+        _fontRow(cover: true),
+        _fontRow(cover: false),
+        const _Label("Typography presets"),
         for (final entry in GalleryDesign.typography.entries)
           ListTile(
-            onTap: () => _set('typography', entry.key),
+            onTap: () => setState(() {
+              _changed['typography'] = entry.key;
+              _changed['customFontName'] = '';
+              _changed['customFontDataUrl'] = '';
+            }),
             selected: entry.key == selected,
             selectedColor: AppColors.galleryPurple,
-            title: Text(entry.value.$1,
-                style: GalleryDesign.fontFor(entry.key).copyWith(fontSize: 24)),
+            title: Text(
+              entry.value.$1,
+              style: GalleryDesign.fontFor(entry.key).copyWith(fontSize: 24),
+            ),
             subtitle: Text('${entry.key} · ${entry.value.$2}'),
             trailing: entry.key == selected
-                ? const Icon(Icons.check_rounded, color: AppColors.galleryPurple)
+                ? const Icon(
+                    Icons.check_rounded,
+                    color: AppColors.galleryPurple,
+                  )
                 : null,
           ),
       ],
@@ -323,7 +444,9 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
   }
 
   Widget _colorTab() {
-    final selected = '${_design['color']}' == 'Light' ? 'White' : '${_design['color']}';
+    final selected = '${_design['color']}' == 'Light'
+        ? 'White'
+        : '${_design['color']}';
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 8),
       children: [
@@ -335,7 +458,11 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
             leading: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final c in [entry.value.$1, entry.value.$3, entry.value.$2])
+                for (final c in [
+                  entry.value.$1,
+                  entry.value.$3,
+                  entry.value.$2,
+                ])
                   Container(
                     width: 22,
                     height: 22,
@@ -350,7 +477,10 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
             ),
             title: Text(entry.key),
             trailing: entry.key == selected
-                ? const Icon(Icons.check_rounded, color: AppColors.galleryPurple)
+                ? const Icon(
+                    Icons.check_rounded,
+                    color: AppColors.galleryPurple,
+                  )
                 : null,
           ),
       ],
@@ -372,7 +502,9 @@ class _GalleryDesignPageState extends State<GalleryDesignPage> {
         if (style == 'Custom') ...[
           const _Label('Columns'),
           _Choices(
-            options: {for (final n in [2, 3, 4, 5, 6]) '$n': '$n'},
+            options: {
+              for (final n in [2, 3, 4, 5, 6]) '$n': '$n',
+            },
             value: '${_design['gridColumns']}',
             onChanged: (v) => _set('gridColumns', int.parse(v)),
           ),

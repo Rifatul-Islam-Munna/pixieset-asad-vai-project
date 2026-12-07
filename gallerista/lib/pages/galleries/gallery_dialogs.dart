@@ -62,7 +62,7 @@ class _GalleryFormSheetState extends State<_GalleryFormSheet> {
       firstDate: DateTime(now.year - 30),
       lastDate: DateTime(now.year + 10),
     );
-    if (picked != null) setState(() => _eventDate = picked);
+    if (picked != null && mounted) setState(() => _eventDate = picked);
   }
 
   void _submit() {
@@ -162,7 +162,12 @@ Future<bool> confirmAction(
           style: destructive
               ? FilledButton.styleFrom(backgroundColor: AppColors.error)
               : null,
-          child: Text(confirmLabel ?? (destructive ? title.replaceFirst(RegExp(r'[?]+$'), '') : 'Confirm')),
+          child: Text(
+            confirmLabel ??
+                (destructive
+                    ? title.replaceFirst(RegExp(r'[?]+$'), '')
+                    : 'Confirm'),
+          ),
         ),
       ],
     ),
@@ -175,30 +180,93 @@ Future<String?> promptText(
   required String title,
   String? initial,
   String hint = '',
+  String? label,
   String confirmLabel = 'Save',
-}) {
-  final controller = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        decoration: InputDecoration(hintText: hint),
-        onSubmitted: (value) => Navigator.pop(context, value.trim()),
+  TextInputType? keyboardType,
+  bool obscureText = false,
+  String? Function(String)? validate,
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _GalleryTextPrompt(
+    title: title,
+    initial: initial ?? '',
+    hint: hint,
+    label: label,
+    confirmLabel: confirmLabel,
+    keyboardType: keyboardType,
+    obscureText: obscureText,
+    validate: validate,
+  ),
+);
+
+class _GalleryTextPrompt extends StatefulWidget {
+  const _GalleryTextPrompt({
+    required this.title,
+    required this.initial,
+    required this.hint,
+    required this.label,
+    required this.confirmLabel,
+    required this.keyboardType,
+    required this.obscureText,
+    required this.validate,
+  });
+  final String title, initial, hint, confirmLabel;
+  final String? label;
+  final TextInputType? keyboardType;
+  final bool obscureText;
+  final String? Function(String)? validate;
+  @override
+  State<_GalleryTextPrompt> createState() => _GalleryTextPromptState();
+}
+
+class _GalleryTextPromptState extends State<_GalleryTextPrompt> {
+  late String _draft = widget.initial;
+  String? _error;
+  bool _submitted = false;
+  void _submit() {
+    if (_submitted) return;
+    final text = _draft.trim();
+    final error = widget.validate?.call(text);
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+    _submitted = true;
+    Navigator.of(context).pop(text);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextFormField(
+      initialValue: widget.initial,
+      autofocus: true,
+      keyboardType: widget.keyboardType,
+      obscureText: widget.obscureText,
+      decoration: InputDecoration(
+        hintText: widget.hint,
+        labelText: widget.label,
+        errorText: _error,
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          style: TextButton.styleFrom(foregroundColor: AppColors.galleryText),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, controller.text.trim()),
-          child: Text(confirmLabel),
-        ),
-      ],
+      onChanged: (value) {
+        _draft = value;
+        if (_error != null) setState(() => _error = null);
+      },
+      onFieldSubmitted: (value) {
+        _draft = value;
+        _submit();
+      },
     ),
-  ).whenComplete(controller.dispose);
+    actions: [
+      TextButton(
+        onPressed: () {
+          if (_submitted) return;
+          _submitted = true;
+          Navigator.pop(context);
+        },
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
+    ],
+  );
 }

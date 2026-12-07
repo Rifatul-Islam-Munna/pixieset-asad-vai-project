@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -36,6 +37,8 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
   final _images = <CollectionImage>[];
   final _selected = <String>{};
   final _scroll = ScrollController();
+  final _paginationFrame = FrameActionGate();
+  int _revision = 0;
   String? _setId;
   var _total = 0;
   var _hasMore = true;
@@ -53,19 +56,27 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
 
   @override
   void dispose() {
+    _revision++;
+    _paginationFrame.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
   void _onScroll() {
-    if (_scroll.position.extentAfter < 800) _loadMore();
+    _paginationFrame.schedule(() {
+      if (mounted && _scroll.hasClients && _scroll.position.extentAfter < 800)
+        _loadMore();
+    });
   }
 
   Future<void> _refresh() async {
+    if (!mounted) return;
+    final revision = ++_revision;
     try {
       final collection = await CollectionsApi.detail(_id);
-      if (!mounted) return;
+      if (!mounted || revision != _revision) return;
       setState(() {
+        _loadingPage = false;
         _collection = collection;
         _images.clear();
         _selected.clear();
@@ -74,12 +85,17 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
       });
       await _loadMore();
     } catch (e) {
-      if (mounted) setState(() => _error = ApiError.message(e));
+      if (mounted && revision == _revision)
+        setState(() {
+          _loadingPage = false;
+          _error = ApiError.message(e);
+        });
     }
   }
 
   Future<void> _loadMore() async {
-    if (_loadingPage || !_hasMore) return;
+    if (!mounted || _loadingPage || !_hasMore) return;
+    final revision = _revision;
     setState(() => _loadingPage = true);
     try {
       final page = await CollectionsApi.images(
@@ -87,25 +103,28 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
         offset: _images.length,
         setId: _setId,
       );
-      if (!mounted) return;
+      if (!mounted || revision != _revision) return;
       setState(() {
         _images.addAll(page.items);
         _total = page.total;
         _hasMore = page.hasMore && page.items.isNotEmpty;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && revision == _revision) {
         setState(() => _hasMore = false);
         AppToast.error(ApiError.message(e));
       }
     } finally {
-      if (mounted) setState(() => _loadingPage = false);
+      if (mounted && revision == _revision)
+        setState(() => _loadingPage = false);
     }
   }
 
   void _selectSet(String? setId) {
     if (setId == _setId) return;
     setState(() {
+      _revision++;
+      _loadingPage = false;
       _setId = setId;
       _images.clear();
       _selected.clear();
@@ -130,7 +149,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
       final updated = await CollectionsApi.update(c.id, {
         'status': c.isPublished ? 'draft' : 'published',
       });
-      setState(() => _collection = updated);
+      if (mounted) setState(() => _collection = updated);
     }, c.isPublished ? 'Moved to draft' : 'Gallery published');
   }
 
@@ -138,7 +157,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
     final c = _collection;
     if (c == null) return;
     final form = await showGalleryForm(context, initial: c);
-    if (form == null) return;
+    if (form == null || !mounted) return;
     await _run(() async {
       final updated = await CollectionsApi.update(c.id, {
         'name': form.name,
@@ -147,7 +166,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
             : CollectionsApi.dayString(form.eventDate!)),
         'status': form.status,
       });
-      setState(() => _collection = updated);
+      if (mounted) setState(() => _collection = updated);
     }, 'Gallery updated');
   }
 
@@ -178,9 +197,10 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
       title: 'Delete ${ids.length} ${ids.length == 1 ? 'photo' : 'photos'}?',
       message: 'Deleted photos are removed from this gallery permanently.',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     await _run(() async {
       await CollectionsApi.deleteImages(_id, ids);
+      if (!mounted) return;
       setState(() {
         _images.removeWhere((image) => ids.contains(image.id));
         _total = (_total - ids.length).clamp(0, 1 << 31);
@@ -211,7 +231,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
         ],
       ),
     );
-    if (target == null) return;
+    if (target == null || !mounted) return;
     await _run(() async {
       await CollectionsApi.moveImagesToSet(_id, _selected.toList(), target.id);
       await _refresh();
@@ -223,6 +243,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
     await _run(() async {
       await CollectionsApi.setCover(_id, image);
       final updated = await CollectionsApi.detail(_id);
+      if (!mounted) return;
       setState(() {
         _collection = updated;
         _selected.clear();
@@ -236,7 +257,7 @@ class _GalleryDetailPageState extends State<GalleryDetailPage> {
     final c = _collection;
     if (c == null) return;
     final files = await pickUploadSources(context);
-    if (files.isEmpty) return;
+    if (files.isEmpty || !mounted) return;
     CollectionSet? target;
     for (final set in c.sets) {
       if (set.id == _setId) target = set;

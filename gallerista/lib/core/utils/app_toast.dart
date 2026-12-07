@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'package:flutter/material.dart';
 import 'package:gallerista/theme/app_colors.dart';
 
@@ -22,8 +23,12 @@ class AppToast {
 
   static void _show(String message, IconData icon, Color color) {
     if (message.trim().isEmpty) return;
+    outsideBuild(() => _deliver(message, icon, color));
+  }
+
+  static void _deliver(String message, IconData icon, Color color) {
     final messenger = messengerKey.currentState;
-    if (messenger == null) return;
+    if (messenger == null || !messenger.mounted) return;
     final background = Color.lerp(AppColors.white, color, .07)!;
     final border = Color.lerp(AppColors.white, color, .25)!;
     messenger.hideCurrentSnackBar();

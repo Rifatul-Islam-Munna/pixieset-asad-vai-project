@@ -189,7 +189,7 @@ export class PublicCollectionsController {
   async togglePrivateImage(
     @Param('identifier') identifier: string,
     @Param('imageId') imageId: string,
-    @Body() body: { email?: string },
+    @Body() body: { email?: string; requested?: boolean },
     @Query('siteSlug') siteSlug?: string,
   ) {
     const data = await this.collectionsService.togglePublicPrivateImage(
@@ -630,6 +630,7 @@ export class CollectionsController {
   }
 
   @Get(':id/owner-preview')
+  @Header('Cache-Control', 'private, no-store')
   async ownerPreview(
     @Param('id') id: string,
     @Req() req: ExpressRequest,

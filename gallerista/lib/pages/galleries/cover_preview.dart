@@ -1,3 +1,4 @@
+import 'package:gallerista/gallery/gallery_fonts.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -140,143 +141,153 @@ class CoverPreview extends StatelessWidget {
     final (bg, ink, accent) = GalleryDesign.paletteFor(
       '${_v<Object>('color')}',
     );
-    final font = GalleryDesign.fontFor('${_v<Object>('typography')}');
+    final fontText = [
+      title,
+      smallTitle,
+      date,
+      design['coverButtonText']?.toString() ?? '',
+    ].join(' ');
     final fx = (num.tryParse('${_v<Object>('coverFocalX')}') ?? 50).toDouble();
     final fy = (num.tryParse('${_v<Object>('coverFocalY')}') ?? 50).toDouble();
     final alignment = Alignment(fx / 50 - 1, fy / 50 - 1);
 
-    return LayoutBuilder(
-      builder: (context, box) {
-        // Spacing follows the cover width, within limits so tablets and wide
-        // screens don't get giant padding.
-        final s = (box.maxWidth / 360).clamp(0.85, 1.6).toDouble();
-        // Text follows the width it actually gets (half the cover in split
-        // layouts), also within limits; the title then shrinks to fit.
-        final textWidth = family == CoverFamily.split
-            ? box.maxWidth / 2
-            : box.maxWidth;
-        final t = (textWidth / 360).clamp(0.8, 1.25).toDouble();
-        final onImage =
-            family != CoverFamily.split && family != CoverFamily.paper;
-        final textColor = onImage
-            ? hexColor(design['coverTitleColor'], Colors.white)
-            : ink;
-        final fitAlignment = family == CoverFamily.bottomLeft
-            ? AlignmentDirectional.bottomStart
-            : AlignmentDirectional.center;
-        final texts = _ScaleDownToFit(
-          alignment: fitAlignment,
-          child: _CoverTexts(
-            smallTitle: _v<bool>('showCoverSmallTitle') ? smallTitle : '',
-            title: _v<bool>('showCoverTitle') ? title : '',
-            date: _v<bool>('showCoverDate') ? date : '',
-            button: _v<bool>('showCoverButton')
-                ? '${design['coverButtonText'] ?? GalleryDesign.defaults['coverButtonText']}'
-                : '',
-            font: font,
-            color: textColor,
-            accent: onImage ? textColor : accent,
-            scale: t,
-            compactTitle: textWidth < 600,
-            alignStart: family == CoverFamily.bottomLeft,
-          ),
-        );
-        final image = LayoutBuilder(
-          builder: (_, imageBox) => GestureDetector(
-            onTapDown: onFocalTap == null
-                ? null
-                : (d) {
-                    final size = imageBox.biggest;
-                    onFocalTap!(
-                      (d.localPosition.dx / size.width * 100).clamp(0, 100),
-                      (d.localPosition.dy / size.height * 100).clamp(0, 100),
-                    );
-                  },
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                AppNetworkImage(url: imageUrl, alignment: alignment),
-                if (showFocalMarker)
-                  Align(
-                    alignment: alignment,
-                    child: Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x66000000), blurRadius: 6),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
+    return GalleryFontScope(
+      choice: GalleryFontChoice.fromDesign(design),
+      base: galleryBaseFont(design),
+      text: fontText,
+      builder: (context, font, _) => LayoutBuilder(
+        builder: (context, box) {
+          // Spacing follows the cover width, within limits so tablets and wide
+          // screens don't get giant padding.
+          final s = (box.maxWidth / 360).clamp(0.85, 1.6).toDouble();
+          // Text follows the width it actually gets (half the cover in split
+          // layouts), also within limits; the title then shrinks to fit.
+          final textWidth = family == CoverFamily.split
+              ? box.maxWidth / 2
+              : box.maxWidth;
+          final t = (textWidth / 360).clamp(0.8, 1.25).toDouble();
+          final onImage =
+              family != CoverFamily.split && family != CoverFamily.paper;
+          final textColor = onImage
+              ? hexColor(design['coverTitleColor'], Colors.white)
+              : ink;
+          final fitAlignment = family == CoverFamily.bottomLeft
+              ? AlignmentDirectional.bottomStart
+              : AlignmentDirectional.center;
+          final texts = _ScaleDownToFit(
+            alignment: fitAlignment,
+            child: _CoverTexts(
+              smallTitle: _v<bool>('showCoverSmallTitle') ? smallTitle : '',
+              title: _v<bool>('showCoverTitle') ? title : '',
+              date: _v<bool>('showCoverDate') ? date : '',
+              button: _v<bool>('showCoverButton')
+                  ? '${design['coverButtonText'] ?? GalleryDesign.defaults['coverButtonText']}'
+                  : '',
+              font: font,
+              color: textColor,
+              accent: onImage ? textColor : accent,
+              scale: t,
+              compactTitle: textWidth < 600,
+              alignStart: family == CoverFamily.bottomLeft,
             ),
-          ),
-        );
-
-        return ClipRect(
-          child: ColoredBox(
-            color: bg,
-            child: switch (family) {
-              CoverFamily.split => Row(
-                children: [
-                  Expanded(child: Center(child: texts)),
-                  Expanded(child: image),
-                ],
-              ),
-              CoverFamily.paper => Column(
-                children: [
-                  Expanded(flex: 62, child: image),
-                  Expanded(flex: 38, child: Center(child: texts)),
-                ],
-              ),
-              _ => Stack(
+          );
+          final image = LayoutBuilder(
+            builder: (_, imageBox) => GestureDetector(
+              onTapDown: onFocalTap == null
+                  ? null
+                  : (d) {
+                      final size = imageBox.biggest;
+                      onFocalTap!(
+                        (d.localPosition.dx / size.width * 100).clamp(0, 100),
+                        (d.localPosition.dy / size.height * 100).clamp(0, 100),
+                      );
+                    },
+              child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  image,
-                  IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: family == CoverFamily.bottomLeft
-                              ? const [Color(0x00000000), Color(0x99000000)]
-                              : const [Color(0x40000000), Color(0x40000000)],
+                  AppNetworkImage(url: imageUrl, alignment: alignment),
+                  if (showFocalMarker)
+                    Align(
+                      alignment: alignment,
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 2),
+                          boxShadow: const [
+                            BoxShadow(color: Color(0x66000000), blurRadius: 6),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                  if (family == CoverFamily.framed)
+                ],
+              ),
+            ),
+          );
+
+          return ClipRect(
+            child: ColoredBox(
+              color: bg,
+              child: switch (family) {
+                CoverFamily.split => Row(
+                  children: [
+                    Expanded(child: Center(child: texts)),
+                    Expanded(child: image),
+                  ],
+                ),
+                CoverFamily.paper => Column(
+                  children: [
+                    Expanded(flex: 62, child: image),
+                    Expanded(flex: 38, child: Center(child: texts)),
+                  ],
+                ),
+                _ => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    image,
                     IgnorePointer(
-                      child: Padding(
-                        padding: EdgeInsets.all(18 * s),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            border: Border.all(color: textColor, width: 1.2),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: family == CoverFamily.bottomLeft
+                                ? const [Color(0x00000000), Color(0x99000000)]
+                                : const [Color(0x40000000), Color(0x40000000)],
                           ),
                         ),
                       ),
                     ),
-                  IgnorePointer(
-                    child: Padding(
-                      padding: EdgeInsets.all(32 * s),
-                      child: Align(
-                        alignment: family == CoverFamily.bottomLeft
-                            ? AlignmentDirectional.bottomStart
-                            : Alignment.center,
-                        child: texts,
+                    if (family == CoverFamily.framed)
+                      IgnorePointer(
+                        child: Padding(
+                          padding: EdgeInsets.all(18 * s),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              border: Border.all(color: textColor, width: 1.2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    IgnorePointer(
+                      child: Padding(
+                        padding: EdgeInsets.all(32 * s),
+                        child: Align(
+                          alignment: family == CoverFamily.bottomLeft
+                              ? AlignmentDirectional.bottomStart
+                              : Alignment.center,
+                          child: texts,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            },
-          ),
-        );
-      },
+                  ],
+                ),
+              },
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -319,12 +330,15 @@ class _CoverTexts extends StatelessWidget {
         children: [
           if (smallTitle.isNotEmpty)
             Text(
-              smallTitle.toUpperCase(),
+              coverLetterCase(smallTitle),
               textAlign: align,
               style: font.copyWith(
                 color: color,
                 fontSize: 11 * scale,
-                letterSpacing: 3 * scale,
+                letterSpacing:
+                    containsGreek(smallTitle) || containsArabic(smallTitle)
+                    ? .35
+                    : 3 * scale,
               ),
             ),
           if (title.isNotEmpty) ...[
@@ -332,9 +346,17 @@ class _CoverTexts extends StatelessWidget {
             _FitTitle(
               text: title,
               textAlign: align,
-              style: font.copyWith(color: color, height: 1.1),
+              style: font.copyWith(
+                color: color,
+                height: containsGreek(title) ? 1.35 : 1.15,
+                letterSpacing: containsGreek(title) || containsArabic(title)
+                    ? 0
+                    : font.letterSpacing,
+              ),
               maxFontSize: compactTitle ? 14 : 34 * scale,
-              minFontSize: compactTitle ? 12 : 16,
+              minFontSize: containsGreek(title)
+                  ? (compactTitle ? 8 : 12)
+                  : (compactTitle ? 12 : 16),
               // Mobile titles must wrap instead of cutting off the last words.
               maxLines: compactTitle ? null : 3,
             ),
@@ -356,11 +378,14 @@ class _CoverTexts extends StatelessWidget {
               ),
               decoration: BoxDecoration(border: Border.all(color: accent)),
               child: Text(
-                button.toUpperCase(),
+                coverLetterCase(button),
+                textAlign: TextAlign.center,
                 style: font.copyWith(
                   color: accent,
                   fontSize: 10 * scale,
-                  letterSpacing: 2 * scale,
+                  letterSpacing: containsGreek(button) || containsArabic(button)
+                      ? .25
+                      : 2 * scale,
                 ),
               ),
             ),

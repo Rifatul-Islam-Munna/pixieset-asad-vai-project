@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -93,15 +94,25 @@ class GalleryDownloadFiles {
   }
 }
 
+typedef GalleryFileFetcher =
+    Future<File> Function(
+      String url,
+      String name, {
+      required CancelToken cancelToken,
+      void Function(int, int)? onProgress,
+    });
+
 class GalleryDownloadDialog extends StatefulWidget {
   const GalleryDownloadDialog({
     super.key,
     required this.url,
     required this.filename,
     this.onFailure,
+    this.fetchFile = GalleryDownloadFiles.fetchFile,
   });
   final String url, filename;
   final void Function(String)? onFailure;
+  final GalleryFileFetcher fetchFile;
   @override
   State<GalleryDownloadDialog> createState() => _GalleryDownloadDialogState();
 }
@@ -110,6 +121,9 @@ class _GalleryDownloadDialogState extends State<GalleryDownloadDialog> {
   final _cancel = CancelToken();
   String _status = 'Preparing download...';
   String? _error;
+  bool _closing = false;
+  final _progressFrame = FrameActionGate();
+  String? _nextStatus;
   @override
   void initState() {
     super.initState();
@@ -118,29 +132,56 @@ class _GalleryDownloadDialogState extends State<GalleryDownloadDialog> {
 
   @override
   void dispose() {
+    _closing = true;
+    _progressFrame.dispose();
     _cancel.cancel();
     super.dispose();
   }
 
+  bool get _canFinish =>
+      mounted && !_closing && ModalRoute.of(context)?.isActive == true;
+  void _finish([File? file]) {
+    if (!_canFinish) return;
+    _closing = true;
+    _cancel.cancel();
+    final route = ModalRoute.of(context)!;
+    final navigator = route.navigator!;
+    if (route.isCurrent) {
+      navigator.pop(file);
+    } else {
+      navigator.removeRoute(route, file);
+    }
+  }
+
   Future<void> _run() async {
     try {
-      final file = await GalleryDownloadFiles.fetchFile(
+      final file = await widget.fetchFile(
         widget.url,
         widget.filename,
         cancelToken: _cancel,
         onProgress: (received, total) {
-          if (!mounted) return;
-          final status = total > 0
+          if (!mounted || _closing) return;
+          _nextStatus = total > 0
               ? '${(received * 100 / total).floor()}%'
               : '${(received / (1024 * 1024)).toStringAsFixed(1)} MB downloaded';
-          if (status != _status) setState(() => _status = status);
+          _progressFrame.schedule(() {
+            if (mounted &&
+                !_closing &&
+                _nextStatus != null &&
+                _status != _nextStatus)
+              setState(() => _status = _nextStatus!);
+          });
         },
       );
-      if (mounted) Navigator.pop(context, file);
+      if (_canFinish) {
+        _finish(file);
+      } else {
+        await file.delete().catchError((_) => file);
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _closing) return;
       if (e is DioException && CancelToken.isCancel(e)) {
-        Navigator.pop(context);
+        _finish();
         return;
       }
       setState(
@@ -167,8 +208,7 @@ class _GalleryDownloadDialogState extends State<GalleryDownloadDialog> {
         TextButton(
           onPressed: () {
             if (_error != null) widget.onFailure?.call(_error!);
-            _cancel.cancel();
-            Navigator.pop(context);
+            _finish();
           },
           child: Text(_error == null ? 'Cancel download' : 'Close'),
         ),

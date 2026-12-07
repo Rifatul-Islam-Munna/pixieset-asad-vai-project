@@ -1,3 +1,5 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
+import 'package:gallerista/pages/galleries/gallery_photo_actions.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -19,6 +21,7 @@ class PublicPhotoViewer extends StatefulWidget {
     this.onPrintRequest,
     this.onHide,
     this.hideRequested = const {},
+    this.hideApproved = const {},
     this.canDownload,
     this.loadNext,
     this.slideDelay,
@@ -33,7 +36,7 @@ class PublicPhotoViewer extends StatefulWidget {
       onBuy,
       onPrintRequest,
       onHide;
-  final Set<String> hideRequested;
+  final Set<String> hideRequested, hideApproved;
   final bool Function(CollectionImage)? canDownload;
   final Future<List<CollectionImage>> Function()? loadNext;
   final Duration? slideDelay;
@@ -48,6 +51,8 @@ class _PublicPhotoViewerState extends State<PublicPhotoViewer> {
   late final _controller = PageController(initialPage: widget.initialIndex);
   late int _index = widget.initialIndex;
   Timer? _timer;
+  final _pageFrame = FrameActionGate();
+  int? _pendingIndex;
   bool _loading = false, _exhausted = false, _busy = false;
   bool get _playing => _timer != null;
 
@@ -59,13 +64,14 @@ class _PublicPhotoViewerState extends State<PublicPhotoViewer> {
 
   @override
   void dispose() {
+    _pageFrame.dispose();
     _timer?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _nextPage() async {
-    if (_loading || _exhausted || widget.loadNext == null) return;
+    if (!mounted || _loading || _exhausted || widget.loadNext == null) return;
     setState(() => _loading = true);
     try {
       final rows = await widget.loadNext!();
@@ -119,7 +125,7 @@ class _PublicPhotoViewerState extends State<PublicPhotoViewer> {
   }
 
   Future<void> _action(Future<void> Function(CollectionImage) action) async {
-    if (_busy) return;
+    if (!mounted || _busy) return;
     _pause();
     setState(() => _busy = true);
     try {
@@ -151,31 +157,29 @@ class _PublicPhotoViewerState extends State<PublicPhotoViewer> {
             ),
           if ((widget.onPrintRequest != null && !photo.isVideo) ||
               widget.onHide != null)
-            PopupMenuButton<String>(
-              enabled: !_busy,
+            IconButton(
               tooltip: 'More photo options',
-              onSelected: (value) {
-                if (value == 'print' && widget.onPrintRequest != null)
-                  _action(widget.onPrintRequest!);
-                if (value == 'hide' && widget.onHide != null)
-                  _action(widget.onHide!);
-              },
-              itemBuilder: (_) => [
-                if (widget.onPrintRequest != null && !photo.isVideo)
-                  const PopupMenuItem(
-                    value: 'print',
-                    child: Text('Request prints for free'),
-                  ),
-                if (widget.onHide != null)
-                  PopupMenuItem(
-                    value: 'hide',
-                    child: Text(
-                      widget.hideRequested.contains(photo.id)
-                          ? 'Cancel hide request'
-                          : 'Request hide',
-                    ),
-                  ),
-              ],
+              icon: const Icon(Icons.more_horiz),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      _pause();
+                      final action = await showGalleryPhotoActions(
+                        context,
+                        photoName: photo.displayName,
+                        print: widget.onPrintRequest != null && !photo.isVideo,
+                        hide: widget.onHide != null,
+                        hidePending: widget.hideRequested.contains(photo.id),
+                        hideApproved: widget.hideApproved.contains(photo.id),
+                      );
+                      if (!mounted) return;
+                      if (action == GalleryPhotoAction.print &&
+                          widget.onPrintRequest != null)
+                        await _action(widget.onPrintRequest!);
+                      if (action == GalleryPhotoAction.hide &&
+                          widget.onHide != null)
+                        await _action(widget.onHide!);
+                    },
             ),
           if (widget.slideDelay != null)
             IconButton(
@@ -201,8 +205,14 @@ class _PublicPhotoViewerState extends State<PublicPhotoViewer> {
                 itemCount: _images.length,
                 allowImplicitScrolling: true,
                 onPageChanged: (index) {
-                  setState(() => _index = index);
-                  if (index >= _images.length - 3) unawaited(_nextPage());
+                  _pendingIndex = index;
+                  _pageFrame.schedule(() {
+                    final next = _pendingIndex;
+                    if (!mounted || next == null || next >= _images.length)
+                      return;
+                    setState(() => _index = next);
+                    if (next >= _images.length - 3) unawaited(_nextPage());
+                  });
                 },
                 itemBuilder: (_, index) {
                   final item = _images[index];

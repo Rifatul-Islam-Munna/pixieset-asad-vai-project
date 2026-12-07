@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'package:flutter/material.dart';
 import 'package:gallerista/gallery/direct_upload.dart';
 import 'package:gallerista/gallery/upload_queue.dart';
@@ -25,8 +26,10 @@ Future<List<UploadSource>> pickUploadSources(BuildContext context) async {
       mainAxisSize: MainAxisSize.min,
       children: [
         const ListTile(
-          title: Text('Add photos',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          title: Text(
+            'Add photos',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          ),
           subtitle: Text('Originals are uploaded without compression.'),
         ),
         ListTile(
@@ -73,6 +76,7 @@ class UploadProgressCard extends StatefulWidget {
 class _UploadProgressCardState extends State<UploadProgressCard> {
   final _queue = getIt<UploadQueue>();
   UploadPhase? _lastPhase;
+  final _updateFrame = FrameActionGate();
 
   @override
   void initState() {
@@ -83,11 +87,15 @@ class _UploadProgressCardState extends State<UploadProgressCard> {
 
   @override
   void dispose() {
+    _updateFrame.dispose();
     _queue.removeListener(_onQueue);
     super.dispose();
   }
 
-  void _onQueue() {
+  void _onQueue() => _updateFrame.schedule(_applyQueue);
+
+  void _applyQueue() {
+    if (!mounted) return;
     final phase = _queue.jobFor(widget.collectionId)?.phase;
     if (phase != _lastPhase) {
       // Refresh once the files are registered, and again when optimized.
@@ -110,9 +118,10 @@ class _UploadProgressCardState extends State<UploadProgressCard> {
       UploadPhase.uploading =>
         'Uploading $count ${count == 1 ? 'file' : 'files'}'
             '${job.setName == null ? '' : ' to ${job.setName}'}',
-      UploadPhase.processing => job.pending > 0
-          ? 'Optimizing ${job.pending} ${job.pending == 1 ? 'file' : 'files'}'
-          : 'Optimizing photos',
+      UploadPhase.processing =>
+        job.pending > 0
+            ? 'Optimizing ${job.pending} ${job.pending == 1 ? 'file' : 'files'}'
+            : 'Optimizing photos',
       UploadPhase.done => '$count ${count == 1 ? 'file' : 'files'} uploaded',
       UploadPhase.failed => 'Upload failed',
     };
@@ -161,8 +170,10 @@ class _UploadProgressCardState extends State<UploadProgressCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
                 const SizedBox(height: 4),
                 Text(
                   detail,
@@ -185,9 +196,13 @@ class _UploadProgressCardState extends State<UploadProgressCard> {
                   ),
                   if (job.phase == UploadPhase.uploading) ...[
                     const SizedBox(height: 6),
-                    Text(job.message,
-                        style: const TextStyle(
-                            fontSize: 11, color: AppColors.galleryMeta)),
+                    Text(
+                      job.message,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.galleryMeta,
+                      ),
+                    ),
                   ],
                 ],
               ],

@@ -632,7 +632,8 @@ class _GalleryCheckoutPageState extends State<GalleryCheckoutPage> {
       if (storeText(result['checkoutUrl']).isEmpty)
         throw const FormatException('Checkout was not created.');
       session.pending = result;
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
       await _openPayment();
     } catch (e) {
       if (mounted) setState(() => _error = storeError(e));

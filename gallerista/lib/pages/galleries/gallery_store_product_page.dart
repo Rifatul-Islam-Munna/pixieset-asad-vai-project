@@ -1,3 +1,4 @@
+import 'package:gallerista/core/utils/frame_actions.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:gallerista/core/network/api_error.dart';
@@ -34,6 +35,7 @@ class _StorePhotoPickerState extends State<StorePhotoPicker> {
   final _rows = <CollectionImage>[];
   late final _selected = {for (final p in widget.selected) p.id: p};
   final _scroll = ScrollController();
+  final _paginationFrame = FrameActionGate();
   String _set = '__all__';
   int _offset = 0, _revision = 0;
   bool _busy = false, _more = true;
@@ -47,16 +49,21 @@ class _StorePhotoPickerState extends State<StorePhotoPicker> {
 
   @override
   void dispose() {
+    _revision++;
+    _paginationFrame.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
   void _nearEnd() {
-    if (_scroll.hasClients && _scroll.position.extentAfter < 500) _load();
+    _paginationFrame.schedule(() {
+      if (mounted && _scroll.hasClients && _scroll.position.extentAfter < 500)
+        _load();
+    });
   }
 
   Future<void> _load() async {
-    if (_busy || !_more) return;
+    if (!mounted || _busy || !_more) return;
     final revision = _revision;
     setState(() {
       _busy = true;

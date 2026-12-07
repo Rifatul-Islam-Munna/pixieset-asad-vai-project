@@ -79,10 +79,13 @@ class PublicGallery {
       ? Map<String, dynamic>.from(raw['design'] as Map)
       : {};
 
-  bool get locked => pinRequired || emailRequired;
+  bool get locked => !ownerPreview && (pinRequired || emailRequired);
   bool get ownerPreview => raw['ownerPreview'] == true;
   PublicGalleryFeatures get features =>
       PublicGalleryFeatures(raw, ownerPreview: ownerPreview);
+
+  // Preview configured client-facing controls without performing guest writes.
+  PublicGalleryFeatures get displayFeatures => PublicGalleryFeatures(raw);
 }
 
 /// Public gallery endpoints (`/public/collections/:identifier`). Every call
@@ -161,6 +164,11 @@ class PublicGalleryApi {
               options: _options(link),
             );
       final data = Map<String, dynamic>.from((res.data as Map)['data'] as Map);
+      if (ownerPreviewId != null) {
+        verifyOwnerPreview(data, ownerPreviewId);
+      } else {
+        data.remove("ownerPreview");
+      }
       final access =
           (data['settings'] is Map ? (data['settings'] as Map)['access'] : null)
               as Map? ??
@@ -172,7 +180,9 @@ class PublicGalleryApi {
           : null;
       // Protected drafts can have an empty public preview payload.
       // Only the authenticated owner can use the existing owner image listing.
-      if (ownerPreviewId != null && (page?.items.isEmpty ?? true)) {
+      if (ownerPreviewId != null &&
+          access['pinAuthorized'] != true &&
+          (page?.items.isEmpty ?? true)) {
         page = await images(
           link,
           offset: 0,
@@ -199,8 +209,11 @@ class PublicGalleryApi {
                 : const []),
         hasMore: page?.hasMore ?? false,
         pinRequired:
-            access['pinRequired'] == true && access['pinAuthorized'] != true,
+            ownerPreviewId == null &&
+            access['pinRequired'] == true &&
+            access['pinAuthorized'] != true,
         emailRequired:
+            ownerPreviewId == null &&
             access['emailRequired'] == true &&
             access['emailAuthorized'] != true,
         raw: data,
@@ -222,7 +235,7 @@ class PublicGalleryApi {
     try {
       final res = ownerPreviewId != null
           ? await DioHelper.dio.get(
-              '/collections/$ownerPreviewId/images',
+              '/collections/$ownerPreviewId/owner-preview',
               queryParameters: {
                 'limit': pageSize,
                 'offset': offset,
@@ -240,7 +253,26 @@ class PublicGalleryApi {
               ),
               options: _options(link),
             );
-      final data = (res.data as Map)['data'];
+      var data = (res.data as Map)['data'];
+      if (ownerPreviewId != null) {
+        final ownerData = galleryMap(data);
+        verifyOwnerPreview(ownerData, ownerPreviewId);
+        final access = galleryMap(galleryMap(ownerData['settings'])['access']);
+        final page = galleryMap(ownerData['imagesPage']);
+        // Compatibility for older backends that gate the owner's photo page.
+        if (access['pinAuthorized'] != true &&
+            (page['items'] is! List || (page['items'] as List).isEmpty)) {
+          final fallback = await DioHelper.dio.get(
+            '/collections/$ownerPreviewId/images',
+            queryParameters: {
+              'limit': pageSize,
+              'offset': offset,
+              if (setId != null && setId != '__all__') 'setId': setId,
+            },
+          );
+          data = galleryMap(fallback.data)['data'];
+        }
+      }
       final page =
           data is Map && data['items'] == null && data['imagesPage'] is Map
           ? data['imagesPage']
@@ -251,6 +283,16 @@ class PublicGalleryApi {
     } on DioException catch (e) {
       if (_isMobileOnly(e)) throw const MobileOnlyException();
       rethrow;
+    }
+  }
+
+  static void verifyOwnerPreview(
+    Map<String, dynamic> data,
+    String ownerPreviewId,
+  ) {
+    if (data['ownerPreview'] != true ||
+        (data['_id'] ?? data['id'])?.toString() != ownerPreviewId) {
+      throw const FormatException('Could not verify gallery owner access.');
     }
   }
 

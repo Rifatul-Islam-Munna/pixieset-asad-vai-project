@@ -271,10 +271,8 @@ class _ShareSheetState extends State<_ShareSheet> {
     }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => PublicGalleryPage(
-          link: link,
-          ownerPreviewId: _published ? null : widget.collection.id,
-        ),
+        builder: (_) =>
+            PublicGalleryPage(link: link, ownerPreviewId: widget.collection.id),
       ),
     );
   }

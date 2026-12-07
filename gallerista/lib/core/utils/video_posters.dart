@@ -38,14 +38,19 @@ abstract final class VideoPosters {
     if (videoUrl.isEmpty) return Future.value();
     final known = _ready[videoUrl];
     if (known != null) return Future.value(known);
-    return _inFlight[videoUrl] ??= _load(videoUrl).whenComplete(
-      () => _inFlight.remove(videoUrl),
-    );
+    return _inFlight[videoUrl] ??= _load(
+      videoUrl,
+    ).whenComplete(() => _inFlight.remove(videoUrl));
   }
 
   static Future<String?> _load(String videoUrl) async {
-    final cached = await _cache.getFileFromCache(videoUrl);
-    if (cached != null) return _ready[videoUrl] = cached.file.path;
+    try {
+      final cached = await _cache.getFileFromCache(videoUrl);
+      if (cached != null && await cached.file.exists())
+        return _ready[videoUrl] = cached.file.path;
+    } catch (e) {
+      logger.w("Video poster cache lookup failed", error: e);
+    }
 
     await _acquireSlot();
     try {
@@ -64,7 +69,11 @@ abstract final class VideoPosters {
       return _ready[videoUrl] = file.path;
     } catch (e, s) {
       // The tile simply stays on its dark video placeholder.
-      logger.w('Could not make a poster for $videoUrl', error: e, stackTrace: s);
+      logger.w(
+        'Could not make a poster for $videoUrl',
+        error: e,
+        stackTrace: s,
+      );
       return null;
     } finally {
       _releaseSlot();

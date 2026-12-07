@@ -80,26 +80,36 @@ class _BrandingPageState extends State<BrandingPage> {
   var _saving = false;
 
   static const _accents = [
-    Color(0xFF22BDA7), Color(0xFF6F57D9), Color(0xFF1C1C1C), Color(0xFFC89F65),
-    Color(0xFFA9807C), Color(0xFF96977A), Color(0xFF0973DC), Color(0xFFE7000B),
+    Color(0xFF22BDA7),
+    Color(0xFF6F57D9),
+    Color(0xFF1C1C1C),
+    Color(0xFFC89F65),
+    Color(0xFFA9807C),
+    Color(0xFF96977A),
+    Color(0xFF0973DC),
+    Color(0xFFE7000B),
   ];
 
   @override
   void initState() {
     super.initState();
-    AccountSettingsApi.single('branding').then((data) {
-      final user = SessionStorage.getUser();
-      if (mounted) {
-        setState(() => _form = {
-          'brandText': user?.businessName ?? user?.name ?? '',
-          'brandingPosition': 'top',
-          ...?data,
+    AccountSettingsApi.single('branding')
+        .then((data) {
+          final user = SessionStorage.getUser();
+          if (mounted) {
+            setState(
+              () => _form = {
+                'brandText': user?.businessName ?? user?.name ?? '',
+                'brandingPosition': 'top',
+                ...?data,
+              },
+            );
+          }
+        })
+        .catchError((Object e) {
+          if (mounted) setState(() => _form = {'brandingPosition': 'top'});
+          AppToast.error(ApiError.message(e));
         });
-      }
-    }).catchError((Object e) {
-      if (mounted) setState(() => _form = {'brandingPosition': 'top'});
-      AppToast.error(ApiError.message(e));
-    });
   }
 
   void _set(String key, dynamic value) => setState(() => _form![key] = value);
@@ -107,7 +117,7 @@ class _BrandingPageState extends State<BrandingPage> {
   Future<void> _pickLogo() async {
     try {
       final url = await pickImageAsDataUrl();
-      if (url != null) _set('logoUrl', url);
+      if (url != null && mounted) _set('logoUrl', url);
     } catch (e) {
       AppToast.error(e is StateError ? e.message : ApiError.message(e));
     }
@@ -138,7 +148,9 @@ class _BrandingPageState extends State<BrandingPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Branding'),
-        actions: [_saveAction(saving: _saving, onSave: form == null ? null : _save)],
+        actions: [
+          _saveAction(saving: _saving, onSave: form == null ? null : _save),
+        ],
       ),
       body: form == null
           ? const Center(child: CircularProgressIndicator())
@@ -157,25 +169,39 @@ class _BrandingPageState extends State<BrandingPage> {
                       SizedBox(
                         height: 56,
                         child: logo.isEmpty
-                            ? Text('${form['brandText'] ?? ''}',
+                            ? Text(
+                                '${form['brandText'] ?? ''}',
                                 style: const TextStyle(
-                                    fontSize: 22, fontWeight: FontWeight.w700))
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              )
                             : SettingImage(logo),
                       ),
                       const SizedBox(height: 16),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 20, vertical: 10),
+                          horizontal: 20,
+                          vertical: 10,
+                        ),
                         color: accent,
-                        child: const Text('OPEN GALLERY',
-                            style: TextStyle(
-                                color: AppColors.white,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.5)),
+                        child: const Text(
+                          'OPEN GALLERY',
+                          style: TextStyle(
+                            color: AppColors.white,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.5,
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 8),
-                      const Text('Email preview',
-                          style: TextStyle(fontSize: 11, color: AppColors.galleryMeta)),
+                      const Text(
+                        'Email preview',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppColors.galleryMeta,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -187,7 +213,9 @@ class _BrandingPageState extends State<BrandingPage> {
                       OutlinedButton.icon(
                         onPressed: _pickLogo,
                         icon: const Icon(Icons.upload_rounded, size: 18),
-                        label: Text(logo.isEmpty ? 'Upload logo' : 'Replace logo'),
+                        label: Text(
+                          logo.isEmpty ? 'Upload logo' : 'Replace logo',
+                        ),
                       ),
                       if (logo.isNotEmpty) ...[
                         const SizedBox(width: 8),
@@ -205,7 +233,9 @@ class _BrandingPageState extends State<BrandingPage> {
                   child: TextFormField(
                     initialValue: '${form['brandText'] ?? ''}',
                     onChanged: (v) => _set('brandText', v),
-                    decoration: const InputDecoration(hintText: 'Your studio name'),
+                    decoration: const InputDecoration(
+                      hintText: 'Your studio name',
+                    ),
                   ),
                 ),
                 _label('Accent color'),
@@ -274,7 +304,12 @@ class _PreferencesPageState extends State<PreferencesPage> {
     'privacyPolicy': '',
   };
   static const _languages = [
-    'English', 'Spanish', 'French', 'German', 'Greek', 'Arabic',
+    'English',
+    'Spanish',
+    'French',
+    'German',
+    'Greek',
+    'Arabic',
   ];
 
   Map<String, dynamic>? _form;
@@ -283,12 +318,14 @@ class _PreferencesPageState extends State<PreferencesPage> {
   @override
   void initState() {
     super.initState();
-    AccountSettingsApi.single('preference').then((data) {
-      if (mounted) setState(() => _form = {..._defaults, ...?data});
-    }).catchError((Object e) {
-      if (mounted) setState(() => _form = {..._defaults});
-      AppToast.error(ApiError.message(e));
-    });
+    AccountSettingsApi.single('preference')
+        .then((data) {
+          if (mounted) setState(() => _form = {..._defaults, ...?data});
+        })
+        .catchError((Object e) {
+          if (mounted) setState(() => _form = {..._defaults});
+          AppToast.error(ApiError.message(e));
+        });
   }
 
   void _set(String key, dynamic value) => setState(() => _form![key] = value);
@@ -316,7 +353,9 @@ class _PreferencesPageState extends State<PreferencesPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Preferences'),
-        actions: [_saveAction(saving: _saving, onSave: f == null ? null : _save)],
+        actions: [
+          _saveAction(saving: _saving, onSave: f == null ? null : _save),
+        ],
       ),
       body: f == null
           ? const Center(child: CircularProgressIndicator())
@@ -324,11 +363,17 @@ class _PreferencesPageState extends State<PreferencesPage> {
               padding: const EdgeInsets.only(bottom: 40),
               children: [
                 _label('Default gallery language'),
-                _choices({for (final l in _languages) l: l},
-                    '${f['defaultLanguage']}', (v) => _set('defaultLanguage', v)),
+                _choices(
+                  {for (final l in _languages) l: l},
+                  '${f['defaultLanguage']}',
+                  (v) => _set('defaultLanguage', v),
+                ),
                 _label('Filename display'),
-                _choices(const {'show': 'Show', 'hide': 'Hide'},
-                    '${f['filenameDisplay']}', (v) => _set('filenameDisplay', v)),
+                _choices(
+                  const {'show': 'Show', 'hide': 'Hide'},
+                  '${f['filenameDisplay']}',
+                  (v) => _set('filenameDisplay', v),
+                ),
                 _label('Search engine visibility'),
                 _choices(
                   const {
@@ -340,12 +385,17 @@ class _PreferencesPageState extends State<PreferencesPage> {
                   (v) => _set('searchEngineVisibility', v),
                 ),
                 _label('Sharpening level'),
-                _choices(const {'optimal': 'Optimal', 'low': 'Low', 'high': 'High'},
-                    '${f['sharpeningLevel']}', (v) => _set('sharpeningLevel', v)),
+                _choices(
+                  const {'optimal': 'Optimal', 'low': 'Low', 'high': 'High'},
+                  '${f['sharpeningLevel']}',
+                  (v) => _set('sharpeningLevel', v),
+                ),
                 const SizedBox(height: 8),
                 SwitchListTile(
-                  title: const Text('RAW photo support',
-                      style: TextStyle(fontWeight: FontWeight.w500)),
+                  title: const Text(
+                    'RAW photo support',
+                    style: TextStyle(fontWeight: FontWeight.w500),
+                  ),
                   value: f['rawPhotoSupport'] == true,
                   activeTrackColor: AppColors.galleryPurple,
                   onChanged: (v) => _set('rawPhotoSupport', v),
@@ -377,7 +427,11 @@ class _PreferencesPageState extends State<PreferencesPage> {
 // ─────────────────────────── Watermarks ───────────────────────────
 
 const watermarkFonts = [
-  'Times New Roman', 'Georgia', 'Playfair Display', 'Helvetica', 'Arial',
+  'Times New Roman',
+  'Georgia',
+  'Playfair Display',
+  'Helvetica',
+  'Arial',
   'Courier New',
 ];
 
@@ -473,7 +527,9 @@ class _WatermarksPageState extends State<WatermarksPage> {
                     alignment: Alignment.center,
                     child: isText
                         ? Text(
-                            '${d['text'] ?? ''}'.isEmpty ? 'Aa' : '${d['text']}',
+                            '${d['text'] ?? ''}'.isEmpty
+                                ? 'Aa'
+                                : '${d['text']}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -484,12 +540,17 @@ class _WatermarksPageState extends State<WatermarksPage> {
                           )
                         : SettingImage('${d['image'] ?? ''}'),
                   ),
-                  title: Text(items[i].name,
-                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                  title: Text(
+                    items[i].name,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   subtitle: Text(isText ? 'Text watermark' : 'Image watermark'),
                   trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _edit({...newWatermark(), ...d,
-                      'id': d['id'] ?? items[i].localId}, isNew: false),
+                  onTap: () => _edit({
+                    ...newWatermark(),
+                    ...d,
+                    'id': d['id'] ?? items[i].localId,
+                  }, isNew: false),
                 );
               },
             ),
@@ -526,11 +587,13 @@ class _WatermarkEditorPageState extends State<WatermarkEditorPage> {
   @override
   void initState() {
     super.initState();
-    CollectionsApi.allImages().then((images) {
-      if (mounted && images.isNotEmpty) {
-        setState(() => _sample = images.first.viewerUrl);
-      }
-    }).catchError((_) {});
+    CollectionsApi.allImages()
+        .then((images) {
+          if (mounted && images.isNotEmpty) {
+            setState(() => _sample = images.first.viewerUrl);
+          }
+        })
+        .catchError((_) {});
   }
 
   void _set(String key, dynamic value) => setState(() => _w[key] = value);
@@ -606,54 +669,67 @@ class _WatermarkEditorPageState extends State<WatermarkEditorPage> {
         children: [
           AspectRatio(
             aspectRatio: 3 / 2,
-            child: LayoutBuilder(builder: (context, box) {
-              final size = box.biggest;
-              return GestureDetector(
-                onTapDown: (d) => _place(d.localPosition, size),
-                onPanUpdate: (d) => _place(d.localPosition, size),
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: AppNetworkImage(
-                        url: _sample,
-                        fallbackAsset: SampleImages.watermarkPreview,
-                      ),
-                    ),
-                    Positioned(
-                      left: size.width * (num.tryParse('${pos['x']}') ?? 15) / 100,
-                      top: size.height * (num.tryParse('${pos['y']}') ?? 85) / 100,
-                      child: FractionalTranslation(
-                        translation: const Offset(-.5, -.5),
-                        child: Opacity(
-                          opacity: (opacity / 100).clamp(0, 1),
-                          child: _isText
-                              ? Text(
-                                  '${_w['text'] ?? ''}'.isEmpty
-                                      ? 'Your Studio'
-                                      : '${_w['text']}',
-                                  style: TextStyle(
-                                    fontFamily: '${_w['font']}',
-                                    color: hexColor(_w['color'], AppColors.white),
-                                    fontSize: size.width * scale / 100 * .12,
-                                  ),
-                                )
-                              : SizedBox(
-                                  width: size.width * scale / 100 * .5,
-                                  child: SettingImage('${_w['image'] ?? ''}'),
-                                ),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final size = box.biggest;
+                return GestureDetector(
+                  onTapDown: (d) => _place(d.localPosition, size),
+                  onPanUpdate: (d) => _place(d.localPosition, size),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: AppNetworkImage(
+                          url: _sample,
+                          fallbackAsset: SampleImages.watermarkPreview,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              );
-            }),
+                      Positioned(
+                        left:
+                            size.width *
+                            (num.tryParse('${pos['x']}') ?? 15) /
+                            100,
+                        top:
+                            size.height *
+                            (num.tryParse('${pos['y']}') ?? 85) /
+                            100,
+                        child: FractionalTranslation(
+                          translation: const Offset(-.5, -.5),
+                          child: Opacity(
+                            opacity: (opacity / 100).clamp(0, 1),
+                            child: _isText
+                                ? Text(
+                                    '${_w['text'] ?? ''}'.isEmpty
+                                        ? 'Your Studio'
+                                        : '${_w['text']}',
+                                    style: TextStyle(
+                                      fontFamily: '${_w['font']}',
+                                      color: hexColor(
+                                        _w['color'],
+                                        AppColors.white,
+                                      ),
+                                      fontSize: size.width * scale / 100 * .12,
+                                    ),
+                                  )
+                                : SizedBox(
+                                    width: size.width * scale / 100 * .5,
+                                    child: SettingImage('${_w['image'] ?? ''}'),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
           const Padding(
             padding: EdgeInsets.only(top: 6),
-            child: Text('Tap or drag on the photo to place the watermark',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: AppColors.galleryMeta)),
+            child: Text(
+              'Tap or drag on the photo to place the watermark',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: AppColors.galleryMeta),
+            ),
           ),
           if (_isText) ...[
             _label('Text'),
@@ -666,11 +742,17 @@ class _WatermarkEditorPageState extends State<WatermarkEditorPage> {
               ),
             ),
             _label('Font'),
-            _choices({for (final f in watermarkFonts) f: f}, '${_w['font']}',
-                (v) => _set('font', v)),
+            _choices(
+              {for (final f in watermarkFonts) f: f},
+              '${_w['font']}',
+              (v) => _set('font', v),
+            ),
             _label('Color'),
-            _choices(const {'#ffffff': 'White', '#000000': 'Black', '#9ca3af': 'Gray'},
-                '${_w['color']}'.toLowerCase(), (v) => _set('color', v)),
+            _choices(
+              const {'#ffffff': 'White', '#000000': 'Black', '#9ca3af': 'Gray'},
+              '${_w['color']}'.toLowerCase(),
+              (v) => _set('color', v),
+            ),
           ] else
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
@@ -697,8 +779,10 @@ class _WatermarkEditorPageState extends State<WatermarkEditorPage> {
             onChanged: (v) => _set('opacity', v.round()),
           ),
           SwitchListTile(
-            title: const Text('Apply to downloads',
-                style: TextStyle(fontWeight: FontWeight.w500)),
+            title: const Text(
+              'Apply to downloads',
+              style: TextStyle(fontWeight: FontWeight.w500),
+            ),
             subtitle: const Text('Also watermark photos clients download.'),
             value: _w['applyDownloads'] == true,
             activeTrackColor: AppColors.galleryPurple,
