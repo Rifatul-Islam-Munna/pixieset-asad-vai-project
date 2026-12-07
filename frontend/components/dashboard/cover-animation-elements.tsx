@@ -12,6 +12,7 @@ import {
   type CoverAnimationTarget,
 } from "@/lib/cover-animation";
 import { cn } from "@/lib/utils";
+import { containsGreek, normalizeCoverText } from "@/lib/gallery-fonts";
 
 const easeMap: Record<Exclude<CoverAnimationEase, "spring">, readonly [number, number, number, number] | "linear"> = {
   smooth: [0.22, 1, 0.36, 1],
@@ -141,7 +142,7 @@ export function AnimatedCoverMedia({
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 /** Smallest size a cover text may shrink to while fitting. */
-const FIT_MIN_PX: Partial<Record<CoverAnimationTarget, number>> = { title: 14 };
+const FIT_MIN_PX: Partial<Record<CoverAnimationTarget, number>> = { title: 8, button: 6 };
 /** Most lines a cover text may take before it shrinks (default 2). */
 const FIT_MAX_LINES: Partial<Record<CoverAnimationTarget, number>> = { title: 3 };
 
@@ -153,6 +154,24 @@ const FIT_MAX_LINES: Partial<Record<CoverAnimationTarget, number>> = { title: 3 
  * or web fonts finish loading. It always starts from the designed size, so
  * text never grows past what the photographer chose.
  */
+// Browsers do not expose a cmap API. Compare the custom face against two distinct
+// fallback metrics: if both are unchanged, use a single bundled Greek face for the run.
+function customFaceLikelyCoversGreek(family: string, text: string, weight: string) {
+  const context = document.createElement("canvas").getContext("2d");
+  if (!context) return false;
+  const sample = Array.from(new Set(Array.from(text).filter((character) => containsGreek(character))));
+  const metrics = (font: string, character: string) => {
+    context.font = weight + " 48px " + font;
+    const measured = context.measureText(character);
+    return [measured.width, measured.actualBoundingBoxLeft, measured.actualBoundingBoxRight, measured.actualBoundingBoxAscent, measured.actualBoundingBoxDescent];
+  };
+  return sample.every((character) => ["monospace", "serif"].some((fallback) => {
+    const candidate = metrics(family + ", " + fallback, character);
+    const baseline = metrics(fallback, character);
+    return candidate.some((value, index) => Math.abs(value - baseline[index]) > 0.05);
+  }));
+}
+
 function useFitCoverText(
   ref: RefObject<HTMLElement | null>,
   text: string,
@@ -167,14 +186,19 @@ function useFitCoverText(
     if (!el) return;
     let frame = 0;
 
+    let disposed = false;
+    const customGreekFace = containsGreek(text) ? /^("[^"]+"),\s*(var\(--font-greek-(?:sans|serif)\).*)$/.exec(fontFamily || "") : null;
+    let useGreekFallback = Boolean(customGreekFace);
     const fit = () => {
       frame = 0;
       const host = el.parentElement;
       if (!host || !el.isConnected || !text.trim()) return;
       el.style.fontSize = base;
+      if (customGreekFace) el.style.fontFamily = useGreekFallback ? customGreekFace[2] : fontFamily || "";
       const width = el.offsetWidth;
       if (width <= 0) return;
-      const clips = /hidden|clip/.test(getComputedStyle(el).overflow);
+      const fixedBox = host.hasAttribute("data-cover-fit-box");
+      const maxHeight = fixedBox ? host.clientHeight : undefined;
       const probe = el.cloneNode(false) as HTMLElement;
       probe.removeAttribute("id");
       probe.setAttribute("aria-hidden", "true");
@@ -189,17 +213,19 @@ function useFitCoverText(
         opacity: "0",
         width: `${width}px`,
         maxWidth: "none",
-        height: clips ? `${el.offsetHeight}px` : "auto",
+        height: "auto",
         minHeight: "0",
         maxHeight: "none",
-        overflowWrap: "normal",
+        display: "block",
+        overflow: "visible",
+        overflowWrap: "anywhere",
         wordBreak: "normal",
       });
       host.appendChild(probe);
       const maxLines = FIT_MAX_LINES[target] ?? 2;
       const overflows = () => {
         if (probe.scrollWidth > probe.clientWidth + 1) return true;
-        if (clips) return probe.scrollHeight > probe.clientHeight + 1;
+        if (maxHeight !== undefined && probe.scrollHeight > maxHeight + 1) return true;
         const style = getComputedStyle(probe);
         const fontPx = Number.parseFloat(style.fontSize) || 16;
         const linePx = Number.parseFloat(style.lineHeight) || fontPx * 1.2;
@@ -207,7 +233,7 @@ function useFitCoverText(
         return Math.round((probe.scrollHeight - padding) / linePx) > maxLines;
       };
       let size = Number.parseFloat(getComputedStyle(probe).fontSize) || 16;
-      const min = Math.min(size, FIT_MIN_PX[target] ?? 9);
+      const min = Math.min(size, fixedBox ? 4 : FIT_MIN_PX[target] ?? 7);
       let shrunk = false;
       for (let guard = 0; guard < 48 && size > min && overflows(); guard += 1) {
         size = Math.max(min, Math.floor(size * 0.93 * 10) / 10);
@@ -219,7 +245,7 @@ function useFitCoverText(
     };
 
     const schedule = () => {
-      if (!frame) frame = window.requestAnimationFrame(fit);
+      if (!disposed && !frame) frame = window.requestAnimationFrame(fit);
     };
     fit();
     // Watch the cover, not the text's own box, so shrinking never re-triggers.
@@ -227,11 +253,25 @@ function useFitCoverText(
     const root = el.closest(".cover-preview-root") ?? el.parentElement;
     if (root) observer?.observe(root);
     const fonts = typeof document !== "undefined" ? document.fonts : undefined;
-    fonts?.ready.then(schedule).catch(() => undefined);
+    // Request the actual face, weight, and characters, not just document.fonts.ready.
+    if (fonts && text.trim()) {
+      const computed = getComputedStyle(el);
+      const weight = computed.fontWeight;
+      const descriptor = computed.fontStyle + " " + weight + " " + computed.fontSize + " " + (customGreekFace ? customGreekFace[1] : computed.fontFamily);
+      fonts.load(descriptor, text).then(() => {
+        if (disposed) return;
+        if (customGreekFace) useGreekFallback = !customFaceLikelyCoversGreek(customGreekFace[1], text, weight);
+        schedule();
+      }).catch(schedule);
+      fonts.ready.then(schedule).catch(() => undefined);
+    }
     fonts?.addEventListener?.("loadingdone", schedule);
+    fonts?.addEventListener?.("loadingerror", schedule);
     return () => {
+      disposed = true;
       observer?.disconnect();
       fonts?.removeEventListener?.("loadingdone", schedule);
+      fonts?.removeEventListener?.("loadingerror", schedule);
       if (frame) window.cancelAnimationFrame(frame);
     };
   }, [base, text, target, fingerprint, fontFamily]);
@@ -256,10 +296,12 @@ export function AnimatedCoverText({
 }) {
   const animation = useAnimation(design, target, disabled);
   const ref = useRef<HTMLElement | null>(null);
-  useFitCoverText(ref, text, target, style?.fontSize, animation.fingerprint, style?.fontFamily);
-  const lang = /[\u0370-\u03ff\u1f00-\u1fff]/u.test(text) ? "el" : undefined;
+  const normalizedText = normalizeCoverText(text);
+  const lang = containsGreek(normalizedText) ? "el" : undefined;
+  useFitCoverText(ref, normalizedText, target, style?.fontSize, animation.fingerprint, style?.fontFamily);
   const MotionTag: any = as === "h3" ? motion.h3 : as === "p" ? motion.p : motion.span;
-  const split = animation.disabledMotion ? "none" : animation.spec.split;
+  // Keep Greek shaping and diacritics in a single text run; never split button labels into flex items.
+  const split = animation.disabledMotion || lang === "el" || target === "button" ? "none" : animation.spec.split;
   if (split === "none") {
     return (
       <MotionTag
@@ -272,14 +314,14 @@ export function AnimatedCoverText({
         animate={animation.animate}
         transition={transitionFor(animation.spec, animation.speed)}
       >
-        {text}
+        {normalizedText}
       </MotionTag>
     );
   }
 
   // Letters animate one by one, but each word stays one unbreakable unit,
   // so lines only ever wrap between words (never mid-word on phones).
-  const parts = text.split(/(\s+)/);
+  const parts = normalizedText.split(/(\s+)/);
   const lengths = parts.map((part) => (split === "characters" ? Array.from(part).length : 1));
   const starts = lengths.map((_, index) => lengths.slice(0, index).reduce((sum, n) => sum + n, 0));
   const tokenState = animationState(animation.spec);

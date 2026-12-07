@@ -46,6 +46,7 @@ export type PublicHomepageData = {
     };
   };
   hasPassword?: boolean;
+  hasPin?: boolean;
   showCategories?: boolean;
   locked: boolean;
   collections: PublicHomepageCollection[];
@@ -82,9 +83,10 @@ export function PublicHomepage({ initialData }: { initialData: PublicHomepageDat
     setUnlocking(true);
     setError("");
     try {
-      const response = await fetch(`/api/public/homepages/${encodeURIComponent(data.slug)}?password=${encodeURIComponent(password)}`, { cache: "no-store" });
+      const response = await fetch("/api/public/homepages/" + encodeURIComponent(data.slug), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }), cache: "no-store" });
       const payload = await response.json();
-      if (!response.ok || payload?.data?.locked) throw new Error("Incorrect homepage password");
+      if (response.status === 429) throw new Error("Too many attempts. Try again in a minute.");
+      if (!response.ok || !payload?.data || payload.data.locked) throw new Error(data.hasPin ? "Incorrect homepage PIN" : "Incorrect homepage password");
       setData(payload.data);
       setPassword("");
     } catch (reason) {
@@ -101,12 +103,15 @@ export function PublicHomepage({ initialData }: { initialData: PublicHomepageDat
           <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-[#111] text-white"><LockKeyhole className="size-6" /></div>
           {data.logoUrl && <img src={data.logoUrl} alt="" className="mx-auto mt-6 h-12 max-w-32 object-contain" />}
           <h1 className="mt-6 text-2xl font-semibold uppercase tracking-[0.1em]">{data.brandName}</h1>
-          <p className="mt-3 text-sm text-[#666]">Enter the password to view this photographer homepage.</p>
+          <p className="mt-3 text-sm text-[#666]">Enter the {data.hasPin ? "PIN" : "password"} to view this photographer homepage.</p>
           <input
             type="password"
             value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            placeholder="Homepage password"
+            onChange={(event) => setPassword(data.hasPin ? event.target.value.replace(/[^0-9]/g, "") : event.target.value)}
+            inputMode={data.hasPin ? "numeric" : undefined}
+            autoComplete="off"
+            maxLength={data.hasPin ? 8 : 100}
+            placeholder={data.hasPin ? "Homepage PIN" : "Homepage password"}
             className="mt-8 h-12 w-full border px-4 text-sm outline-none focus:border-[#18b89f]"
             autoFocus
           />

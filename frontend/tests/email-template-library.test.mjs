@@ -9,7 +9,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { createEmailTemplateDraft, prepareEmailTemplateSave, savedEmailTemplates } = await import("../lib/email-template-library.ts");
+const { createEmailTemplateDraft, prepareEmailTemplateSave, savedEmailTemplates, filterSavedEmailTemplates, savedEmailTemplateLanguages, prepareCollectionShareTemplate } = await import("../lib/email-template-library.ts");
 
 test("new templates inherit the user's studio name and persist independently", () => {
   const draft = createEmailTemplateDraft();
@@ -63,4 +63,38 @@ test("invalid or non-persistable drafts cannot be saved", () => {
   draft.subject = "Hello";
   draft.image = "blob:temporary";
   assert.throws(() => prepareEmailTemplateSave(draft, "Studio", undefined, "id", "Today"), /Upload/);
+});
+
+test("collection share picker counts only owned templates by language and combines search with the selected language", () => {
+  const draft = createEmailTemplateDraft();
+  const templates = [
+    { ...draft, id: "en", name: "Wedding", language: "English", source: "user" },
+    { ...draft, id: "gr", name: "Wedding", language: "Greek", source: "user" },
+    { ...draft, id: "legacy", name: "Portrait", language: undefined, source: "user" },
+    { ...draft, id: "admin", name: "Wedding", language: "Greek", source: "admin" },
+  ];
+  assert.deepEqual(savedEmailTemplateLanguages(templates), [{ language: "All", count: 3 }, { language: "English", count: 2 }, { language: "Greek", count: 1 }]);
+  assert.deepEqual(filterSavedEmailTemplates(templates, "Greek", " wedding ").map(t => t.id), ["gr"]);
+  assert.deepEqual(filterSavedEmailTemplates(templates, "English", "").map(t => t.id), ["en", "legacy"]);
+  assert.deepEqual(filterSavedEmailTemplates(templates, "All", "wedding").map(t => t.id), ["en", "gr"]);
+  assert.deepEqual(filterSavedEmailTemplates([templates[3]], "All", ""), []);
+  assert.deepEqual(savedEmailTemplateLanguages([]), [{ language: "All", count: 0 }]);
+});
+
+test("share composer saves a fresh reusable template, keeping design but not recipients or current gallery link", () => {
+  const fields = { ...createEmailTemplateDraft(), id: "old", source: "user", name: " Wedding ", subject: " Photos ", title: "Gallery", studioName: "Brand", language: "Greek", category: "Reminder", buttonLink: "https://studio.example.com/wedding", image: "", showBranding: false, blockOrder: ["message", "branding"], recipient: "guest@example.com" };
+  const saved = prepareCollectionShareTemplate(fields, fields.buttonLink, "Fallback", "new-id", "Today");
+  assert.equal(saved.id, "new-id");
+  assert.equal(saved.name, "Wedding");
+  assert.equal(saved.subject, "Photos");
+  assert.equal(saved.studioName, "Brand");
+  assert.equal(saved.language, "Greek");
+  assert.equal(saved.category, "Reminder");
+  assert.equal(saved.buttonLink, "Collection URL");
+  assert.equal(saved.image, "");
+  assert.equal(saved.showBranding, false);
+  assert.deepEqual(saved.blockOrder, ["message", "branding"]);
+  assert.equal("recipient" in saved, false);
+  assert.equal(prepareCollectionShareTemplate({ ...fields, buttonLink: "https://example.com/contact", image: "https://example.com/hero.jpg" }, fields.buttonLink, "", "other", "Today").buttonLink, "https://example.com/contact");
+  assert.throws(() => prepareCollectionShareTemplate({ ...fields, buttonLink: "javascript:alert(1)" }, fields.buttonLink, "", "id", "Today"), /valid button link/);
 });

@@ -1,4 +1,4 @@
-import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class CreateHomepageSubdomainDto {
   @IsString()
@@ -10,6 +10,11 @@ export class CreateHomepageSubdomainDto {
   @MinLength(1)
   @MaxLength(63)
   slug: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(?:[0-9]{6,8})?$/, { message: "PIN must contain 6 to 8 digits" })
+  pin?: string;
 }
 
 export class UpdateHomepageSubdomainDto {
@@ -26,4 +31,9 @@ export class UpdateHomepageSubdomainDto {
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(?:[0-9]{6,8})?$/, { message: "PIN must contain 6 to 8 digits" })
+  pin?: string;
 }

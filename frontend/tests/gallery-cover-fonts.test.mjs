@@ -7,6 +7,8 @@ import {
   galleryFontSample,
   resolveGalleryFontFamily,
   resolveCoverFontFamily,
+  containsGreek,
+  normalizeCoverText,
 } from "../lib/gallery-fonts.ts";
 
 test("Greek cover font choices are available with actual Greek samples", () => {
@@ -45,4 +47,20 @@ test("every new Greek cover font uses its own loaded webfont variable before fal
   }
   assert.equal(resolveCoverFontFamily("Custom Greek", "Georgia, serif", true), '"Custom Greek", var(--font-greek-serif), Georgia, serif');
   assert.equal(resolveCoverFontFamily("", "Georgia, serif"), "Georgia, var(--font-greek-serif), serif");
+});
+
+test("Greek cover text prefers complete Greek-capable webfonts, including accents and extended Greek", () => {
+  const greek = "\u0393\u03ac\u03bc\u03bf\u03c2 \u03ba\u03b1\u03b9 \u1f08\u03b3\u03ac\u03c0\u03b7";
+  assert.equal(containsGreek(greek), true);
+  assert.equal(normalizeCoverText("\u03b1\u0301"), "\u03ac");
+  for (const name of ["Alegreya", "EB Garamond", "Inter", "Noto Serif", "GFS Didot", "GFS Neohellenic"]) {
+    const option = GALLERY_FONT_OPTIONS.find(f => f.name === name);
+    assert.ok(option.categories.includes("Greek"));
+    assert.ok(resolveCoverFontFamily(name, "Georgia, serif", false, greek).startsWith(option.family + ","));
+  }
+  assert.ok(resolveCoverFontFamily("Georgia", "Georgia, serif", false, greek).startsWith("var(--font-greek-serif),"));
+  assert.ok(resolveCoverFontFamily("Manrope", "Arial, sans-serif", false, greek).startsWith("var(--font-greek-sans),"));
+  assert.ok(resolveCoverFontFamily("Roboto", "Georgia, serif", false, greek).startsWith("var(--font-greek-sans),"));
+  assert.ok(resolveCoverFontFamily("Roboto", "Georgia, serif", false, "\u0393\u03ac\u03bc\u03bf\u03c2").startsWith("var(--font-cover-roboto),"));
+  assert.ok(resolveCoverFontFamily("Custom", "Georgia, serif", true, greek).startsWith('"Custom", var(--font-greek-serif)'));
 });

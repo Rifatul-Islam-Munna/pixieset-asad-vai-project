@@ -6664,7 +6664,7 @@ function PresetDesignPanel({
             <DialogContent className="max-h-[96dvh] overflow-y-auto rounded-none sm:max-w-[1180px]">
               <DialogHeader>
                 <DialogTitle>Change focal point</DialogTitle>
-                <DialogDescription>Drag the focal marker on the full photo. The public collection keeps this point in focus inside the full-width 16:9 cover.</DialogDescription>
+                <DialogDescription>Drag the focal marker on the full photo. The public collection keeps this point in focus across desktop and mobile cover sizes.</DialogDescription>
               </DialogHeader>
               <div className="flex max-h-[74dvh] w-full items-center justify-center overflow-hidden bg-black/95 p-2 sm:p-4">
                 <div className="relative w-fit max-w-full cursor-crosshair touch-none select-none" onPointerDown={updateFocalFromPointer} onPointerMove={updateFocalFromPointer}>
@@ -7221,8 +7221,8 @@ function CollectionDesignLivePreview({
           >
             <div
               className={cn(
-                "overflow-hidden",
-                isMobilePreview ? "h-[210px]" : "h-[260px]",
+                "cover-preview-container overflow-hidden aspect-video",
+                isMobilePreview ? "min-h-[300px]" : "min-h-[280px]",
               )}
             >
               <CoverPreview
@@ -7234,7 +7234,7 @@ function CollectionDesignLivePreview({
                 }}
                 image={coverImage ? imageSrc(coverImage) : undefined}
                 mediaType={coverMediaType}
-                className="min-h-full"
+                className="h-full min-h-0"
               />
             </div>
             <div className="flex items-center justify-between border-b border-black/10 px-3 py-2">

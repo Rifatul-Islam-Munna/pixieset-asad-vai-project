@@ -5,7 +5,7 @@ import {
   GALLERY_FONT_CATEGORIES,
   GALLERY_FONT_OPTIONS,
   galleryFontSample,
-  resolveGalleryFontFamily,
+  resolveCoverFontFamily,
   type GalleryFontCategory,
 } from "@/lib/gallery-fonts";
 import { cn } from "@/lib/utils";
@@ -48,7 +48,7 @@ export function CoverFontSelector({
     ? galleryFontSample("English")
     : galleryFontSample(filter);
   const availableBuiltIns = filter === "My Fonts" ? [] : GALLERY_FONT_OPTIONS.filter(
-    (font) => filter === "All" || font.categories.includes(filter),
+    (font) => filter === "All" || (font.categories.includes(filter) && (filter !== "Greek" || font.family.startsWith("var("))),
   );
   const availableUploaded = uploadedFonts.filter(
     (font) =>
@@ -62,7 +62,7 @@ export function CoverFontSelector({
     <div className="space-y-4">
       <p className="text-xs leading-5 text-[#666]">
         Choose a font just for the cover title, studio name, date and button. Greek,
-        Cyrillic, Arabic and your own uploaded fonts are supported. For Greek text, choose a Greek-compatible font below. Uploaded fonts must contain the characters you want to display.
+        Cyrillic, Arabic and your own uploaded fonts are supported. For Greek text, choose a Greek-compatible font below. Uploaded fonts must include Greek characters; bundled Greek fonts provide fallback support.
       </p>
       <div className="flex flex-wrap items-center justify-between gap-3 border bg-[#fafafa] p-3">
         <div className="min-w-0">
@@ -120,7 +120,7 @@ export function CoverFontSelector({
               className="block min-h-9 break-words text-xl leading-snug text-[#202326]"
               lang={filter === "Greek" ? "el" : filter === "Cyrillic" ? "ru" : filter === "Arabic" ? "ar" : undefined}
               dir={filter === "Arabic" ? "rtl" : "auto"}
-              style={{ fontFamily: resolveGalleryFontFamily(font.name, "sans-serif") }}
+              style={{ fontFamily: resolveCoverFontFamily(font.name, "sans-serif", false, sample) }}
             >
               {sample}
             </span>
@@ -146,7 +146,7 @@ export function CoverFontSelector({
             <span
               className="block min-h-9 break-words text-xl leading-snug text-[#202326]"
               dir={(font.data.category ?? "English") === "Arabic" ? "rtl" : "auto"}
-              style={{ fontFamily: resolveGalleryFontFamily(font.data.name, "serif", true) }}
+              style={{ fontFamily: resolveCoverFontFamily(font.data.name, "serif", true, filter === "All" || filter === "My Fonts" ? galleryFontSample(font.data.category ?? "English") : sample) }}
             >
               {filter === "All" || filter === "My Fonts"
                 ? galleryFontSample(font.data.category ?? "English")

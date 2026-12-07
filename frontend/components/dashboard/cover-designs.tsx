@@ -219,6 +219,7 @@ export function CoverPreview({
     design.coverFontName || design.customFontName,
     fallbackFontFamily,
     Boolean(design.coverFontName ? design.coverFontDataUrl : design.customFontDataUrl),
+    [design.coverTitle, design.coverSmallTitle, design.coverDate, design.coverButtonText, design.branding?.brandText, ...((design.customCoverTemplate?.elements ?? []).map((element) => element.text))].filter(Boolean).join(" "),
   );
   if (design.customCoverTemplate) {
     return (
@@ -238,6 +239,7 @@ export function CoverPreview({
         focalY={focalY}
         textColor={design.textColor}
         fontFamily={fontFamily}
+        visibility={{ title: design.showCoverTitle !== false, subtitle: design.showCoverSmallTitle !== false, date: design.showCoverDate !== false, button: design.showCoverButton !== false }}
         textColors={{
           subtitle: design.coverSmallTitleColor,
           title: design.coverTitleColor,
@@ -274,7 +276,7 @@ export function CoverPreview({
     return { fontSize: `clamp(${minimum}px, ${fluidCqw}cqw, ${requested}px)` };
   };
   const text = (
-    <div className={cn("flex flex-col gap-2", compact && "gap-1")}>
+    <div className={cn("cover-text-stack flex w-full min-w-0 flex-col gap-2", compact && "gap-1")}>
       {!compact && showSmall && (
         <AnimatedCoverText as="p" target="smallTitle" text={smallTitle} design={design} disabled={compact} className="uppercase tracking-[0.28em]" style={{ ...sized(design.coverSmallTitleFontSizePx, 12), color: smallTitleColor || undefined, fontFamily }} />
       )}
@@ -284,8 +286,10 @@ export function CoverPreview({
       {!compact && showDate && (
         <AnimatedCoverText as="p" target="date" text={date} design={design} disabled={compact} className="uppercase tracking-[0.22em]" style={{ ...sized(design.coverDateFontSizePx, 14), color: dateColor || undefined, fontFamily }} />
       )}
-      {!compact && showButton && (
-        <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="mt-4 inline-flex w-fit max-w-full border px-4 py-3 font-semibold uppercase tracking-[0.12em] sm:px-6 sm:tracking-[0.2em]" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
+      {!compact && showButton && design.cover !== "Side Button" && (
+        <div className="cover-button-row mt-2 w-full min-w-0">
+          <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="cover-action-label inline-block w-fit max-w-full border font-semibold uppercase" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
+        </div>
       )}
     </div>
   );
@@ -294,13 +298,13 @@ export function CoverPreview({
       <div className={cn("cover-preview-root relative h-full min-h-[62vh] overflow-hidden bg-[#222] text-white", compact && "min-h-0", className)}>
         <CoverMedia design={design} disabled={compact} src={src} mediaType={resolvedMediaType} className="h-full w-full object-cover" style={imageStyle} />
         <div className="absolute inset-0 bg-gradient-to-r from-black/38 via-black/10 to-black/20" />
-        <div className={cn("absolute left-5 top-[58%] max-w-[82%] -translate-y-1/2 sm:left-8 sm:max-w-[72%]", compact && "left-3 max-w-[68%]")}>
+        <div className={cn("absolute left-5 top-[58%] max-w-[82%] -translate-y-1/2 @[640px]:left-8 @[640px]:max-w-[72%]", compact && "left-3 max-w-[68%]")}>
           {!compact && showSmall && <AnimatedCoverText as="p" target="smallTitle" text={smallTitle} design={design} disabled={compact} className="mb-3 font-semibold uppercase tracking-[0.28em]" style={{ ...sized(design.coverSmallTitleFontSizePx, 12), color: smallTitleColor || undefined, fontFamily }} />}
           {showTitle && <AnimatedCoverText as="h3" target="title" text={sampleTitle} design={design} disabled={compact} className="break-words font-medium uppercase leading-[0.96] tracking-[0.04em]" style={{ ...sized(design.coverTitleFontSizePx, 60), color: titleColor || undefined, fontFamily }} />}
           {!compact && showDate && <AnimatedCoverText as="p" target="date" text={date} design={design} disabled={compact} className="mt-5 font-semibold uppercase tracking-[0.22em]" style={{ ...sized(design.coverDateFontSizePx, 14), color: dateColor || undefined, fontFamily }} />}
         </div>
         {!compact && showButton && (
-          <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="absolute bottom-5 right-5 inline-flex max-w-[calc(100%-2.5rem)] border border-white px-4 py-3 font-semibold uppercase tracking-[0.1em] sm:bottom-10 sm:right-8 sm:px-7 sm:tracking-[0.16em]" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
+          <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="cover-action-label absolute bottom-[7%] right-[5%] inline-block max-w-[90%] border border-white font-semibold uppercase" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
         )}
       </div>
     );
@@ -314,7 +318,7 @@ export function CoverPreview({
         <div className="absolute inset-x-0 bottom-0 h-[16%] bg-black/55" />
         <div className="absolute inset-x-[8%] top-[19%] border-t border-white/70" />
         <div className="absolute inset-x-[8%] bottom-[19%] border-t border-white/70" />
-        <div className={cn("absolute bottom-[23%] left-[8%] max-w-[78%] sm:left-[10%] sm:max-w-[62%]", compact && "bottom-3 left-3 max-w-[70%]")}>{text}</div>
+        <div className={cn("absolute bottom-[23%] left-[8%] max-w-[78%] @[640px]:left-[10%] @[640px]:max-w-[62%]", compact && "bottom-3 left-3 max-w-[70%]")}>{text}</div>
       </div>
     );
   }
@@ -325,7 +329,7 @@ export function CoverPreview({
         <CoverMedia design={design} disabled={compact} src={src} mediaType={resolvedMediaType} className="h-full w-full object-cover" style={imageStyle} />
         <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/10 to-transparent" />
         {design.cover === "Lower Split" && <div className="absolute bottom-0 left-0 right-0 h-[34%] bg-white/92" />}
-        <div className={cn("absolute bottom-5 left-5 max-w-[82%] sm:bottom-8 sm:left-8 sm:max-w-[64%]", design.cover === "Lower Split" && "text-[#222] [text-shadow:none]", compact && "bottom-3 left-3 max-w-[75%]")}>{text}</div>
+        <div className={cn("absolute bottom-5 left-5 max-w-[82%] @[640px]:bottom-8 @[640px]:left-8 @[640px]:max-w-[64%]", design.cover === "Lower Split" && "text-[#222] [text-shadow:none]", compact && "bottom-3 left-3 max-w-[75%]")}>{text}</div>
       </div>
     );
   }
@@ -336,9 +340,9 @@ export function CoverPreview({
         <CoverMedia design={design} disabled={compact} src={src} mediaType={resolvedMediaType} className="h-full w-full object-cover" style={imageStyle} />
         <div className="absolute inset-0 bg-black/24" />
         <div className={cn("absolute inset-6 border border-white/75", compact && "inset-2")} />
-        <div className={cn("absolute left-5 top-5 max-w-[82%] sm:left-8 sm:top-8 sm:max-w-[70%]", compact && "left-3 top-3 max-w-[74%]")}>{text}</div>
+        <div className={cn("absolute left-5 top-5 max-w-[82%] @[640px]:left-8 @[640px]:top-8 @[640px]:max-w-[70%]", compact && "left-3 top-3 max-w-[74%]")}>{text}</div>
         {design.cover === "Side Button" && !compact && showButton && (
-          <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="absolute bottom-5 right-5 max-w-[calc(100%-2.5rem)] border border-white px-4 py-3 font-semibold uppercase tracking-[0.1em] sm:bottom-8 sm:right-8 sm:px-6 sm:tracking-[0.18em]" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
+          <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="cover-action-label absolute bottom-[9%] right-[8%] inline-block max-w-[84%] border border-white font-semibold uppercase" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
         )}
       </div>
     );
@@ -363,13 +367,13 @@ export function CoverPreview({
         {design.cover === "Quiet Luxury" && <div className="absolute inset-x-[9%] bottom-[18%] border-t border-white/80" />}
         <div
           className={cn(
-            "absolute p-6",
-            design.cover === "Soft Center" && "left-1/2 top-1/2 max-w-[88%] -translate-x-1/2 -translate-y-1/2 text-center sm:max-w-[70%]",
-            design.cover === "Edge Title" && "bottom-5 left-5 max-w-[82%] sm:bottom-8 sm:left-8 sm:max-w-[64%]",
-            design.cover === "Fine Art" && "bottom-[16%] left-1/2 -translate-x-1/2 text-center",
-            design.cover === "Magazine" && "left-4 top-1/2 max-w-[48%] -translate-y-1/2 text-[#222] [text-shadow:none] sm:left-6 sm:max-w-[36%]",
-            design.cover === "Mono Frame" && "right-5 top-5 max-w-[70%] text-right sm:right-8 sm:top-8 sm:max-w-[52%]",
-            design.cover === "Quiet Luxury" && "bottom-[20%] left-[8%] max-w-[78%] sm:left-[10%] sm:max-w-[62%]",
+            "absolute min-w-0 max-w-[94%] p-[clamp(6px,3cqw,24px)]",
+            design.cover === "Soft Center" && "left-1/2 top-1/2 max-w-[88%] -translate-x-1/2 -translate-y-1/2 text-center @[640px]:max-w-[70%]",
+            design.cover === "Edge Title" && "bottom-5 left-5 max-w-[82%] @[640px]:bottom-8 @[640px]:left-8 @[640px]:max-w-[64%]",
+            design.cover === "Fine Art" && "bottom-[16%] left-1/2 w-[70%] -translate-x-1/2 text-center",
+            design.cover === "Magazine" && "left-4 top-1/2 max-w-[48%] -translate-y-1/2 text-[#222] [text-shadow:none] @[640px]:left-6 @[640px]:max-w-[36%]",
+            design.cover === "Mono Frame" && "right-5 top-5 max-w-[70%] text-right @[640px]:right-8 @[640px]:top-8 @[640px]:max-w-[52%]",
+            design.cover === "Quiet Luxury" && "bottom-[20%] left-[8%] max-w-[78%] @[640px]:left-[10%] @[640px]:max-w-[62%]",
             compact && "p-2",
           )}
         >
@@ -381,7 +385,7 @@ export function CoverPreview({
 
   if (design.cover === "Novel") {
     return (
-      <div className={cn("cover-preview-root relative grid h-full min-h-[62vh] grid-cols-1 bg-white text-[#222] sm:grid-cols-2", compact && "min-h-0", className)}>
+      <div className={cn("cover-preview-root relative grid h-full min-h-[62vh] grid-cols-1 bg-white text-[#222] @[640px]:grid-cols-2", compact && "min-h-0", className)}>
         <div className={cn("flex items-center justify-center p-4 text-center", compact && "p-2")}>{text}</div>
         <CoverMedia design={design} disabled={compact} src={src} mediaType={resolvedMediaType} style={imageStyle} className={cn("h-full w-full object-cover p-3", compact && "p-2")} />
       </div>
@@ -390,7 +394,7 @@ export function CoverPreview({
 
   if (design.cover === "Split" || design.cover === "Journal" || design.cover === "Editorial") {
     return (
-      <div className={cn("cover-preview-root relative grid h-full min-h-[62vh] grid-cols-1 bg-white text-[#222] sm:grid-cols-2", compact && "min-h-0", className)}>
+      <div className={cn("cover-preview-root relative grid h-full min-h-[62vh] grid-cols-1 bg-white text-[#222] @[640px]:grid-cols-2", compact && "min-h-0", className)}>
         <CoverMedia design={design} disabled={compact} src={src} mediaType={resolvedMediaType} className="h-full w-full object-cover" style={imageStyle} />
         <div className={cn("flex items-center p-6", design.cover === "Journal" ? "justify-start" : "justify-center text-center", compact && "p-2")}>{text}</div>
       </div>
@@ -419,7 +423,7 @@ export function CoverPreview({
             {showTitle && <AnimatedCoverText as="h3" target="title" text={sampleTitle} design={design} disabled={compact} className="break-words font-semibold uppercase tracking-[0.18em]" style={{ ...sized(design.coverTitleFontSizePx, 60), color: titleColor || undefined, fontFamily }} />}
             {!compact && showDate && <AnimatedCoverText as="p" target="date" text={date} design={design} disabled={compact} className="uppercase tracking-[0.22em]" style={{ ...sized(design.coverDateFontSizePx, 14), color: dateColor || undefined, fontFamily }} />}
             {!compact && showButton && (
-              <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="mt-3 inline-flex w-fit max-w-full border px-4 py-3 font-semibold uppercase tracking-[0.12em] sm:px-6 sm:tracking-[0.2em]" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
+              <AnimatedCoverText as="span" target="button" text={buttonText} design={design} disabled={compact} className="cover-action-label mt-2 inline-block w-fit max-w-full border font-semibold uppercase" style={{ ...sized(design.coverButtonFontSizePx, 12), color: buttonColor || undefined, borderColor: buttonColor || undefined, fontFamily }} />
             )}
           </div>
         </div>
@@ -438,13 +442,13 @@ export function CoverPreview({
       {design.cover === "Portal" && <div className="absolute inset-[13%] rounded-full border border-white/85" />}
       <div
         className={cn(
-          "absolute p-6",
-          ["Center", "Frame", "Outline", "Portal"].includes(design.cover) && "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-center",
-          ["Left", "Classic"].includes(design.cover) && "bottom-5 left-5 max-w-[82%] text-left sm:bottom-8 sm:left-8 sm:max-w-none",
-          ["Vintage", "Gallery"].includes(design.cover) && "bottom-5 left-1/2 max-w-[88%] -translate-x-1/2 text-center text-[#222] sm:bottom-8 sm:max-w-none",
-          design.cover === "Divider" && "bottom-5 left-5 max-w-[82%] text-left sm:bottom-8 sm:left-8 sm:max-w-none",
-          design.cover === "Banner" && "bottom-[18%] left-1/2 -translate-x-1/2 translate-y-1/2 text-center text-[#222]",
-          design.cover === "Maison" && "right-5 top-5 max-w-[82%] text-right sm:right-8 sm:top-8 sm:max-w-none",
+          "absolute min-w-0 max-w-[94%] p-[clamp(6px,3cqw,24px)]",
+          ["Center", "Frame", "Outline", "Portal"].includes(design.cover) && "left-1/2 top-1/2 w-[80%] -translate-x-1/2 -translate-y-1/2 text-center",
+          ["Left", "Classic"].includes(design.cover) && "bottom-5 left-5 max-w-[82%] text-left @[640px]:bottom-8 @[640px]:left-8 @[640px]:max-w-none",
+          ["Vintage", "Gallery"].includes(design.cover) && "bottom-5 left-1/2 max-w-[88%] -translate-x-1/2 text-center text-[#222] @[640px]:bottom-8 @[640px]:max-w-none",
+          design.cover === "Divider" && "bottom-5 left-5 max-w-[82%] text-left @[640px]:bottom-8 @[640px]:left-8 @[640px]:max-w-none",
+          design.cover === "Banner" && "bottom-[18%] left-1/2 w-[88%] -translate-x-1/2 translate-y-1/2 text-center text-[#222]",
+          design.cover === "Maison" && "right-5 top-5 max-w-[82%] text-right @[640px]:right-8 @[640px]:top-8 @[640px]:max-w-none",
           !["Vintage", "Gallery", "Banner"].includes(design.cover) && "[text-shadow:0_2px_14px_rgba(0,0,0,0.55)]",
           compact && "p-3"
         )}
@@ -473,6 +477,7 @@ function CustomCoverPreview({
   textColor,
   textColors,
   title,
+  visibility,
 }: {
   branding?: Partial<BrandSettings>;
   animationDesign: CoverAnimationDesign;
@@ -491,13 +496,14 @@ function CustomCoverPreview({
   subtitle?: string;
   template: CustomCoverTemplate;
   title?: string;
+  visibility?: Partial<Record<"title" | "subtitle" | "date" | "button", boolean>>;
 }) {
   const src = image || template.backgroundImage || coverOptions[0][1];
   const textMap = {
-    title: title || "Gallery Title",
-    subtitle: subtitle || branding?.brandText || "Studio",
-    date: date || "June 14, 2026",
-    button: buttonText || "View Gallery",
+    title: title || "",
+    subtitle: subtitle || branding?.brandText || "",
+    date: date || "",
+    button: buttonText || "",
     brandText: branding?.brandText || template.elements.find((item) => item.type === "brandText")?.text || "Brand",
     logo: "",
     line: "",
@@ -519,6 +525,7 @@ function CustomCoverPreview({
         />
       )}
       {template.elements.map((element) => {
+        if (visibility?.[element.type as keyof NonNullable<typeof visibility>] === false) return null;
         const customFontSize =
           element.type === "title" || element.type === "subtitle" || element.type === "date" || element.type === "button"
             ? fontSizes?.[element.type]
@@ -564,25 +571,26 @@ function CustomCoverPreview({
           );
         }
         const requested = Math.max(1, customFontSize ?? element.fontSize);
+        const isButton = element.type === "button";
         const minimum = Math.min(requested, element.type === "title" ? 16 : 9);
         const fluidTarget = Math.min(requested, element.type === "title" ? 88 : 28);
         return (
           <span
             key={element.id}
-            className="absolute block min-w-0"
-            style={{ ...common, fontSize: `clamp(${minimum}px, ${(fluidTarget / 7.68).toFixed(3)}cqw, ${requested}px)` }}
+            data-cover-fit-box="true"
+            className={cn("absolute flex min-w-0 items-center", isButton && "cover-custom-action border")}
+            style={{ ...common, ...(isButton ? { borderColor: elementTextColor || textColor || element.color, left: "clamp(" + element.width / 2 + "%, " + element.x + "%, " + (100 - element.width / 2) + "%)", top: "clamp(" + element.height / 2 + "%, " + element.y + "%, " + (100 - element.height / 2) + "%)" } : {}), fontSize: `clamp(${minimum}px, ${(fluidTarget / 7.68).toFixed(3)}cqw, ${requested}px)` }}
           >
             <AnimatedCoverText
               as="span"
               target={animationTarget}
-              text={textMap[element.type]}
+              text={textMap[element.type] || element.text || (element.type === "button" ? "View Gallery" : element.type === "title" ? "Gallery Title" : "")}
               design={animationDesign}
               disabled={compact}
-              className={cn("flex h-full w-full min-w-0 items-center overflow-hidden break-words leading-tight", element.type === "button" && "justify-center border px-2 font-semibold uppercase tracking-[0.12em]")}
+              className={cn("block w-full min-w-0 break-words leading-tight", isButton && "cover-custom-action-text font-semibold uppercase")}
               style={{
-                textAlign: element.align ?? "center",
-                justifyContent: element.align === "left" ? "flex-start" : element.align === "right" ? "flex-end" : "center",
-                borderColor: elementTextColor || textColor || element.color,
+                textAlign: isButton ? "center" : element.align ?? "center",
+                fontFamily,
               }}
             />
           </span>

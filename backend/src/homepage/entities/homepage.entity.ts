@@ -24,6 +24,7 @@ export type HomepageSubdomain = {
   name: string;
   slug: string;
   enabled: boolean;
+  pinHash?: string;
   createdAt?: Date;
 };
 
@@ -53,6 +54,7 @@ export class Homepage {
       name: { type: String, required: true, trim: true, maxlength: 100 },
       slug: { type: String, required: true, trim: true, lowercase: true, maxlength: 63 },
       enabled: { type: Boolean, default: true },
+      pinHash: { type: String },
       createdAt: { type: Date, default: Date.now },
     }],
     default: [],
@@ -61,6 +63,9 @@ export class Homepage {
 
   @Prop()
   passwordHash?: string;
+
+  @Prop()
+  mainPinHash?: string;
 
   @Prop({ trim: true })
   brandName?: string;

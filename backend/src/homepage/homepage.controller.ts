@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Param, Patch, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { UnlockHomepageDto } from './dto/unlock-homepage.dto';
 import { AuthGuard, type ExpressRequest } from 'src/lib/auth.guard';
 import { UpdateHomepageDto } from './dto/update-homepage.dto';
 import { CreateHomepageSubdomainDto, UpdateHomepageSubdomainDto } from './dto/homepage-subdomain.dto';
@@ -45,11 +47,20 @@ export class PublicHomepageController {
   constructor(private readonly homepageService: HomepageService) {}
 
   @Get(':slug')
-  async findOne(
-    @Param('slug') slug: string,
-    @Query('password') password?: string,
-  ) {
-    const data = await this.homepageService.getPublic(slug, password);
+  @Header('Cache-Control', 'private, no-store')
+  async findOne(@Param('slug') slug: string, @Headers('x-homepage-access') accessToken?: string) {
+    const data = await this.homepageService.getPublic(slug, accessToken);
+    return { data };
+  }
+
+  @Post(':slug/unlock')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
+  async unlock(@Param('slug') slug: string, @Body() dto: UnlockHomepageDto) {
+    const data = await this.homepageService.getPublic(slug, undefined, dto.password);
+    if (data.locked) throw new UnauthorizedException('Incorrect homepage PIN or password');
     return { data };
   }
 }

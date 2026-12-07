@@ -25,6 +25,8 @@ export type HomepageSite = {
   slug: string;
   enabled: boolean;
   isMain: boolean;
+  hasPassword: boolean;
+  hasPin: boolean;
 };
 
 export type HomepageRecord = {
@@ -68,7 +70,7 @@ export function useHomepageSettings() {
 
   const update = useMutation({
     mutationFn: async (payload: HomepageUpdatePayload) => {
-      const [data, error] = await PatchRequestAxios<HomepageResponse>("/homepages/me", payload as any);
+      const [data, error] = await PatchRequestAxios<HomepageResponse>("/homepages/me", payload);
       if (error) throw new Error(error.message);
       return data;
     },
@@ -76,7 +78,7 @@ export function useHomepageSettings() {
   });
 
   const createSubdomain = useMutation({
-    mutationFn: async (payload: { name: string; slug: string }) => {
+    mutationFn: async (payload: { name: string; slug: string; pin?: string }) => {
       const [data, error] = await PostRequestAxios<HomepageResponse>("/homepages/me/subdomains", payload);
       if (error) throw new Error(error.message);
       return data;
@@ -85,7 +87,7 @@ export function useHomepageSettings() {
   });
 
   const updateSubdomain = useMutation({
-    mutationFn: async ({ siteId, ...payload }: { siteId: string; name?: string; slug?: string; enabled?: boolean }) => {
+    mutationFn: async ({ siteId, ...payload }: { siteId: string; name?: string; slug?: string; enabled?: boolean; pin?: string }) => {
       const [data, error] = await PatchRequestAxios<HomepageResponse>(`/homepages/me/subdomains/${encodeURIComponent(siteId)}`, payload);
       if (error) throw new Error(error.message);
       return data;

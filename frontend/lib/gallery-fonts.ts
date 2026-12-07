@@ -20,6 +20,9 @@ export const GALLERY_FONT_OPTIONS: GalleryFontOption[] = [
   { name: "Manrope", family: "var(--font-sans)", categories: ["English", "Greek", "Deutsch"] },
   { name: "Noto Sans", family: "var(--font-greek-sans)", categories: ["English", "Greek", "Cyrillic", "Deutsch"] },
   { name: "Noto Serif", family: "var(--font-greek-serif)", categories: ["English", "Greek", "Cyrillic", "Deutsch"] },
+  { name: "Alegreya", family: "var(--font-cover-alegreya)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
+  { name: "EB Garamond", family: "var(--font-cover-garamond)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
+  { name: "Inter", family: "var(--font-cover-inter)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
   { name: "GFS Didot", family: "var(--font-cover-didot)", categories: ["Greek", "English"] },
   { name: "GFS Neohellenic", family: "var(--font-cover-neohellenic)", categories: ["Greek", "English"] },
   { name: "Fira Sans", family: "var(--font-cover-fira)", categories: ["Greek", "English", "Cyrillic", "Deutsch"] },
@@ -46,10 +49,29 @@ export function galleryFontSample(category: GalleryFontCategory | "All") {
   return category === "All" ? GALLERY_FONT_SAMPLES.English : GALLERY_FONT_SAMPLES[category];
 }
 
-/** Always prioritize the chosen cover font. The Greek fallback is a loaded webfont,
- * not a platform-dependent font, and is used only for missing glyphs. */
-export function resolveCoverFontFamily(name: string | undefined, fallback: string, uploaded = false) {
+export function containsGreek(value: string) {
+  return /[\u0370-\u03ff\u1f00-\u1fff]/u.test(value);
+}
+
+/** Normalize decomposed accented Greek before shaping or measuring. */
+export function normalizeCoverText(value: string) {
+  return value.normalize("NFC");
+}
+
+/** Greek uses a deterministic bundled face rather than mixing OS-dependent glyphs. */
+export function resolveCoverFontFamily(name: string | undefined, fallback: string, uploaded = false, text = "") {
   const greekFallback = fallback.includes("sans-serif") ? "var(--font-greek-sans)" : "var(--font-greek-serif)";
+  if (containsGreek(text)) {
+    const option = GALLERY_FONT_OPTIONS.find((font) => font.name === name);
+    const hasExtendedGreek = /[\u1f00-\u1fff]/u.test(normalizeCoverText(text));
+    if (uploaded && name?.trim()) return resolveGalleryFontFamily(name, greekFallback + ", " + fallback, true);
+    const extendedFallback = hasExtendedGreek && ["Manrope", "Roboto"].includes(name || "");
+    const resolvedGreekFallback = extendedFallback ? "var(--font-greek-sans)" : greekFallback;
+    if (option?.categories.includes("Greek") && option.family.startsWith("var(") && !extendedFallback) {
+      return option.family + ", " + greekFallback + ", " + fallback;
+    }
+    return resolvedGreekFallback + ", " + fallback;
+  }
   if (!name?.trim()) {
     const generic = /(?:^|,\s*)(sans-serif|serif|monospace)\s*$/i.exec(fallback);
     return generic ? fallback.slice(0, generic.index).trimEnd() + (generic.index > 0 ? ", " : "") + greekFallback + ", " + generic[1] : fallback + ", " + greekFallback;

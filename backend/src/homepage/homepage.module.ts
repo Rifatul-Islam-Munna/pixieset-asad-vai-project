@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { Collection, CollectionSchema } from 'src/collections/entities/collection.entity';
 import { CollectionImage, CollectionImageSchema } from 'src/collections/entities/collection-image.entity';
 import { DashboardSetting, DashboardSettingSchema } from 'src/settings/entities/dashboard-setting.entity';
@@ -14,6 +15,7 @@ import { ImagorService } from 'src/lib/imagor.service';
 
 @Module({
   imports: [
+    ThrottlerModule.forRoot([{ ttl: 60000, limit: 60 }]),
     MongooseModule.forFeature([
       { name: Homepage.name, schema: HomepageSchema },
       { name: User.name, schema: UserSchema },

@@ -33,6 +33,7 @@ import { updateHomeCms, uploadHomeCmsFile } from "@/actions/admin";
 import { AdminResourceShell } from "./admin-resource-shell";
 import type { CustomCoverElement, CustomCoverTemplate, HomeCmsData } from "@/lib/home-cms";
 import { cn } from "@/lib/utils";
+import { containsGreek, resolveCoverFontFamily, normalizeCoverText } from "@/lib/gallery-fonts";
 
 type ElementType = CustomCoverElement["type"];
 type DragState = { id: string; offsetX: number; offsetY: number } | null;
@@ -289,7 +290,7 @@ export function AdminCoverTemplateEditorPage({ initialCms, template }: { initial
           <div className="rounded-sm bg-[#e9e9e6] p-3 sm:p-6">
             <div
               ref={canvasRef}
-              className="relative mx-auto aspect-[1.55] w-full max-w-[1180px] select-none overflow-hidden bg-[#111] text-white shadow-[0_30px_80px_rgba(0,0,0,0.2)]"
+              className="cover-preview-root relative mx-auto aspect-[1.55] w-full max-w-[1180px] select-none overflow-hidden bg-[#111] text-white shadow-[0_30px_80px_rgba(0,0,0,0.2)]"
               onPointerMove={moveDrag}
               onPointerUp={() => setDrag(null)}
               onPointerCancel={() => setDrag(null)}
@@ -412,17 +413,18 @@ function CoverEditorElement({ element, selected, logoUrl, lineOpacity, onPointer
   return (
     <button
       type="button"
-      className={cn("absolute flex cursor-grab items-center leading-tight active:cursor-grabbing", element.type === "button" && "justify-center border px-3 font-semibold uppercase tracking-[0.18em]", selectionClass)}
+      className={cn("absolute flex min-w-0 cursor-grab items-center break-words leading-tight active:cursor-grabbing", element.type === "button" && "cover-custom-action justify-center border font-semibold uppercase", selectionClass)}
       style={{
         ...style,
-        fontSize: element.fontSize,
-        textAlign: element.align ?? "center",
-        justifyContent: element.align === "left" ? "flex-start" : element.align === "right" ? "flex-end" : "center",
+        fontSize: "clamp(4px, " + (element.fontSize / 7.68) + "cqw, " + element.fontSize + "px)",
+        fontFamily: resolveCoverFontFamily(undefined, "Georgia, serif", false, element.text || ""),
+        textAlign: element.type === "button" ? "center" : element.align ?? "center",
+        justifyContent: element.type === "button" ? "center" : element.align === "left" ? "flex-start" : element.align === "right" ? "flex-end" : "center",
         borderColor: element.color,
       }}
       onPointerDown={onPointerDown}
     >
-      {element.text || element.type}
+      <span lang={containsGreek(element.text || "") ? "el" : undefined} className={cn("block w-full min-w-0 break-words", element.type === "button" && "cover-custom-action-text")}>{normalizeCoverText(element.text || element.type)}</span>
     </button>
   );
 }

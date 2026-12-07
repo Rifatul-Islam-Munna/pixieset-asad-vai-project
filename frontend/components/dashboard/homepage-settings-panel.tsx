@@ -2,7 +2,7 @@
 
 import { confirmAction } from "@/lib/app-dialog";
 import { homepageSubdomainError, suggestHomepageSubdomain } from "@/lib/homepage-subdomain";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Check,
   Copy,
@@ -13,7 +13,7 @@ import {
   MapPin,
   Phone,
   Plus,
-  RefreshCw,
+  LockKeyhole,
   Save,
   Trash2,
   UploadCloud,
@@ -28,6 +28,10 @@ import {
   type HomepageVisibility,
   useHomepageSettings,
 } from "@/api-hooks/use-homepage";
+
+const subscribeOrigin = () => () => undefined;
+const browserOrigin = () => window.location.origin;
+const serverOrigin = () => "";
 
 const defaultVisibility: HomepageVisibility = {
   biography: true,
@@ -63,25 +67,26 @@ export function HomepageSettingsPanel() {
     [collectionsQuery.data],
   );
   const [form, setForm] = useState(emptyForm);
-  const [password, setPassword] = useState("");
-  const [passwordDirty, setPasswordDirty] = useState(false);
-  const [origin, setOrigin] = useState("");
+  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({});
+  const origin = useSyncExternalStore(subscribeOrigin, browserOrigin, serverOrigin);
   const [copied, setCopied] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
   const [siteDrafts, setSiteDrafts] = useState<Record<string, Pick<HomepageSite, "name" | "slug">>>({});
   const [newSite, setNewSite] = useState({ name: "", slug: "" });
+  const [newSitePin, setNewSitePin] = useState("");
   const [customSlug, setCustomSlug] = useState(false);
   const [siteError, setSiteError] = useState("");
   const newSlugError = homepageSubdomainError(newSite.slug.trim(), (record?.sites ?? []).map((site) => site.slug));
-  const creatingAllowed = Boolean(newSite.name.trim() && !newSlugError);
+  const newPinError = newSitePin && !/^[0-9]{6,8}$/.test(newSitePin) ? "PIN must contain 6 to 8 digits." : "";
+  const creatingAllowed = Boolean(newSite.name.trim() && !newSlugError && !newPinError);
   const updateNewSiteName = (name: string) => {
     setSiteError("");
     setNewSite((current) => ({ name, slug: customSlug ? current.slug : suggestHomepageSubdomain(name) }));
   };
 
-  useEffect(() => setOrigin(window.location.origin), []);
   useEffect(() => {
     if (!record) return;
+    const timer = window.setTimeout(() => {
     setSiteDrafts(Object.fromEntries((record.sites ?? []).map((site) => [site.id, { name: site.name, slug: site.slug }])));
     setForm({
       enabled: record.enabled,
@@ -98,12 +103,11 @@ export function HomepageSettingsPanel() {
       showCategories: record.showCategories !== false,
       featuredCollectionIds: Array.isArray(record.featuredCollectionIds) ? record.featuredCollectionIds : [],
     });
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [record]);
 
-  const publicUrl = useMemo(
-    () => record?.slug ? homepageUrl(origin, record.slug) : "Generating your unique URL...",
-    [origin, record?.slug],
-  );
+  const publicUrl = record?.slug ? homepageUrl(origin, record.slug) : "Generating your unique URL...";
   const subdomainLimit = Math.max(0, Number(record?.subdomainLimit ?? 1));
   const subdomainsUsed = Number(record?.subdomainsUsed ?? record?.sites?.length ?? 1);
   const canCreateSubdomain = subdomainLimit === 0 || subdomainsUsed < subdomainLimit;
@@ -112,12 +116,9 @@ export function HomepageSettingsPanel() {
     update.mutate(
       {
         ...form,
-        ...(passwordDirty ? { password } : {}),
       },
       {
         onSuccess: () => {
-          setPassword("");
-          setPasswordDirty(false);
           toast.success("Homepage saved");
         },
         onError: (error) => toast.error(error.message),
@@ -130,16 +131,17 @@ export function HomepageSettingsPanel() {
     const slug = newSite.slug.trim().toLowerCase();
     if (!canCreateSubdomain || createSubdomain.isPending) return;
     const error = !name ? "Enter a site name." : homepageSubdomainError(slug, (record?.sites ?? []).map((site) => site.slug));
-    if (error) { setSiteError(error); return; }
+    if (error || newPinError) { setSiteError(error || newPinError); return; }
     setSiteError("");
     createSubdomain.mutate(
-      { name, slug },
+      { name, slug, ...(newSitePin ? { pin: newSitePin } : {}) },
       {
         onSuccess: () => {
           setNewSite({ name: "", slug: "" });
+          setNewSitePin("");
           setCustomSlug(false);
           setSiteError("");
-          toast.success("Subdomain created. Open it from your public sites.");
+          toast.success(newSitePin ? "PIN-protected subdomain created" : "Public subdomain created");
         },
         onError: (error) => { setSiteError(error.message); toast.error(error.message); },
       },
@@ -179,10 +181,18 @@ export function HomepageSettingsPanel() {
     window.setTimeout(() => setCopied(false), 1600);
   };
 
-  const generatePassword = () => {
-    const value = Math.random().toString(36).slice(2, 10).toUpperCase();
-    setPassword(value);
-    setPasswordDirty(true);
+  const saveSitePin = async (site: HomepageSite, remove = false) => {
+    if (updateSubdomain.isPending) return;
+    const pin = remove ? "" : pinDrafts[site.id] ?? "";
+    if (!remove && !/^[0-9]{6,8}$/.test(pin)) { toast.error("Enter a PIN with 6 to 8 digits"); return; }
+    if (remove && !(await confirmAction("Remove homepage protection for " + site.slug + "? Anyone will be able to view its homepage."))) return;
+    updateSubdomain.mutate({ siteId: site.id, pin }, {
+      onSuccess: () => {
+        setPinDrafts((current) => ({ ...current, [site.id]: "" }));
+        toast.success(remove ? "Homepage protection removed" : "Homepage PIN saved");
+      },
+      onError: (error) => toast.error(error.message),
+    });
   };
 
   const uploadLogo = async (file?: File) => {
@@ -328,6 +338,20 @@ export function HomepageSettingsPanel() {
                         <input value={draft.slug} onChange={(event) => setSiteDrafts((current) => ({ ...current, [site.id]: { ...draft, slug: event.target.value.toLowerCase() } }))} className="h-11 border border-[#E8E5E1] px-3 text-sm outline-none focus:border-[#6F57D9]" />
                       </label>
                     </div>
+                    <div className="mt-4 rounded-lg border border-[#E8E5E1] bg-[#FAFAF8] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-sm font-semibold"><LockKeyhole className="size-4 text-[#6F57D9]" />Homepage PIN (optional)</span>
+                        <span className={"text-xs font-semibold " + (site.hasPassword ? "text-emerald-700" : "text-[#667085]")}>{site.hasPin ? "PIN protected" : site.hasPassword ? "Password protected (legacy)" : "Public - no PIN"}</span>
+                      </div>
+                      <PlanFeatureLock feature="passwordProtection" label="PIN Protection" compact>
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} aria-label={"PIN for " + site.slug} value={pinDrafts[site.id] ?? ""} onChange={(event) => setPinDrafts((current) => ({ ...current, [site.id]: event.target.value.replace(/[^0-9]/g, "").slice(0, 8) }))} placeholder={site.hasPassword ? "Enter a new PIN" : "Enter a 6-8 digit PIN"} className="h-10 min-w-0 flex-1 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6F57D9]" />
+                          <button type="button" onClick={() => void saveSitePin(site)} disabled={updateSubdomain.isPending || !/^[0-9]{6,8}$/.test(pinDrafts[site.id] ?? "")} className="h-10 rounded-md bg-[#6337d8] px-3 text-xs font-semibold text-white disabled:opacity-50">{site.hasPassword ? "Change PIN" : "Set PIN"}</button>
+                        </div>
+                      </PlanFeatureLock>
+                      {site.hasPassword && <button type="button" disabled={updateSubdomain.isPending} onClick={() => void saveSitePin(site, true)} className="mt-2 text-xs font-semibold text-red-600 disabled:opacity-50">Remove protection</button>}
+                      <p className="mt-2 text-xs text-[#667085]">Visitors must enter the PIN before viewing this homepage. Other subdomains are unaffected.</p>
+                    </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                       <a href={homepageUrl(origin, site.slug)} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#6337d8] hover:underline">
                         <span className="break-all">{homepageUrl(origin, site.slug)}</span><ExternalLink className="size-3.5 shrink-0" />
@@ -354,6 +378,13 @@ export function HomepageSettingsPanel() {
                 <label className="grid gap-1.5 text-xs font-semibold">Subdomain
                   <input value={newSite.slug} onChange={(event) => { setCustomSlug(true); setSiteError(""); setNewSite((current) => ({ ...current, slug: event.target.value.toLowerCase().trim() })); }} maxLength={63} placeholder="wedding-photography" disabled={!canCreateSubdomain || createSubdomain.isPending} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
                 </label>
+                <PlanFeatureLock feature="passwordProtection" label="PIN Protection" compact>
+                  <label className="grid gap-1.5 text-xs font-semibold">Homepage PIN (optional)
+                    <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={newSitePin} onChange={(event) => { setSiteError(""); setNewSitePin(event.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }} placeholder="Leave blank for a public homepage" disabled={!canCreateSubdomain || createSubdomain.isPending} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
+                    <span className="text-[11px] font-normal text-[#667085]">Set a 6-8 digit PIN now or leave blank. You can change or remove it later.</span>
+                  </label>
+                </PlanFeatureLock>
+                {newPinError && <p role="alert" className="text-xs text-red-600">{newPinError}</p>}
                 {newSite.slug && <p className="break-all rounded-md bg-white p-3 text-xs text-[#6337d8]"><span className="mb-1 block font-semibold text-[#667085]">Your new address</span>{homepageUrl(origin, newSite.slug)}</p>}
                 {(siteError || (newSite.slug && newSlugError)) && <p role="alert" className="text-xs text-red-600">{siteError || newSlugError}</p>}
               </div>
@@ -365,25 +396,6 @@ export function HomepageSettingsPanel() {
             </form>
             <HelpText>Subdomain limits come from the account plan. You can rename a subdomain anytime; gallery assignments use stable IDs so renaming does not move or lose galleries.</HelpText>
           </Section>
-
-          <PlanFeatureLock feature="passwordProtection" label="Password Protection">
-            <Section title="Homepage Password">
-              <div className="flex min-h-14 items-center gap-3 border px-4">
-                <input
-                  type="text"
-                  value={password}
-                  onChange={(event) => { setPassword(event.target.value); setPasswordDirty(true); }}
-                  placeholder={record?.hasPassword && !passwordDirty ? "Password is set" : "Add a password"}
-                  className="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none"
-                />
-                <button type="button" onClick={generatePassword} className="inline-flex items-center gap-2 text-sm font-bold text-[#6F57D9]"><RefreshCw className="size-4" />Generate</button>
-                {record?.hasPassword && (
-                  <button type="button" onClick={() => { setPassword(""); setPasswordDirty(true); }} className="text-xs font-bold text-red-600">Remove</button>
-                )}
-              </div>
-              <HelpText>Leave unchanged to keep the current password. Remove clears homepage protection.</HelpText>
-            </Section>
-          </PlanFeatureLock>
 
           <Section title="Homepage Identity">
             <Field label="Studio / Brand Name" value={form.brandName} onChange={(brandName) => setForm((current) => ({ ...current, brandName }))} />

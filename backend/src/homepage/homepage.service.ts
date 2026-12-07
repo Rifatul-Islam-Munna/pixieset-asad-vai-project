@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'crypto';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Collection, CollectionDocument } from 'src/collections/entities/collection.entity';
@@ -11,6 +11,7 @@ import { Plan, PlanDocument } from 'src/admin/entities/plan.entity';
 import { UpdateHomepageDto } from './dto/update-homepage.dto';
 import { CreateHomepageSubdomainDto, UpdateHomepageSubdomainDto } from './dto/homepage-subdomain.dto';
 import { Homepage, HomepageDocument } from './entities/homepage.entity';
+import { hashHomepagePin, HOMEPAGE_PIN_PATTERN, homepageCredential, issueHomepageAccess, verifyHomepageAccess, verifyHomepageCredential, HomepageAttemptLimiter } from './homepage-pin';
 import {
   ImagorService,
   type ImagorWatermark,
@@ -18,6 +19,7 @@ import {
 
 @Injectable()
 export class HomepageService {
+  private readonly pinAttempts = new HomepageAttemptLimiter();
   constructor(
     @InjectModel(Homepage.name)
     private readonly homepageModel: Model<HomepageDocument>,
@@ -67,6 +69,7 @@ export class HomepageService {
     if (!name) throw new BadRequestException('Subdomain name is required');
     const slug = this.normalizeSubdomainSlug(dto.slug);
     await this.ensureSubdomainAvailable(slug, userId);
+    const pinHash = await this.prepareSitePin(userId, dto.pin) ?? '';
 
     homepage.subdomains = [
       ...(homepage.subdomains ?? []),
@@ -75,6 +78,7 @@ export class HomepageService {
         name: name.slice(0, 100),
         slug,
         enabled: true,
+        pinHash,
         createdAt: new Date(),
       },
     ];
@@ -85,7 +89,17 @@ export class HomepageService {
 
   async updateSubdomain(userId: string, siteId: string, dto: UpdateHomepageSubdomainDto) {
     const homepage = await this.getOrCreate(userId);
+    const pinHash = await this.prepareSitePin(userId, dto.pin);
+    // PIN-only edits target one field atomically instead of replacing all subdomains.
+    if (pinHash !== undefined && dto.name === undefined && dto.slug === undefined && dto.enabled === undefined) {
+      const query = siteId === 'main' ? { userId } : { userId, 'subdomains.id': siteId };
+      const path = siteId === 'main' ? 'mainPinHash' : 'subdomains.$.pinHash';
+      const updated = await this.homepageModel.findOneAndUpdate(query, { $set: { [path]: pinHash } }, { returnDocument: 'after' });
+      if (!updated) throw new NotFoundException('Subdomain not found');
+      return this.privatePayload(updated);
+    }
     if (siteId === 'main') {
+      if (pinHash !== undefined) homepage.mainPinHash = pinHash;
       if (dto.slug !== undefined) {
         const slug = this.normalizeSubdomainSlug(dto.slug);
         await this.ensureSubdomainAvailable(slug, userId, 'main');
@@ -116,10 +130,20 @@ export class HomepageService {
       current.name = name.slice(0, 100);
     }
     if (dto.enabled !== undefined) current.enabled = Boolean(dto.enabled);
+    if (pinHash !== undefined) current.pinHash = pinHash;
     homepage.subdomains = sites;
     homepage.markModified('subdomains');
     await homepage.save();
     return this.privatePayload(homepage);
+  }
+
+  private async prepareSitePin(userId: string, pin?: string): Promise<string | undefined> {
+    if (pin === undefined) return undefined;
+    if (typeof pin !== 'string' || (pin !== '' && !HOMEPAGE_PIN_PATTERN.test(pin))) throw new BadRequestException('PIN must contain 6 to 8 digits');
+    if (!pin) return '';
+    const owner = await this.userModel.findById(userId).select('planFeatures').lean();
+    if (!owner?.planFeatures?.passwordProtection) throw new ConflictException('Current plan does not allow Password Protection.');
+    return hashHomepagePin(pin);
   }
 
   async deleteSubdomain(userId: string, siteId: string) {
@@ -199,7 +223,7 @@ export class HomepageService {
     return this.privatePayload(homepage);
   }
 
-  async getPublic(slug: string, password?: string) {
+  async getPublic(slug: string, accessToken?: string, password?: string) {
     const requestedSlug = String(slug ?? '').trim().toLowerCase();
     const homepage = await this.homepageModel.findOne({
       enabled: true,
@@ -212,8 +236,20 @@ export class HomepageService {
     const site = this.siteForSlug(homepage, requestedSlug);
     if (!site || site.enabled === false) throw new NotFoundException('Homepage not found');
 
-    const isLocked = Boolean(homepage.passwordHash);
-    const passwordValid = !isLocked || this.hashPassword(homepage.userId, password ?? '') === homepage.passwordHash;
+    const credential = homepageCredential(site.pinHash, homepage.passwordHash);
+    const scope = String(homepage.userId) + ':' + site.id + ':' + site.slug;
+    if (credential.hash && password !== undefined && !this.pinAttempts.allow(scope)) {
+      throw new HttpException('Too many attempts. Try again later.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const unlocked = !credential.hash || verifyHomepageAccess(credential.hash, scope, accessToken) ||
+      (password !== undefined && await verifyHomepageCredential(credential, homepage.userId, password));
+    if (!unlocked) {
+      return {
+        slug: site.slug, siteId: site.id, siteName: site.name,
+        brandName: homepage.brandName || 'Gallery', logoUrl: homepage.logoUrl || '',
+        hasPassword: true, hasPin: credential.kind === 'pin', locked: true, collections: [],
+      };
+    }
     const base = this.publicBase(homepage, site);
     const [integrations, bookingSettings, owner] = await Promise.all([
       this.settingModel
@@ -238,16 +274,6 @@ export class HomepageService {
         ? `/book/${encodeURIComponent(owner.username || owner._id.toString())}`
         : '',
     };
-
-    if (!passwordValid) {
-      return {
-        ...base,
-        integrations: publicIntegrations,
-        booking: { enabled: false, url: '' },
-        locked: true,
-        collections: [],
-      };
-    }
 
     const siteVisibility = site.id === 'main'
       ? {
@@ -358,6 +384,7 @@ export class HomepageService {
       integrations: publicIntegrations,
       booking: publicBooking,
       locked: false,
+      ...(password !== undefined && credential.hash ? { accessToken: issueHomepageAccess(credential.hash, scope) } : {}),
       blogPosts,
       collections: publicCollections,
     };
@@ -562,6 +589,7 @@ export class HomepageService {
         name: homepage.mainSiteName || homepage.brandName || 'Main',
         slug: homepage.slug,
         enabled: homepage.enabled !== false,
+        pinHash: homepage.mainPinHash,
         isMain: true,
       };
     }
@@ -600,13 +628,18 @@ export class HomepageService {
   private async privatePayload(homepage: HomepageDocument) {
     const row = homepage.toObject();
     const subdomainLimit = await this.subdomainLimitForUser(row.userId);
-    const { passwordHash: _passwordHash, ...safe } = row as any;
+    const { passwordHash: _passwordHash, mainPinHash: _mainPinHash, subdomains: _subdomains, ...safe } = row as any;
+    const flags = (pinHash?: string) => {
+      const credential = homepageCredential(pinHash, row.passwordHash);
+      return { hasPassword: Boolean(credential.hash), hasPin: Boolean(credential.hash) && credential.kind === 'pin' };
+    };
     const sites = [
       {
         id: 'main',
         name: row.mainSiteName || row.brandName || 'Main',
         slug: row.slug,
         enabled: row.enabled !== false,
+        ...flags(row.mainPinHash),
         isMain: true,
       },
       ...((row.subdomains ?? []).map((site: any) => ({
@@ -614,13 +647,15 @@ export class HomepageService {
         name: String(site.name || site.slug),
         slug: String(site.slug),
         enabled: site.enabled !== false,
+        ...flags(site.pinHash),
         isMain: false,
       }))),
     ];
     return {
       ...safe,
       _id: row._id.toString(),
-      hasPassword: Boolean(row.passwordHash),
+      hasPassword: sites[0].hasPassword,
+      subdomains: (row.subdomains ?? []).map(({ pinHash: _pinHash, ...site }: any) => ({ ...site, ...flags(_pinHash) })),
       publicPath: `/home/${row.slug}`,
       sites,
       subdomainLimit,
@@ -644,7 +679,8 @@ export class HomepageService {
       socialLinks: show.social ? homepage.socialLinks ?? {} : {},
       sortOrder: homepage.sortOrder ?? 'newest',
       showCategories: homepage.showCategories !== false,
-      hasPassword: Boolean(homepage.passwordHash),
+      hasPassword: Boolean(homepageCredential(site.pinHash, homepage.passwordHash).hash),
+      hasPin: Boolean(site.pinHash),
     };
   }
 }
