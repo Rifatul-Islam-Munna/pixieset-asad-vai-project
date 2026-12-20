@@ -124,7 +124,7 @@ export class StoreCatalogService {
       },
       priceSheet: resolved.sheet,
       priceSheets: resolved.sheet ? [resolved.sheet] : [],
-      products: products.map((product: any) => this.publicProduct(product)),
+      products: products.filter((product: any) => this.hasPublicVariation(product)).map((product: any) => this.publicProduct(product)),
       shipping,
       taxes,
       coupons,
@@ -142,7 +142,7 @@ export class StoreCatalogService {
       slug,
       active: { $ne: false },
     }).lean();
-    if (!product) throw new NotFoundException('Product not found');
+    if (!product || !this.hasPublicVariation(product)) throw new NotFoundException('Product not found');
     void this.log(resolved, 'product_view', {
       productId: product._id.toString(),
       productName: product.name,
@@ -157,7 +157,7 @@ export class StoreCatalogService {
     }).sort({ sortOrder: 1 }).limit(4).lean();
     return {
       product: this.publicProduct(product),
-      related: related.map((item: any) => this.publicProduct(item)),
+      related: related.filter((item: any) => this.hasPublicVariation(item)).map((item: any) => this.publicProduct(item)),
       collection: {
         _id: resolved.collection._id,
         name: resolved.collection.name,
@@ -374,6 +374,10 @@ export class StoreCatalogService {
     if (paypal.enabled && !paypal.clientId) return 'The collection owner PayPal client ID is missing.';
     if (paypal.enabled && !paypal.clientSecret) return 'The collection owner PayPal client secret is missing.';
     return 'The collection owner has not enabled Stripe or PayPal.';
+  }
+
+  private hasPublicVariation(product: any) {
+    return !product.variants?.length || product.variants.some((variant: any) => !variant.hidden);
   }
 
   publicProduct(product: any) {

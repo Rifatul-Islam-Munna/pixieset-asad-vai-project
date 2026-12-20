@@ -4,10 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ChevronDown, ShoppingBag } from "lucide-react";
 import { toast } from "sonner";
+import { groupedProductOptions } from "@/lib/store-product-options";
+import { PublicProductOptionControls } from "./public-product-option-controls";
 import { PublicStoreProductBuilder } from "./public-store-product-builder";
 import { StoreCartPanel } from "./store-cart-panel";
 import { FallbackImage } from "@/components/ui/fallback-image";
 import {
+  defaultVariant,
   displayPrice,
   formatMoney,
   publicImageSrc,
@@ -45,6 +48,7 @@ export function PublicStoreProductPage({
     .slice(0, 4);
   const currency = data?.store?.currency ?? "EUR";
   const [builderOpen, setBuilderOpen] = useState(false);
+  const [variantChoice, setVariantChoice] = useState<{ productId: string; variantId: string }>();
   const [cartOpen, setCartOpen] = useState(false);
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
   const [hydrated, setHydrated] = useState(false);
@@ -106,6 +110,17 @@ export function PublicStoreProductPage({
       </main>
     );
   }
+
+  const variants = visibleVariants(product);
+  const groups = groupedProductOptions(product, variants);
+  const chosenVariant =
+    (variantChoice?.productId === product._id && variants.find((variant) => variant.id === variantChoice.variantId)) ||
+    defaultVariant(product);
+  const chooseVariant = (variantId: string) => setVariantChoice({ productId: product._id, variantId });
+  const productType =
+    product.type === "digital-download" ? "Digital download" :
+    product.type === "package" ? "Package" :
+    product.category === "Wall Art" ? "Wall art" : product.category || "Physical product";
 
   return (
     <main className="min-h-screen bg-white text-[#171717]">
@@ -178,7 +193,9 @@ export function PublicStoreProductPage({
             <p className="text-[11px] uppercase tracking-[0.24em] text-[#888]">{product.category}</p>
             <h2 className="text-3xl font-normal">{product.name}</h2>
             <p className="mt-3 text-lg">
-              From {formatMoney(displayPrice(product), currency)}
+              {groups.length && chosenVariant
+                ? formatMoney(chosenVariant.price, currency)
+                : <>From {formatMoney(displayPrice(product), currency)}</>}
             </p>
             <p className="mt-6 text-sm leading-7 text-[#555]">
               {stripHtml(product.description)}
@@ -194,22 +211,34 @@ export function PublicStoreProductPage({
               <div className="flex items-center justify-between gap-4">
                 <span>Product type</span>
                 <span className="font-medium text-[#222]">
-                  {product.category === "Wall Art" ? "Wall art" : "Print product"}
+                  {productType}
                 </span>
               </div>
             </div>
 
-            {visibleVariants(product).length > 0 && (
+            {groups.length > 0 ? (
+              <div className="mt-8 grid gap-4">
+                <PublicProductOptionControls
+                  groups={groups}
+                  variants={variants}
+                  selected={chosenVariant}
+                  onChange={(variant) => chooseVariant(variant.id)}
+                />
+              </div>
+            ) : variants.length > 0 && (
               <div className="mt-8">
                 <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-[#777]">
-                  Size
+                  Variations
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {visibleVariants(product).map((variant) => (
+                  {variants.map((variant) => (
                     <button
                       key={variant.id}
                       className="border px-3 py-2 text-sm transition hover:border-black"
-                      onClick={() => setBuilderOpen(true)}
+                      onClick={() => {
+                        chooseVariant(variant.id);
+                        setBuilderOpen(true);
+                      }}
                     >
                       {variant.label}
                     </button>
@@ -222,7 +251,9 @@ export function PublicStoreProductPage({
               className="mt-10 h-12 w-full max-w-[300px] bg-[#303030] text-sm font-semibold text-white"
               onClick={() => setBuilderOpen(true)}
             >
-              {initialImageId ? "Buy This Photo" : product.category === "Wall Art" ? "Buy Wall Art" : "Buy Prints"}
+              {product.type === "digital-download" ? "Buy Download" :
+                initialImageId ? "Buy This Photo" :
+                product.category === "Wall Art" ? "Buy Wall Art" : "Continue"}
             </button>
 
             <div className="mt-10 border-y">
@@ -282,6 +313,7 @@ export function PublicStoreProductPage({
         currency={currency}
         allowBulkBuy={data.store?.allowBulkBuy !== false}
         initialImageId={initialImageId}
+        initialVariantId={chosenVariant?.id}
         onClose={() => setBuilderOpen(false)}
         onAdd={addItems}
       />

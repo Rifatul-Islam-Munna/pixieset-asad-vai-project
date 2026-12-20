@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { GoogleAnalytics } from "@next/third-parties/google";
+import { ConsentedGoogleAnalytics } from "@/components/cookie-consent";
 import { PublicGalleryFavoritesPage } from "@/components/dashboard/public-gallery-favorites-page";
 
 const baseUrl = process.env.BASE_URL ?? process.env.NEXT_PUBLIC_BASE_URL ?? "http://localhost:4000";
@@ -27,7 +27,7 @@ export default async function Page({ params }: { params: Promise<{ name: string;
   const gaId = gaIdFrom(collection);
   return (
     <>
-      {gaId && <GoogleAnalytics gaId={gaId} />}
+      {gaId && <ConsentedGoogleAnalytics gaId={gaId} />}
       <PublicGalleryFavoritesPage name={name} galary={galary} collection={collection} />
     </>
   );

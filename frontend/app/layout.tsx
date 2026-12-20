@@ -1,14 +1,13 @@
 import type { Metadata } from "next";
 import { Alegreya, EB_Garamond, Inter, GFS_Didot, GFS_Neohellenic, Fira_Sans, Roboto, Noto_Serif_Display, Geist_Mono, Manrope, Noto_Naskh_Arabic, Noto_Sans, Noto_Sans_Arabic, Noto_Serif } from "next/font/google";
-import { GoogleTagManager } from "@next/third-parties/google";
+import { cookies } from "next/headers";
+import { CookieConsent } from "@/components/cookie-consent";
 import "./globals.css";
 import { cn } from "@/lib/utils";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import QueryClint from "@/lib/queryclient";
 import { Toaster } from "@/components/ui/sonner";
 import { AppDialogHost } from "@/components/ui/app-dialog-host";
-import { GoogleTranslate } from "@/components/translation/google-translate";
-import { ChatwootWidget } from "@/components/chatwoot-widget";
 import { getHomeCmsShell } from "@/lib/home-cms-server";
 import {
   JsonLdScript,
@@ -61,6 +60,11 @@ export default async function RootLayout({
   children: React.ReactNode;
 }>) {
   const cms = await getHomeCmsShell();
+  const savedLanguage = (await cookies()).get("home_language")?.value;
+  const language = (savedLanguage || cms.defaultLanguage) === "gr" ? "gr" : "en";
+  const policy = cms.legal[language].cookies;
+  const rootDomain = String(process.env.ROOT_DOMAIN || process.env.NEXT_PUBLIC_ROOT_DOMAIN || "gallerista.app")
+    .trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/:]/)[0];
   const autoJsonLd = defaultOrganizationJsonLd(cms.seo);
   const customJsonLd = parseJsonLd(cms.seo.jsonLd);
   const gtmId =
@@ -129,12 +133,11 @@ export default async function RootLayout({
         {customJsonLd && <JsonLdScript data={customJsonLd} id="site-custom-json-ld" />}
       </head>
       <body suppressHydrationWarning className="min-h-full flex flex-col">
-        {gtmId && <GoogleTagManager gtmId={gtmId} />}
-        <ChatwootWidget />
-        <GoogleTranslate />
-        <QueryClint>
-          <TooltipProvider>{children}</TooltipProvider>
-        </QueryClint>
+        <CookieConsent gtmId={gtmId} rootDomain={rootDomain} language={language} banner={{ title: policy.bannerTitle, message: policy.bannerMessage }}>
+          <QueryClint>
+            <TooltipProvider>{children}</TooltipProvider>
+          </QueryClint>
+        </CookieConsent>
         <AppDialogHost />
         <Toaster position="top-right" richColors />
       </body>

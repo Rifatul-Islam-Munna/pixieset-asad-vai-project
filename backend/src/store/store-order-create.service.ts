@@ -8,6 +8,7 @@ import { StorePricingService } from './store-pricing.service';
 import { StoreStripeService } from './store-stripe.service';
 import { StorePayPalService } from './store-paypal.service';
 import { PrintLabNotificationService } from './print-lab-notification.service';
+import { normalizeOrderNote } from './order-note';
 
 @Injectable()
 export class StoreOrderCreateService {
@@ -24,6 +25,7 @@ export class StoreOrderCreateService {
   ) {}
 
   async checkout(identifier: string, body: any, siteSlug?: string) {
+    const note = normalizeOrderNote(body.note);
     const priced = await this.pricing.price(identifier, body, siteSlug);
     const { resolved, customer } = priced;
     const printRequestMode = Boolean(body.printRequest);
@@ -90,7 +92,7 @@ export class StoreOrderCreateService {
       paymentProvider: paymentProvider || undefined,
       stripeAccountMode: 'owner',
       checkoutSource: source,
-      note: String(body.note ?? ''),
+      note,
     });
     const logs = await Promise.all([
       this.catalog.log(resolved, 'checkout_started', {

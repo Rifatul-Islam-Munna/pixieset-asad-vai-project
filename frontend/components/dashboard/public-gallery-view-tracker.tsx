@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { useCookieChoices } from "@/components/cookie-consent";
 
 export function PublicGalleryViewTracker({
   identifier,
@@ -11,7 +12,9 @@ export function PublicGalleryViewTracker({
   siteSlug: string;
   viewToken: string;
 }) {
+  const { analytics } = useCookieChoices();
   useEffect(() => {
+    if (!analytics) return;
     void fetch(
       `/api/public/collections/${encodeURIComponent(identifier)}/view?siteSlug=${encodeURIComponent(siteSlug)}`,
       {
@@ -22,7 +25,7 @@ export function PublicGalleryViewTracker({
         keepalive: true,
       },
     ).catch(() => undefined);
-  }, [identifier, siteSlug, viewToken]);
+  }, [analytics, identifier, siteSlug, viewToken]);
 
   return null;
 }

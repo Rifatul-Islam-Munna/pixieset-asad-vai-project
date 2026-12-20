@@ -34,6 +34,7 @@ function GalleryMedia({ item, className }: { item?: GalleryTab; className: strin
 }
 
 function footerHref(label: string, configured?: string) {
+  if (["cookies", "cookie policy", "πολιτική cookies"].includes(label.trim().toLowerCase())) return "/legal/cookies";
   if (configured && configured !== "#") return configured;
   const routes: Record<string, string> = {
     "Client Gallery": "/login?next=/dashboard/client-gallery",

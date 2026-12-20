@@ -13,9 +13,14 @@ export function homepageSubdomainError(slug: string, existing: readonly string[]
   return "";
 }
 
+export const HOMEPAGE_PIN_MIN_LENGTH = 4;
+export const HOMEPAGE_PIN_MAX_LENGTH = 10;
+export const HOMEPAGE_PIN_INPUT_PATTERN = "[0-9]{" + HOMEPAGE_PIN_MIN_LENGTH + "," + HOMEPAGE_PIN_MAX_LENGTH + "}";
+const homepagePinPattern = new RegExp("^" + HOMEPAGE_PIN_INPUT_PATTERN + "$");
+
 /** A PIN is required only when homepage protection is switched on. */
 export function homepagePinError(enabled: boolean, pin: string): string {
-  return enabled && !/^[0-9]{6,8}$/.test(pin) ? "Enter a PIN with 6 to 8 digits." : "";
+  return enabled && !homepagePinPattern.test(pin) ? "Enter a PIN with 4 to 10 digits." : "";
 }
 
 export function homepagePinForCreate(enabled: boolean, pin: string): string | undefined {

@@ -1,4 +1,5 @@
 import { IsArray, IsBoolean, IsIn, IsNumber, IsObject, IsOptional, IsString } from 'class-validator';
+import { StoreProductOption } from '../product-options';
 
 export class UpdateStoreProductDto {
   @IsIn(['digital-download', 'self-fulfilled', 'package'])
@@ -44,7 +45,7 @@ export class UpdateStoreProductDto {
   @IsArray()
   @IsObject({ each: true })
   @IsOptional()
-  options?: { name: string; values: string[] }[];
+  options?: StoreProductOption[];
 
   @IsArray()
   @IsObject({ each: true })

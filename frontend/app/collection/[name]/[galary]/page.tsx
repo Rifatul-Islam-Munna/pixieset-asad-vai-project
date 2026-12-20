@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "crypto";
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { notFound } from "next/navigation";
-import { GoogleAnalytics } from "@next/third-parties/google";
+import { ConsentedGoogleAnalytics } from "@/components/cookie-consent";
 import { PublicGallery } from "@/components/dashboard/public-gallery";
 import { PublicGalleryHashOpener } from "@/components/dashboard/public-gallery-hash-opener";
 import { PublicGalleryStoreBridge } from "@/components/dashboard/public-gallery-store-bridge";
@@ -243,7 +243,7 @@ export default async function CollectionGalleryPage({
 
   return (
     <>
-      {gaId && <GoogleAnalytics gaId={gaId} />}
+      {gaId && <ConsentedGoogleAnalytics gaId={gaId} />}
       <JsonLdScript data={jsonLd} id="gallery-json-ld" />
       {!isOwnerPreview && (
         <PublicGalleryViewTracker

@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { groupedProductOptions } from "@/lib/store-product-options";
 import { imageDisplayName } from "@/lib/image-display-name";
 import { FallbackImage } from "@/components/ui/fallback-image";
 import {
@@ -70,6 +71,7 @@ export function PublicGalleryStoreBridge({
   const [printRequestOpen, setPrintRequestOpen] = useState(false);
   const [storeOpen, setStoreOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
+  const catalogOpen = buyOpen || storeOpen || printRequestOpen || cartOpen;
   const [activeProduct, setActiveProduct] = useState<PublicStoreProduct | null>(null);
   const [activeVariantId, setActiveVariantId] = useState<string>();
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
@@ -118,8 +120,9 @@ export function PublicGalleryStoreBridge({
   };
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !catalogOpen) return;
     const controller = new AbortController();
+    setStoreData(undefined);
     fetch(`/api/public-print-store/${encodeURIComponent(identifier)}?siteSlug=${encodeURIComponent(name)}`, {
       cache: "no-store",
       signal: controller.signal,
@@ -132,7 +135,7 @@ export function PublicGalleryStoreBridge({
         if (!controller.signal.aborted) setStoreData(null);
       });
     return () => controller.abort();
-  }, [enabled, identifier, name]);
+  }, [catalogOpen, enabled, identifier, name]);
 
   useEffect(() => {
     if (!paidStoreEnabled) return;
@@ -323,6 +326,8 @@ function BuyPhotoDialog({
     .filter((product) => productCategory(product) === tab)
     .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));
   const mainPrint = activeProducts.find((product) => product.slug === "print") ?? activeProducts[0];
+  const printVariants = mainPrint ? visibleVariants(mainPrint) : [];
+  const printHasGroups = mainPrint ? groupedProductOptions(mainPrint, printVariants).length > 0 : false;
 
   return (
     <div className="fixed inset-0 z-[120] bg-black/55 p-0 md:p-4" role="dialog" aria-modal="true">
@@ -355,7 +360,7 @@ function BuyPhotoDialog({
           </header>
 
           <div className="px-4 pb-10 pt-5 md:px-10">
-            <div className="flex gap-5 overflow-x-auto border-b md:gap-7 md:overflow-visible">
+            <div className="flex gap-5 overflow-x-auto border-b md:gap-7">
               {categories.map((category) => (
                 <button
                   key={category}
@@ -374,7 +379,19 @@ function BuyPhotoDialog({
             {tab === "Prints" && mainPrint ? (
               <>
                 <div className="divide-y border-b">
-                  {visibleVariants(mainPrint).map((variant) => (
+                  {printHasGroups ? (
+                    <button
+                      type="button"
+                      onClick={() => onPickProduct(mainPrint)}
+                      className="flex min-h-11 w-full items-center justify-between gap-5 py-3 text-left text-sm"
+                    >
+                      <span>Choose options for {mainPrint.name}</span>
+                      <span className="flex items-center gap-5 text-[#777]">
+                        From {formatMoney(displayPrice(mainPrint), currency)}
+                        <ChevronRight className="size-4" />
+                      </span>
+                    </button>
+                  ) : printVariants.map((variant) => (
                     <button
                       key={variant.id}
                       type="button"

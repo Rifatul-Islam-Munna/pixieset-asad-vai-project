@@ -1,18 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
-const RESERVED_HOSTS = new Set([
-  "www",
-  "api",
-  "admin",
-  "app",
-  "mail",
-  "ftp",
-  "cdn",
-  "assets",
-  "support",
-  "status",
-]);
+import { publicTenantSlugFromHeaders } from "@/lib/tenant-host";
 
 const FORBIDDEN_PATHS = ["/login", "/register", "/dashboard", "/admin", "/plans", "/pricing"];
 const PASSTHROUGH_PATHS = ["/_next", "/api", "/favicon.ico", "/manifest.webmanifest", "/robots.txt", "/sitemap.xml"];
@@ -59,26 +48,8 @@ function withGeoLanguage(request: NextRequest, response: NextResponse) {
   return response;
 }
 
-function hostname(value: string) {
-  return value.trim().toLowerCase().split(",")[0].replace(/^https?:\/\//, "").split("/")[0].split(":")[0];
-}
-
-function rootHostname() {
-  return hostname(process.env.ROOT_DOMAIN || process.env.NEXT_PUBLIC_ROOT_DOMAIN || "localhost");
-}
-
-function siteSlug(request: NextRequest) {
-  const host = hostname(request.headers.get("x-forwarded-host") || request.headers.get("host") || "");
-  const root = rootHostname();
-  if (!host || host === root || host === `www.${root}` || !host.endsWith(`.${root}`)) return null;
-
-  const label = host.slice(0, -(root.length + 1));
-  if (!label || label.includes(".") || RESERVED_HOSTS.has(label)) return null;
-  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label) ? label : null;
-}
-
 export function proxy(request: NextRequest) {
-  const slug = siteSlug(request);
+  const slug = publicTenantSlugFromHeaders(request.headers);
   if (!slug) return withGeoLanguage(request, NextResponse.next());
 
   const path = request.nextUrl.pathname;
@@ -90,6 +61,9 @@ export function proxy(request: NextRequest) {
   if (FORBIDDEN_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) {
     return new NextResponse("Not found", { status: 404 });
   }
+
+  // Serve the platform policy on tenant origins without claiming a single-segment gallery slug.
+  if (path === "/legal/cookies" || path === "/legal/cookies/") return NextResponse.next();
 
   const destination = request.nextUrl.clone();
 
@@ -115,6 +89,15 @@ export function proxy(request: NextRequest) {
   // Fallback direct app routes used in localhost development already carry the homepage slug.
   if (path.startsWith("/home/")) {
     return withGeoLanguage(request, NextResponse.next());
+  }
+
+  // A same-tenant direct route can also be the target of an internal rewrite.
+  // Keep the old route reachable without allowing a path to switch tenants.
+  if (path.startsWith("/collection/")) {
+    const site = path.split("/")[2];
+    return site === slug
+      ? withGeoLanguage(request, NextResponse.next())
+      : new NextResponse("Not found", { status: 404 });
   }
 
   // Public studio documents live on the customer's enabled website subdomain.

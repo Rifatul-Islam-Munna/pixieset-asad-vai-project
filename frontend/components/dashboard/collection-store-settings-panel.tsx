@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Loader2, Plus, Printer, Save, X } from "lucide-react";
-import { useHomepageSettings } from "@/api-hooks/use-homepage";
 import { usePlanFeatureAccess } from "@/api-hooks/use-plan-capabilities";
 
 export type StoreSettingsForm = {
@@ -38,8 +37,6 @@ export function CollectionStoreSettingsPanel({ form, busy, priceSheets, onChange
 }) {
   const sheets = priceSheets ?? [];
   const multiStore = usePlanFeatureAccess("multipleGalleryStores");
-  const homepage = useHomepageSettings().query.data?.data;
-  const siteName = homepage?.brandName?.trim() || homepage?.slug?.trim() || "your website";
   return (
     <section className="mt-6 max-w-[760px] bg-white p-4 sm:p-6 md:p-8">
       <h2 className="text-2xl font-medium">Store Settings</h2>
@@ -51,9 +48,14 @@ export function CollectionStoreSettingsPanel({ form, busy, priceSheets, onChange
       <div className="mt-8 bg-[#eef7f9] p-6">
         <p className="font-bold">Activate Store</p>
         <p className="mt-4 text-sm leading-7 text-[#222]">
-          Set up {siteName} Store to sell prints, digital downloads, and more from this collection.
+          The assigned price sheet is used on every website where this collection is published.
         </p>
       </div>
+      {form.enabled && !form.showPrintStoreNav && !form.showBuyPhotoButton && (
+        <p className="mt-4 border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          Paid sales are enabled, but both shopping buttons are hidden. Turn on Print Store or Buy Photo below so visitors can shop.
+        </p>
+      )}
       <div className="mt-12 grid gap-10">
         <label className="grid cursor-pointer gap-3">
           <span className="block text-sm font-bold">Store Status</span>

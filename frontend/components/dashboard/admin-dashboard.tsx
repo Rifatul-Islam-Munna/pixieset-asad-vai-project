@@ -77,7 +77,7 @@ type PlanForm = {
   active: boolean;
 };
 
-type AdminTab = "overview" | "users" | "collections" | "plans" | "free-plan" | "stripe" | "vip-support" | "cms" | "seo" | "terms" | "privacy";
+type AdminTab = "overview" | "users" | "collections" | "plans" | "free-plan" | "stripe" | "vip-support" | "cms" | "seo" | "terms" | "privacy" | "cookies";
 
 const emptyForm: UserForm = {
   name: "",
@@ -131,7 +131,7 @@ const planFeatures = [
 export function AdminDashboard({ initialData, initialTab }: { initialData: AdminDashboardData; initialTab?: string }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const validInitialTab = (["overview", "users", "collections", "plans", "free-plan", "stripe", "vip-support", "cms", "seo", "terms", "privacy"] as AdminTab[]).includes(initialTab as AdminTab)
+  const validInitialTab = (["overview", "users", "collections", "plans", "free-plan", "stripe", "vip-support", "cms", "seo", "terms", "privacy", "cookies"] as AdminTab[]).includes(initialTab as AdminTab)
     ? (initialTab as AdminTab)
     : "overview";
   const [tab, setTab] = useState<AdminTab>(validInitialTab);
@@ -181,7 +181,7 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
   const collections = initialData.collections;
   const plans = initialData.plans ?? [];
   const [planProduct,setPlanProduct]=useState<'client-gallery'|'studio-manager'>('client-gallery');
-  const pageTitle = tab === "cms" ? "Homepage Editor" : tab === "terms" ? "Terms of Service" : tab === "privacy" ? "Privacy Policy" : tab === "overview" ? "Admin Dashboard" : tab === "stripe" ? "Payments" : tab.replace("-", " ").replace(/^./, (letter) => letter.toUpperCase());
+  const pageTitle = tab === "cms" ? "Homepage Editor" : tab === "terms" ? "Terms of Service" : tab === "privacy" ? "Privacy Policy" : tab === "cookies" ? "Cookie Policy" : tab === "overview" ? "Admin Dashboard" : tab === "stripe" ? "Payments" : tab.replace("-", " ").replace(/^./, (letter) => letter.toUpperCase());
 
   const filteredUsers = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -670,7 +670,7 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={tab === "overview" ? "Dashboard overview" : tab === "users" ? "Search users" : tab === "plans" ? "Search plans" : tab === "free-plan" ? "Free plan limits" : tab === "stripe" ? "Payment settings" : tab === "cms" ? "Homepage editor" : tab === "terms" ? "Terms editor" : tab === "privacy" ? "Privacy editor" : "Search collections"}
+                placeholder={tab === "overview" ? "Dashboard overview" : tab === "users" ? "Search users" : tab === "plans" ? "Search plans" : tab === "free-plan" ? "Free plan limits" : tab === "stripe" ? "Payment settings" : tab === "cms" ? "Homepage editor" : tab === "terms" ? "Terms editor" : tab === "privacy" ? "Privacy editor" : tab === "cookies" ? "Cookie policy editor" : "Search collections"}
                 className="h-10 rounded-none border-0 px-0 shadow-none focus-visible:ring-0"
               />
             </div>
@@ -750,6 +750,9 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
               saveState={cmsSaveState}
               busy={pending}
             />
+          ) : tab === "cookies" ? (
+            <CookiePolicyCmsPanel form={homeCms} lang={homeCmsLang} setForm={setHomeCms} setLang={setHomeCmsLang}
+              onSave={() => saveHomeCms(false)} saveState={cmsSaveState} busy={pending} />
           ) : tab === "terms" || tab === "privacy" ? (
             <LegalCmsPanel
               type={tab}
@@ -1468,6 +1471,40 @@ function PayPalSettingsPanel({ form, setForm, onSave, onTest, busy }: {
         </div>
       </div>
     </div>
+  );
+}
+
+function CookiePolicyCmsPanel({ form, lang, setForm, setLang, onSave, saveState, busy }: {
+  form: HomeCmsData;
+  lang: HomeLanguage;
+  setForm: (value: HomeCmsData) => void;
+  setLang: (value: HomeLanguage) => void;
+  onSave: () => void;
+  saveState: "saved" | "unsaved" | "saving" | "error";
+  busy: boolean;
+}) {
+  const policy = form.legal[lang].cookies;
+  const edit = (key: keyof typeof policy, value: string) => setForm({
+    ...form, legal: { ...form.legal, [lang]: { ...form.legal[lang], cookies: { ...policy, [key]: value } } },
+  });
+  return (
+    <section className="mt-6 grid gap-5 border bg-white p-5 md:p-8">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><h2 className="text-2xl font-semibold">Cookie policy and banner</h2><p className="mt-2 max-w-xl text-sm text-neutral-600">Edit the policy and banner copy in each language. Changing the wording does not turn on optional services.</p></div>
+        <div className="flex flex-wrap items-center gap-3">
+          <a href={"/legal/cookies?lang=" + lang} target="_blank" rel="noreferrer" className="text-sm font-semibold underline">Preview</a>
+          <Button type="button" onClick={onSave} disabled={busy}>Save cookie policy</Button>
+          <span role="status" className="text-sm text-neutral-600">{saveState === "saving" ? "Saving" : saveState === "error" ? "Save failed" : saveState === "unsaved" ? "Unsaved changes" : "Saved"}</span>
+        </div>
+      </div>
+      <label className="grid w-fit gap-2 text-sm font-semibold">Language
+        <select value={lang} onChange={(event) => setLang(event.target.value === "gr" ? "gr" : "en")} className="h-10 rounded-md border px-3"><option value="en">English</option><option value="gr">Greek</option></select>
+      </label>
+      <label className="grid gap-2 text-sm font-semibold">Policy title<Input value={policy.title} maxLength={120} onChange={(event) => edit("title", event.target.value)} /></label>
+      <label className="grid gap-2 text-sm font-semibold">Policy text<textarea value={policy.content} maxLength={16000} rows={12} onChange={(event) => edit("content", event.target.value)} className="rounded-md border p-3 font-normal leading-6" /></label>
+      <label className="grid gap-2 text-sm font-semibold">Banner title<Input value={policy.bannerTitle} maxLength={100} onChange={(event) => edit("bannerTitle", event.target.value)} /></label>
+      <label className="grid gap-2 text-sm font-semibold">Banner message<textarea value={policy.bannerMessage} maxLength={500} rows={3} onChange={(event) => edit("bannerMessage", event.target.value)} className="rounded-md border p-3 font-normal leading-6" /></label>
+    </section>
   );
 }
 

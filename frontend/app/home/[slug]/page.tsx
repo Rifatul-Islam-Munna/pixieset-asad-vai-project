@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { GoogleAnalytics } from "@next/third-parties/google";
+import { ConsentedGoogleAnalytics } from "@/components/cookie-consent";
 import { PublicHomepage, type PublicHomepageData } from "@/components/dashboard/public-homepage";
 
 import { homepageAccessHeaders } from "@/lib/homepage-access";
@@ -22,7 +22,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const gaId = gaIdFrom(payload.data);
   return (
     <>
-      {gaId && <GoogleAnalytics gaId={gaId} />}
+      {gaId && <ConsentedGoogleAnalytics gaId={gaId} />}
       <PublicHomepage initialData={payload.data} />
     </>
   );

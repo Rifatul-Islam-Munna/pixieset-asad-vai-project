@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
+import { StoreProductOption } from '../product-options';
 
 export type StoreProductDocument = HydratedDocument<StoreProduct>;
 export type StoreProductType = 'digital-download' | 'self-fulfilled' | 'package';
@@ -75,8 +76,8 @@ export class StoreProduct {
   @Prop()
   downloadSize?: string;
 
-  @Prop({ type: [{ name: String, values: [String] }], default: [] })
-  options: { name: string; values: string[] }[];
+  @Prop({ type: [{ name: String, values: [String], displayLayout: { type: String, enum: ['radio', 'dropdown'] } }], default: [] })
+  options: StoreProductOption[];
 
   @Prop({
     type: [{

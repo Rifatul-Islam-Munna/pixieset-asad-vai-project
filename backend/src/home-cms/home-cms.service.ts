@@ -16,7 +16,7 @@ export class HomeCmsService {
   ) {}
 
   async getHomeCms(scope?: "shell" | "email-templates") {
-    const projection = scope === "shell" ? "seo auth content media brand defaultLanguage" : scope === "email-templates" ? "emailTemplates" : undefined;
+    const projection = scope === "shell" ? "seo auth content media brand defaultLanguage legal.en.cookies legal.gr.cookies" : scope === "email-templates" ? "emailTemplates" : undefined;
     const query = this.homeCmsModel.findOne({ key: "home" });
     // Preserve hydration/defaults and serialization used by the original full API.
     const existing = await (projection ? query.select(projection) : query);

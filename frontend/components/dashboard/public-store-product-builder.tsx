@@ -12,10 +12,13 @@ import {
   type PublicStoreCartItem,
   type PublicStoreImage,
   type PublicStoreProduct,
+  type PublicStoreVariant,
   type StoreCrop,
   visibleVariants,
 } from "@/lib/public-store";
 import { cn } from "@/lib/utils";
+import { groupedProductOptions } from "@/lib/store-product-options";
+import { PublicProductOptionControls } from "./public-product-option-controls";
 import { imageDisplayName } from "@/lib/image-display-name";
 import { FallbackImage } from "@/components/ui/fallback-image";
 
@@ -62,13 +65,14 @@ export function PublicStoreProductBuilder({
     setVariantQuantities(initialVariant ? { [initialVariant.id]: 1 } : {});
     setSelectedImageIds(initialImageId ? [initialImageId] : []);
     setActiveCropImageId(initialImageId ?? "");
-    setCrop(defaultCrop(aspectLabel(initialVariant?.label)));
+    setCrop(defaultCrop(variantAspect(product, initialVariant)));
     setCropsByImageId({});
   }, [initialImageId, initialVariantId, open, product, variants]);
 
   if (!open || !product) return null;
 
-  const multiVariantMode = variants.length > 1 && !product.limitOnePerCheckout && product.type !== "digital-download";
+  const groups = groupedProductOptions(product, variants);
+  const multiVariantMode = !groups.length && variants.length > 1 && !product.limitOnePerCheckout && product.type !== "digital-download";
   const selectedVariants = multiVariantMode ? variants.filter((variant) => (variantQuantities[variant.id] ?? 0) > 0) : [];
   const selectedVariant = multiVariantMode ? (selectedVariants[0] ?? variants[0]) : (variants.find((variant) => variant.id === variantId) ?? variants[0]);
   const requiresPhoto = product.requiresPhoto !== false && !product.noImageRequired;
@@ -111,7 +115,7 @@ export function PublicStoreProductBuilder({
     if (selectedImages.length) {
       if (product.allowCrop !== false) {
         setActiveCropImageId(selectedImages[0]._id);
-        setCrop(cropsByImageId[selectedImages[0]._id] ?? defaultCrop(aspectLabel(selectedVariant?.label)));
+        setCrop(cropsByImageId[selectedImages[0]._id] ?? defaultCrop(variantAspect(product, selectedVariant)));
         setStep("crop");
         return;
       }
@@ -132,7 +136,7 @@ export function PublicStoreProductBuilder({
     }
     if (product.allowCrop !== false) {
       setActiveCropImageId(selectedImages[0]._id);
-      setCrop(cropsByImageId[selectedImages[0]._id] ?? defaultCrop(aspectLabel(selectedVariant?.label)));
+      setCrop(cropsByImageId[selectedImages[0]._id] ?? defaultCrop(variantAspect(product, selectedVariant)));
       setStep("crop");
       return;
     }
@@ -146,14 +150,14 @@ export function PublicStoreProductBuilder({
       : [{ variant: selectedVariant, quantity: product.limitOnePerCheckout ? 1 : Math.max(1, quantity) }];
     const items = targets.flatMap((image) => selections.map((selection) => {
       const baseCrop = image && product.allowCrop !== false
-        ? customCropsByImageId?.[image._id] ?? customCrop ?? defaultCrop(aspectLabel(selection.variant?.label))
+        ? customCropsByImageId?.[image._id] ?? customCrop ?? defaultCrop(variantAspect(product, selection.variant))
         : undefined;
       return {
         id: createCartItemId(product, selection.variant, image),
         product,
         variant: selection.variant,
         image,
-        crop: baseCrop ? { ...baseCrop, aspectRatio: aspectLabel(selection.variant?.label) } : undefined,
+        crop: baseCrop ? { ...baseCrop, aspectRatio: variantAspect(product, selection.variant) } : undefined,
         quantity: Math.max(1, selection.quantity),
       };
     }));
@@ -170,7 +174,7 @@ export function PublicStoreProductBuilder({
     const nextImage = selectedImages[activeCropIndex + 1];
     if (!nextImage) return completeAdd(selectedImages, undefined, next);
     setActiveCropImageId(nextImage._id);
-    setCrop(next[nextImage._id] ?? defaultCrop(aspectLabel(selectedVariant?.label)));
+    setCrop(next[nextImage._id] ?? defaultCrop(variantAspect(product, selectedVariant)));
   };
 
   return (
@@ -213,7 +217,16 @@ export function PublicStoreProductBuilder({
                 </div>
               )}
 
-              {variants.length > 0 && (
+              {groups.length > 0 && (
+                <div className="mt-8">
+                  <PublicProductOptionControls groups={groups} variants={variants} selected={selectedVariant} onChange={(variant) => {
+                    setVariantId(variant.id);
+                    setCrop(defaultCrop(variantAspect(product, variant)));
+                    setCropsByImageId({});
+                  }} />
+                </div>
+              )}
+              {!groups.length && variants.length > 0 && (
                 <div className="mt-8">
                   <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-[#777]">Size / option</p>
                   {multiVariantMode && <p className="mb-3 text-xs leading-5 text-[#777]">Select as many sizes as you need. Each selected size has its own quantity.</p>}
@@ -231,7 +244,7 @@ export function PublicStoreProductBuilder({
                             });
                           } else {
                             setVariantId(variant.id);
-                            setCrop(defaultCrop(aspectLabel(variant.label)));
+                            setCrop(defaultCrop(variantAspect(product, variant)));
                           }
                         }} className="flex w-full items-center justify-between gap-3 text-left text-sm">
                           <span>{variant.label}</span><span className="whitespace-nowrap text-[#666]">{formatMoney(variant.price, currency)}</span>
@@ -336,7 +349,7 @@ export function PublicStoreProductBuilder({
                     <button key={image._id} className={cn("size-14 shrink-0 border bg-white p-1", image._id === activeCropImage._id && "border-[#6337d8] ring-1 ring-[#6337d8]/20")} onClick={() => {
                       const next = saveActiveCrop();
                       setActiveCropImageId(image._id);
-                      setCrop(next[image._id] ?? defaultCrop(aspectLabel(selectedVariant?.label)));
+                      setCrop(next[image._id] ?? defaultCrop(variantAspect(product, selectedVariant)));
                     }}>
                       <FallbackImage src={publicImageSrc(image.thumbnailUrl || image.url)} fallbackSrc={publicImageSrc(image.url)} alt="" className="h-full w-full object-cover" />
                       <span className="sr-only">Photo {index + 1}</span>
@@ -472,8 +485,10 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
-function aspectLabel(label?: string) {
-  const match = String(label ?? "").match(/(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)/i);
+function variantAspect(product: PublicStoreProduct, variant?: PublicStoreVariant) {
+  const size = Object.entries(variant?.options ?? {}).find(([name]) => name.toLowerCase() === "size")?.[1];
+  const legacyLabel = !product.options?.some((option) => option.displayLayout) ? variant?.label : undefined;
+  const match = String(size ?? legacyLabel ?? "").match(/(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)/i);
   return match ? `${match[1]}:${match[2]}` : "4:3";
 }
 

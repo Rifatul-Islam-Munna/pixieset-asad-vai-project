@@ -4,7 +4,10 @@ import { promisify } from 'util';
 const derive = promisify(scrypt);
 const fallbackSecret = randomBytes(32);
 export const HOMEPAGE_ACCESS_SECONDS = 12 * 60 * 60;
-export const HOMEPAGE_PIN_PATTERN = /^[0-9]{6,8}$/;
+const HOMEPAGE_PIN_DIGITS = '[0-9]{4,10}';
+export const HOMEPAGE_PIN_PATTERN = new RegExp('^' + HOMEPAGE_PIN_DIGITS + '$');
+export const HOMEPAGE_PIN_OR_EMPTY_PATTERN = new RegExp('^(?:' + HOMEPAGE_PIN_DIGITS + ')?$');
+export const HOMEPAGE_PIN_ERROR = 'PIN must contain 4 to 10 digits';
 
 // Undefined preserves legacy password protection; empty explicitly makes the site public.
 export function homepageCredential(pinHash: string | undefined, legacyHash?: string) {
@@ -12,7 +15,7 @@ export function homepageCredential(pinHash: string | undefined, legacyHash?: str
 }
 
 export async function hashHomepagePin(pin: string): Promise<string> {
-  if (!HOMEPAGE_PIN_PATTERN.test(pin)) throw new Error('Invalid PIN');
+  if (typeof pin !== 'string' || !HOMEPAGE_PIN_PATTERN.test(pin)) throw new Error('Invalid PIN');
   const salt = randomBytes(16).toString('hex');
   const key = await derive(pin, salt, 32) as Buffer;
   return salt + ':' + key.toString('hex');

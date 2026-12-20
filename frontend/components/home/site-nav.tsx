@@ -116,7 +116,6 @@ export function SiteNav({
     window.localStorage.setItem("home_selected_language", value);
     setActiveLanguage(value);
     document.cookie = "home_language=en; Path=/; Max-Age=31536000; SameSite=Lax";
-    document.cookie = `googtrans=/en/${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
     window.location.assign("/?lang=en");
   };
 

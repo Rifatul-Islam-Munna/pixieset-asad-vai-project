@@ -31,7 +31,7 @@ export type PublicStoreProduct = {
   limitOnePerCheckout?: boolean;
   downloadType?: "single-photo" | "all-photos";
   downloadSize?: string;
-  options?: { name: string; values: string[] }[];
+  options?: { name: string; values: string[]; displayLayout?: "radio" | "dropdown" }[];
   variants?: PublicStoreVariant[];
   packageItems?: Array<{
     productId?: string;

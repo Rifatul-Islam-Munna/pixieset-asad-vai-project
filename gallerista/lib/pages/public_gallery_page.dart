@@ -463,6 +463,7 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
       widget.link.site,
       widget.link.slug,
       key: widget.link.key,
+      preferSubdomain: true,
     );
     // Preserve the mobile-only key rather than replacing its fragment.
     if (photo != null && widget.link.key == null) {

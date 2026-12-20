@@ -13,6 +13,7 @@ export function StoreOrderPanel({
   items,
   data,
   identifier,
+  siteSlug,
   printRequestMode = false,
   backLabel = "Back to cart",
   onBack,
@@ -21,12 +22,14 @@ export function StoreOrderPanel({
   items: PublicStoreCartItem[];
   data?: PublicStoreData | null;
   identifier: string;
+  siteSlug?: string;
   printRequestMode?: boolean;
   backLabel?: string;
   onBack: () => void;
   onClear: () => void;
 }) {
   const currency = data?.store?.currency ?? "EUR";
+  const siteQuery = siteSlug ? "?" + new URLSearchParams({ siteSlug }).toString() : "";
   const stripeEnabled = Boolean(data?.store?.paymentMethods?.stripe?.enabled);
   const paypalEnabled = Boolean(data?.store?.paymentMethods?.paypal?.enabled);
   const [paymentProvider, setPaymentProvider] = useState<"stripe" | "paypal">(
@@ -36,6 +39,7 @@ export function StoreOrderPanel({
     name: "", email: "", phone: "", country: "", line1: "", line2: "",
     city: "", state: "", postalCode: "",
   });
+  const [buyerNote, setBuyerNote] = useState("");
   const [marketingOptIn, setMarketingOptIn] = useState(true);
   const [professional, setProfessional] = useState({ company: "", taxId: "", invoiceNote: "" });
   const [shippingMethodId, setShippingMethodId] = useState("");
@@ -102,7 +106,7 @@ export function StoreOrderPanel({
     if (!items.length) return;
     setPricingPending(true);
     setMessage("");
-    const response = await fetch(`/api/public-print-store/${encodeURIComponent(identifier)}/cart/price`, {
+    const response = await fetch(`/api/public-print-store/${encodeURIComponent(identifier)}/cart/price${siteQuery}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(requestBody()),
@@ -120,7 +124,7 @@ export function StoreOrderPanel({
     const timer = window.setTimeout(() => void refreshPricing(), 250);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, shippingMethodId, couponCode, customer.country]);
+  }, [items, shippingMethodId, couponCode, customer.country, siteSlug]);
 
   const submit = async () => {
     if (!customer.name.trim() || !customer.email.includes("@")) {
@@ -146,11 +150,12 @@ export function StoreOrderPanel({
       : `${galleryUrl}/store/success`;
     const successUrl = `${successBase}?session_id={CHECKOUT_SESSION_ID}`;
     const paypalSuccessUrl = `${successBase}?provider=paypal`;
-    const response = await fetch(`/api/public-print-store/${encodeURIComponent(identifier)}/checkout`, {
+    const response = await fetch(`/api/public-print-store/${encodeURIComponent(identifier)}/checkout${siteQuery}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...requestBody(),
+        note: buyerNote.trim(),
         successUrl,
         paypalSuccessUrl,
         cancelUrl: currentUrl,
@@ -207,6 +212,13 @@ export function StoreOrderPanel({
             <span>Send me updates and special offers.</span>
           </label>
         )}
+      </Section>
+
+      <Section title="Order instructions">
+        <label className="grid gap-2 text-sm font-medium">
+          Note for the seller <span className="text-xs font-normal text-[#666]">Optional. Please do not include payment details.</span>
+          <textarea maxLength={1000} rows={3} value={buyerNote} onChange={(event) => setBuyerNote(event.target.value)} className="w-full resize-y border p-3 text-sm" placeholder="Anything we should know about your order?" />
+        </label>
       </Section>
 
       <div className="mt-7 flex items-start gap-3 border bg-[#f8f8f6] p-4 text-sm">

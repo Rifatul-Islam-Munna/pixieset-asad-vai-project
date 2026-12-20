@@ -11,7 +11,7 @@ import { Plan, PlanDocument } from 'src/admin/entities/plan.entity';
 import { UpdateHomepageDto } from './dto/update-homepage.dto';
 import { CreateHomepageSubdomainDto, UpdateHomepageSubdomainDto } from './dto/homepage-subdomain.dto';
 import { Homepage, HomepageDocument } from './entities/homepage.entity';
-import { hashHomepagePin, HOMEPAGE_PIN_PATTERN, homepageCredential, issueHomepageAccess, verifyHomepageAccess, verifyHomepageCredential, HomepageAttemptLimiter } from './homepage-pin';
+import { hashHomepagePin, HOMEPAGE_PIN_ERROR, HOMEPAGE_PIN_PATTERN, homepageCredential, issueHomepageAccess, verifyHomepageAccess, verifyHomepageCredential, HomepageAttemptLimiter } from './homepage-pin';
 import {
   ImagorService,
   type ImagorWatermark,
@@ -139,7 +139,7 @@ export class HomepageService {
 
   private async prepareSitePin(userId: string, pin?: string): Promise<string | undefined> {
     if (pin === undefined) return undefined;
-    if (typeof pin !== 'string' || (pin !== '' && !HOMEPAGE_PIN_PATTERN.test(pin))) throw new BadRequestException('PIN must contain 6 to 8 digits');
+    if (typeof pin !== 'string' || (pin !== '' && !HOMEPAGE_PIN_PATTERN.test(pin))) throw new BadRequestException(HOMEPAGE_PIN_ERROR);
     if (!pin) return '';
     const owner = await this.userModel.findById(userId).select('planFeatures').lean();
     if (!owner?.planFeatures?.passwordProtection) throw new ConflictException('Current plan does not allow Password Protection.');

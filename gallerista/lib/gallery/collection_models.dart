@@ -51,6 +51,7 @@ class Collection {
     this.createdAt,
     this.settings = const {},
     this.clientEmails = const [],
+    this.homepageSiteIds = const [],
   });
 
   final String id;
@@ -68,6 +69,7 @@ class Collection {
   final DateTime? createdAt;
   final Map<String, dynamic> settings;
   final List<String> clientEmails;
+  final List<String> homepageSiteIds;
 
   bool get isPublished => status == 'published';
   bool get isStarred => settings['starred'] == true;
@@ -112,6 +114,12 @@ class Collection {
       expiresAt: _date(json['expiresAt']),
       createdAt: _date(json['createdAt']),
       settings: _map(json['settings']),
+      homepageSiteIds: (json['homepageSiteIds'] is List
+              ? json['homepageSiteIds'] as List
+              : const [])
+          .whereType<String>()
+          .where((value) => value.isNotEmpty)
+          .toList(),
       clientEmails:
           (json['clientEmails'] is List
                   ? json['clientEmails'] as List

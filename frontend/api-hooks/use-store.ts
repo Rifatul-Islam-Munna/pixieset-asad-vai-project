@@ -37,7 +37,7 @@ export type StoreProductRecord = {
   createdAt?: string;
 };
 
-export type StoreProductOption = { name: string; values: string[] };
+export type StoreProductOption = { name: string; values: string[]; displayLayout?: "radio" | "dropdown" };
 
 export type StorePackageItem = {
   productId?: string;
@@ -54,6 +54,9 @@ export type StoreProductVariant = {
   options: Record<string, string>;
   price: number;
   hidden?: boolean;
+  extraShipping?: number;
+  sortOrder?: number;
+  isDefault?: boolean;
 };
 
 export type StorePriceSheetRecord = {
@@ -132,6 +135,8 @@ export type StoreOrderRecord = {
   trackingNumber?: string;
   trackingUrl?: string;
   note?: string;
+  sellerNote?: string;
+  professionalInfo?: { company?: string; taxId?: string; invoiceNote?: string };
   printLabNotificationStatus?: 'not-requested' | 'pending' | 'sent' | 'failed';
   printLabNotificationRecipient?: string;
   printLabNotificationSentAt?: string;

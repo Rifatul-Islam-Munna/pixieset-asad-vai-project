@@ -52,7 +52,17 @@ describe('price sheet gallery assignment', () => {
     await expect(service.assignPriceSheet(owner, sheetId, { collectionIds: [a, b], activateStore: true })).rejects.toThrow('one active gallery');
     expect(collections.updateMany).not.toHaveBeenCalled();
     await service.assignPriceSheet(owner, sheetId, { collectionIds: [a, b], activateStore: true });
-    expect(collections.updateMany).toHaveBeenCalledWith({ userId: owner, _id: { $in: [a, b] } }, { $set: { 'settings.store.priceSheetId': sheetId, 'settings.store.enabled': true, 'settings.store.storeStatus': true } });
+    const wasActive = { $or: [
+      { $eq: ['$settings.store.enabled', true] },
+      { $eq: ['$settings.store.storeStatus', true] },
+    ] };
+    expect(collections.updateMany).toHaveBeenCalledWith({ userId: owner, _id: { $in: [a, b] } }, [{ $set: {
+      'settings.store.priceSheetId': sheetId,
+      'settings.store.enabled': true,
+      'settings.store.storeStatus': true,
+      'settings.store.showPrintStoreNav': { $ifNull: [{ $cond: [wasActive, '$settings.store.showPrintStoreNav', true] }, true] },
+      'settings.store.showBuyPhotoButton': { $ifNull: [{ $cond: [wasActive, '$settings.store.showBuyPhotoButton', true] }, true] },
+    } }], { updatePipeline: true });
   });
   it('uses bounded server-side pages and escapes regex search, showing the explicit assignment before legacy references', async () => {
     const { service, collections, sheets } = fixture();

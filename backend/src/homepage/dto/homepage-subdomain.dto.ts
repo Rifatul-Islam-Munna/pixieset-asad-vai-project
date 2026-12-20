@@ -1,4 +1,5 @@
 import { IsBoolean, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { HOMEPAGE_PIN_ERROR, HOMEPAGE_PIN_OR_EMPTY_PATTERN } from '../homepage-pin';
 
 export class CreateHomepageSubdomainDto {
   @IsString()
@@ -13,7 +14,7 @@ export class CreateHomepageSubdomainDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^(?:[0-9]{6,8})?$/, { message: "PIN must contain 6 to 8 digits" })
+  @Matches(HOMEPAGE_PIN_OR_EMPTY_PATTERN, { message: HOMEPAGE_PIN_ERROR })
   pin?: string;
 }
 
@@ -34,6 +35,6 @@ export class UpdateHomepageSubdomainDto {
 
   @IsOptional()
   @IsString()
-  @Matches(/^(?:[0-9]{6,8})?$/, { message: "PIN must contain 6 to 8 digits" })
+  @Matches(HOMEPAGE_PIN_OR_EMPTY_PATTERN, { message: HOMEPAGE_PIN_ERROR })
   pin?: string;
 }

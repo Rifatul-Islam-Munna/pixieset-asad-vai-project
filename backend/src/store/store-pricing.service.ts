@@ -87,9 +87,9 @@ export class StorePricingService {
     const items = rawItems.map((raw: any) => {
       const product: any = productMap.get(String(raw.productId));
       if (!product) throw new BadRequestException('A cart product is no longer available');
-      const variants = (product.variants ?? []).filter((variant: any) => !variant.hidden);
+      const variants = product.variants ?? [];
       const variant = variants.length
-        ? variants.find((entry: any) => entry.id === raw.variantId)
+        ? variants.find((entry: any) => !entry.hidden && entry.id === raw.variantId)
         : undefined;
       if (variants.length && !variant) {
         throw new BadRequestException(`${product.name}: choose an available variation`);
@@ -118,9 +118,9 @@ export class StorePricingService {
         imageUrl: image?.url || raw.imageUrl || '',
         name: product.name,
         type: product.type,
-        variantId: variant?.id || raw.variantId,
-        variantLabel: variant?.label || raw.variantLabel || '',
-        options: variant?.options || raw.options || {},
+        variantId: variant?.id,
+        variantLabel: variant?.label ?? '',
+        options: variant?.options ?? {},
         crop: product.allowCrop === false || isVideo ? undefined : this.crop(raw.crop),
         quantity,
         unitPrice,

@@ -3,6 +3,7 @@
 import { FormEvent, type ReactNode, useMemo, useState } from "react";
 import Link from "next/link";
 import type { ClientBlogPost } from "@/lib/client-blog";
+import { HOMEPAGE_PIN_INPUT_PATTERN, HOMEPAGE_PIN_MAX_LENGTH, HOMEPAGE_PIN_MIN_LENGTH, homepagePinError } from "@/lib/homepage-subdomain";
 import { publicHomepageBlogPath } from "@/lib/public-site-url";
 import {
   Globe2,
@@ -79,7 +80,7 @@ export function PublicHomepage({ initialData }: { initialData: PublicHomepageDat
 
   const unlock = async (event: FormEvent) => {
     event.preventDefault();
-    if (!password) return;
+    if (!password || homepagePinError(!!data.hasPin, password)) return;
     setUnlocking(true);
     setError("");
     try {
@@ -103,20 +104,23 @@ export function PublicHomepage({ initialData }: { initialData: PublicHomepageDat
           <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-[#111] text-white"><LockKeyhole className="size-6" /></div>
           {data.logoUrl && <img src={data.logoUrl} alt="" className="mx-auto mt-6 h-12 max-w-32 object-contain" />}
           <h1 className="mt-6 text-2xl font-semibold uppercase tracking-[0.1em]">{data.brandName}</h1>
-          <p className="mt-3 text-sm text-[#666]">Enter the {data.hasPin ? "PIN" : "password"} to view this photographer homepage.</p>
+          <p className="mt-3 text-sm text-[#666]">Enter the {data.hasPin ? "4–10 digit PIN" : "password"} to view this photographer homepage.</p>
           <input
             type="password"
             value={password}
             onChange={(event) => setPassword(data.hasPin ? event.target.value.replace(/[^0-9]/g, "") : event.target.value)}
             inputMode={data.hasPin ? "numeric" : undefined}
             autoComplete="off"
-            maxLength={data.hasPin ? 8 : 100}
+            minLength={data.hasPin ? HOMEPAGE_PIN_MIN_LENGTH : undefined}
+            maxLength={data.hasPin ? HOMEPAGE_PIN_MAX_LENGTH : 100}
+            pattern={data.hasPin ? HOMEPAGE_PIN_INPUT_PATTERN : undefined}
+            required
             placeholder={data.hasPin ? "Homepage PIN" : "Homepage password"}
             className="mt-8 h-12 w-full border px-4 text-sm outline-none focus:border-[#18b89f]"
             autoFocus
           />
           {error && <p className="mt-3 text-sm font-semibold text-red-600">{error}</p>}
-          <button type="submit" disabled={unlocking || !password} className="mt-5 inline-flex h-12 w-full items-center justify-center gap-2 bg-[#111] text-sm font-bold text-white disabled:opacity-50">
+          <button type="submit" disabled={unlocking || !password || Boolean(homepagePinError(!!data.hasPin, password))} className="mt-5 inline-flex h-12 w-full items-center justify-center gap-2 bg-[#111] text-sm font-bold text-white disabled:opacity-50">
             {unlocking && <Loader2 className="size-4 animate-spin" />}View Homepage
           </button>
         </form>

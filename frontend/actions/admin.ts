@@ -573,6 +573,7 @@ export async function updateHomeCms(payload: HomeCmsData) {
   revalidatePath("/register");
   revalidatePath("/terms-of-service");
   revalidatePath("/privacy-policy");
+  revalidatePath("/legal/cookies");
   return mergeHomeCms(data);
 }
 

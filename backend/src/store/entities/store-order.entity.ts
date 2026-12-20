@@ -192,6 +192,10 @@ export class StoreOrder {
   @Prop({ default: '' })
   note: string;
 
+  // Internal to the seller. Query it explicitly only in the authenticated Orders dashboard.
+  @Prop({ type: String, select: false })
+  sellerNote?: string;
+
   @Prop()
   printLabAccessTokenHash?: string;
 

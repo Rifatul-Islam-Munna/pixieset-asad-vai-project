@@ -1,6 +1,6 @@
 import { PublicStoreCheckoutPage } from "@/components/dashboard/public-store-checkout-page";
 import { apiBaseUrl } from "@/lib/api-base-url";
-import { tenantSlugFromHost } from "@/lib/tenant-host";
+import { publicTenantSlugFromHeaders } from "@/lib/tenant-host";
 import { headers } from "next/headers";
 
 async function getStore(identifier: string, siteSlug: string) {
@@ -19,13 +19,14 @@ export default async function CollectionCheckoutPage({
 }) {
   const { name, galary } = await params;
   const [data, requestHeaders] = await Promise.all([getStore(galary, name), headers()]);
-  const tenant = tenantSlugFromHost(requestHeaders.get("x-forwarded-host") || requestHeaders.get("host"));
+  const tenant = publicTenantSlugFromHeaders(requestHeaders);
   const galleryPath = `/${encodeURIComponent(galary)}`;
 
   return (
     <PublicStoreCheckoutPage
       data={data}
       identifier={data?.collection?._id ?? galary}
+      siteSlug={name}
       backHref={tenant === name ? galleryPath : `/collection/${encodeURIComponent(name)}${galleryPath}`}
     />
   );

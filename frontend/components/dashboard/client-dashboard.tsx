@@ -1,5 +1,7 @@
 "use client";
 
+import { buildProductVariants, parseProductOptionValues, productOptionError } from "@/lib/store-product-options";
+
 import { confirmAction, promptAction } from "@/lib/app-dialog";
 import { createEmailTemplateDraft, prepareEmailTemplateSave, savedEmailTemplates } from "@/lib/email-template-library";
 import {
@@ -8685,8 +8687,14 @@ function StoreOrdersPanel() {
   const [viewOrderId, setViewOrderId] = useState<string | null>(null);
   const viewOrder = orders.find(order => order._id === viewOrderId) ?? null;
   const [trackingDraft, setTrackingDraft] = useState({ trackingNumber: '', trackingUrl: '' });
+  const [sellerNoteDraft, setSellerNoteDraft] = useState("");
+  const address = viewOrder?.customer?.address;
+  const deliveryAddress = address ? [
+    address.line1, address.line2, [address.city, address.state, address.postalCode].filter(Boolean).join(", "), address.country,
+  ].filter((line): line is string => typeof line === "string" && line.trim().length > 0) : [];
   const setViewOrder = (order: StoreOrderRecord | null) => {
     setViewOrderId(order?._id ?? null);
+    setSellerNoteDraft(order?.sellerNote ?? "");
     if (order) setTrackingDraft({ trackingNumber: order.trackingNumber || '', trackingUrl: order.trackingUrl || '' });
   };
   const [form, setForm] = useState({
@@ -8778,6 +8786,9 @@ function StoreOrdersPanel() {
             <div key="customer">
               <p className="font-medium">{order.customer?.name}</p>
               <p className="text-xs text-[#777]">{order.customer?.email}</p>
+              {order.customer?.phone && <p className="text-xs text-[#777]">{order.customer.phone}</p>}
+              {order.note && <span className="mt-1 inline-block text-xs font-semibold text-[#6337d8]">Buyer note</span>}
+              {order.sellerNote && <span className="ml-2 inline-block text-xs font-semibold text-[#555]">Seller note</span>}
             </div>,
             `${order.items?.length ?? 0} item`,
             <div key="shipping">
@@ -8869,6 +8880,37 @@ function StoreOrdersPanel() {
                     {money(viewOrder.total, currency)}
                   </p>
                 </div>
+              </div>
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <section className="min-w-0 border p-4 text-sm">
+                  <h3 className="font-semibold">Customer details</h3>
+                  <dl className="mt-3 grid gap-2 break-words">
+                    <div><dt className="text-xs text-[#666]">Name</dt><dd>{viewOrder.customer?.name || "Not provided"}</dd></div>
+                    <div><dt className="text-xs text-[#666]">Email</dt><dd>{viewOrder.customer?.email || "Not provided"}</dd></div>
+                    <div><dt className="text-xs text-[#666]">Phone</dt><dd>{viewOrder.customer?.phone || "Not provided"}</dd></div>
+                    <div><dt className="text-xs text-[#666]">Delivery address</dt><dd className="whitespace-pre-line">{deliveryAddress.join("\n") || "Not provided"}</dd></div>
+                    {viewOrder.professionalInfo?.company && <div><dt className="text-xs text-[#666]">Company</dt><dd>{viewOrder.professionalInfo.company}</dd></div>}
+                    {viewOrder.professionalInfo?.taxId && <div><dt className="text-xs text-[#666]">Tax ID</dt><dd>{viewOrder.professionalInfo.taxId}</dd></div>}
+                    {viewOrder.professionalInfo?.invoiceNote && <div><dt className="text-xs text-[#666]">Invoice note</dt><dd className="whitespace-pre-wrap">{viewOrder.professionalInfo.invoiceNote}</dd></div>}
+                  </dl>
+                </section>
+                <section className="min-w-0 border p-4 text-sm">
+                  <h3 className="font-semibold">Buyer note</h3>
+                  <p className="mt-2 whitespace-pre-wrap break-words text-[#555]">{viewOrder.note || "No note from the buyer."}</p>
+                  <form className="mt-4 grid gap-2 border-t pt-4" onSubmit={(event) => {
+                    event.preventDefault();
+                    const value = sellerNoteDraft.trim();
+                    updateOrder.mutate({ orderId: viewOrder._id, payload: { sellerNote: value } }, {
+                      onSuccess: () => toast.success("Seller note saved"),
+                      onError: (error) => toast.error(error.message),
+                    });
+                  }}>
+                    <label htmlFor="private-seller-note" className="font-semibold">Private seller note</label>
+                    <p className="text-xs text-[#666]">Only visible in your Orders dashboard. Not sent to customers or the print lab.</p>
+                    <textarea id="private-seller-note" rows={4} maxLength={1000} value={sellerNoteDraft} onChange={(event) => setSellerNoteDraft(event.target.value)} className="w-full resize-y border p-2.5" placeholder="Packing, follow-up, or fulfillment notes" />
+                    <Button type="submit" variant="outline" size="sm" className="justify-self-start" disabled={updateOrder.isPending || sellerNoteDraft.trim() === (viewOrder.sellerNote ?? "")}>Save seller note</Button>
+                  </form>
+                </section>
               </div>
               <div className="mt-4 border p-4 text-sm">
                 <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#777]">Customer shipment tracking</p>
@@ -10632,8 +10674,8 @@ function StorePricingPanel() {
   };
 
   const saveFreePrintConfig = () => {
-    const sizes = optionValueList(freePrintForm.sizes);
-    const papers = optionValueList(freePrintForm.papers);
+    const sizes = parseProductOptionValues(freePrintForm.sizes);
+    const papers = parseProductOptionValues(freePrintForm.papers);
     if (!sizes.length || !papers.length) {
       toast.error("Add at least one size and one paper option");
       return;
@@ -11090,8 +11132,8 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
   };
 
   const saveFreePrintConfig = () => {
-    const sizes = optionValueList(freePrintForm.sizes);
-    const papers = optionValueList(freePrintForm.papers);
+    const sizes = parseProductOptionValues(freePrintForm.sizes);
+    const papers = parseProductOptionValues(freePrintForm.papers);
     if (!sizes.length || !papers.length) {
       toast.error('Add at least one size and one paper option');
       return;
@@ -11218,7 +11260,7 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
           {sheet.isDefault && <p className="text-xs font-semibold text-[#6337d8]">Default price sheet</p>}
         </div>
       </section>
-      <div className="mt-7 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-semibold">Products and prices</h2><p className="mt-1 text-sm text-[#667085]">Edit a product to change its price, image or available options.</p></div></div>
+      <div className="mt-7 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-semibold">Products and prices</h2><p className="mt-1 text-sm text-[#667085]">Edit a product to change its name, description, price, pictures or options. For a new category, choose a self-fulfilled item and select Other.</p></div></div>
 
       {products.length ? (
         <div className="mt-5 flex flex-col gap-8">
@@ -11600,73 +11642,6 @@ function RichTextEditor({
   );
 }
 
-const defaultSelfFulfilledOptions: StoreProductOption[] = [
-  {
-    name: "Size",
-    values: [
-      "4 x 6",
-      "5 x 7",
-      "8 x 10",
-      "8 x 12",
-      "11 x 14",
-      "12 x 18",
-      "16 x 20",
-    ],
-  },
-  { name: "Paper", values: ["Glossy", "Matte"] },
-];
-
-function optionValueList(value: string) {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function optionValuesText(values: string[]) {
-  return values.join(", ");
-}
-
-function variantId(options: Record<string, string>) {
-  return Object.entries(options)
-    .map(([name, value]) => `${name}:${value}`)
-    .join("|");
-}
-
-function buildProductVariants(
-  options: StoreProductOption[],
-  existing: StoreProductVariant[],
-  basePrice: number,
-) {
-  const activeOptions = options
-    .map((option) => ({
-      name: option.name.trim(),
-      values: option.values.map((value) => value.trim()).filter(Boolean),
-    }))
-    .filter((option) => option.name && option.values.length);
-  if (!activeOptions.length) return [];
-
-  const combinations = activeOptions.reduce<Record<string, string>[]>(
-    (rows, option) =>
-      rows.flatMap((row) =>
-        option.values.map((value) => ({ ...row, [option.name]: value })),
-      ),
-    [{}],
-  );
-
-  return combinations.map((combo) => {
-    const id = variantId(combo);
-    const previous = existing.find((variant) => variant.id === id);
-    return {
-      id,
-      label: Object.values(combo).join(", "),
-      options: combo,
-      price: previous?.price ?? basePrice,
-      hidden: previous?.hidden ?? false,
-    };
-  });
-}
-
 const productCategoryOptions = ["Prints", "Packages", "Digital", "Wall Art", "Cards", "Albums & Books", "Gifts"];
 
 function ProductEditorDialog({
@@ -11712,8 +11687,16 @@ function ProductEditorDialog({
     singleImageRestriction: false,
   });
 
+  const [optionDraft, setOptionDraft] = useState<{
+    index: number | null;
+    name: string;
+    values: string;
+    displayLayout: "radio" | "dropdown";
+  } | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    setOptionDraft(null);
     if (product) {
       const category = product.category || (type === "digital-download"
         ? "Digital Downloads" : type === "package" ? "Packages" : "Prints");
@@ -11733,9 +11716,7 @@ function ProductEditorDialog({
         exemptFromSalesTax: Boolean(product.exemptFromSalesTax),
         limitOnePerCheckout: Boolean(product.limitOnePerCheckout),
         allowBulkPurchase: Boolean(product.allowBulkPurchase),
-        options:
-          product.options ??
-          (type === "self-fulfilled" ? defaultSelfFulfilledOptions : []),
+        options: product.options ?? [],
         variants: product.variants ?? [],
         packageItems: product.packageItems ?? [],
         estimatedCost: String(product.estimatedCost ?? 0),
@@ -11744,8 +11725,6 @@ function ProductEditorDialog({
       });
       return;
     }
-    const defaultOptions =
-      type === "self-fulfilled" ? defaultSelfFulfilledOptions : [];
     setForm({
       name:
         type === "digital-download"
@@ -11768,11 +11747,8 @@ function ProductEditorDialog({
       exemptFromSalesTax: false,
       limitOnePerCheckout: false,
       allowBulkPurchase: false,
-      options: defaultOptions,
-      variants:
-        type === "self-fulfilled"
-          ? buildProductVariants(defaultOptions, [], 0)
-          : [],
+      options: [],
+      variants: [],
       packageItems: [],
       estimatedCost: "0",
       labCost: "0",
@@ -11780,17 +11756,50 @@ function ProductEditorDialog({
     });
   }, [open, product, type]);
 
-  useEffect(() => {
-    if (!open || type !== "self-fulfilled") return;
-    setForm((current) => ({
-      ...current,
-      variants: buildProductVariants(
-        current.options,
-        current.variants,
-        Number(current.price) || 0,
-      ),
-    }));
-  }, [form.options, form.price, open, type]);
+  const inspectedOption = optionDraft ? {
+    name: optionDraft.name.trim(),
+    values: parseProductOptionValues(optionDraft.values),
+    displayLayout: optionDraft.displayLayout,
+  } : undefined;
+  const optionError = inspectedOption
+    ? productOptionError(inspectedOption, form.options.filter((_, index) => index !== optionDraft?.index))
+    : "";
+
+  const applyOption = () => {
+    if (!optionDraft || !inspectedOption || optionError) return;
+    setForm((current) => {
+      const index = optionDraft.index;
+      const oldName = index !== null ? current.options[index]?.name : undefined;
+      const options = index === null
+        ? [...current.options, inspectedOption]
+        : current.options.map((option, itemIndex) => itemIndex === index ? inspectedOption : option);
+      const existing = oldName && oldName !== inspectedOption.name
+        ? current.variants.map((variant) => ({
+            ...variant,
+            options: Object.fromEntries(Object.entries(variant.options ?? {}).map(([name, value]) =>
+              [name === oldName ? inspectedOption.name : name, value],
+            )),
+          }))
+        : current.variants;
+      return {
+        ...current,
+        options,
+        variants: buildProductVariants(options, existing, Number(current.price) || 0),
+      };
+    });
+    setOptionDraft(null);
+  };
+
+  const removeOption = (index: number) => {
+    setForm((current) => {
+      const options = current.options.filter((_, itemIndex) => index !== itemIndex);
+      return {
+        ...current,
+        options,
+        variants: buildProductVariants(options, current.variants, Number(current.price) || 0),
+      };
+    });
+  };
 
   const usesCustomCategory = type === "self-fulfilled" && form.category === "Other";
   const category = usesCustomCategory
@@ -11810,8 +11819,8 @@ function ProductEditorDialog({
       images: form.images,
       downloadType: type === "digital-download" ? form.downloadType : undefined,
       downloadSize: type === "digital-download" ? form.downloadSize : undefined,
-      options: type === "self-fulfilled" ? form.options : [],
-      variants: type === "self-fulfilled" ? form.variants : [],
+      options: form.options,
+      variants: form.variants,
       noImageRequired: form.noImageRequired,
       exemptFromSalesTax: form.exemptFromSalesTax,
       limitOnePerCheckout: form.limitOnePerCheckout,
@@ -11927,6 +11936,31 @@ function ProductEditorDialog({
           )}
 
           <Field>
+            <FieldLabel htmlFor="store-product-name" className="font-bold">Product Name</FieldLabel>
+            <Input
+              id="store-product-name"
+              value={form.name}
+              onChange={(event) =>
+                setForm((current) => ({ ...current, name: event.target.value }))
+              }
+              placeholder='e.g. 4x6" Print, 8x10" Print Metallic, 16x20" Canvas'
+              className="h-12 rounded-none"
+            />
+          </Field>
+
+          <Field>
+            <FieldLabel id="store-product-description-label" className="font-bold">Product Description</FieldLabel>
+            <RichTextEditor
+              value={form.description}
+              labelledBy="store-product-description-label"
+              onChange={(description) =>
+                setForm((current) => ({ ...current, description }))
+              }
+            />
+            <p className="text-xs text-[#666]">Describe what buyers receive. This appears in the gallery store.</p>
+          </Field>
+
+          <Field>
             <FieldLabel className="font-bold">Product Images</FieldLabel>
             <label className="flex min-h-[150px] cursor-pointer flex-col items-center justify-center border border-dashed bg-white text-center">
               <FileUp className="size-8 text-[#6337d8]" />
@@ -11978,31 +12012,6 @@ function ProductEditorDialog({
                 ))}
               </div>
             )}
-          </Field>
-
-          <Field>
-            <FieldLabel htmlFor="store-product-name" className="font-bold">Product Name</FieldLabel>
-            <Input
-              id="store-product-name"
-              value={form.name}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, name: event.target.value }))
-              }
-              placeholder='e.g. 4x6" Print, 8x10" Print Metallic, 16x20" Canvas'
-              className="h-12 rounded-none"
-            />
-          </Field>
-
-          <Field>
-            <FieldLabel id="store-product-description-label" className="font-bold">Product Description</FieldLabel>
-            <RichTextEditor
-              value={form.description}
-              labelledBy="store-product-description-label"
-              onChange={(description) =>
-                setForm((current) => ({ ...current, description }))
-              }
-            />
-            <p className="text-xs text-[#666]">Describe what buyers receive. This appears in the gallery store.</p>
           </Field>
 
           <div className="grid gap-5 sm:grid-cols-2">
@@ -12097,12 +12106,13 @@ function ProductEditorDialog({
               </select>
               {usesCustomCategory && (
                 <Field>
-                  <FieldLabel htmlFor="store-product-custom-category" className="font-bold">Custom Category Name</FieldLabel>
+                  <FieldLabel htmlFor="store-product-custom-category" className="font-bold">Custom category name</FieldLabel>
                   <Input
                     id="store-product-custom-category"
                     className="h-12 rounded-none"
                     maxLength={100}
                     placeholder="e.g. Keepsakes"
+                    aria-required={product?.category !== "Other"}
                     value={form.customCategory}
                     onChange={(event) => setForm((current) => ({ ...current, customCategory: event.target.value }))}
                   />
@@ -12241,80 +12251,34 @@ function ProductEditorDialog({
             </div>
           )}
 
-          {type === "self-fulfilled" && (
-            <div className="grid gap-5">
+          <div className="grid gap-5">
               <div>
                 <p className="text-base font-bold">Product Options</p>
+                <p className="mt-1 text-sm text-[#777]">
+                  Add only the choices this product needs. For example: frame, card fold, cover or page count.
+                </p>
                 <div className="mt-3 grid gap-2">
                   {form.options.map((option, index) => (
-                    <div
-                      key={`${option.name}-${index}`}
-                      className="grid gap-3 bg-[#f7f7f7] p-4 md:grid-cols-[170px_1fr_auto]"
-                    >
-                      <Input
-                        value={option.name}
-                        onChange={(event) =>
-                          setForm((current) => ({
-                            ...current,
-                            options: current.options.map((item, itemIndex) =>
-                              itemIndex === index
-                                ? { ...item, name: event.target.value }
-                                : item,
-                            ),
-                          }))
-                        }
-                        className="h-11 rounded-none bg-white"
-                        placeholder="Option name"
-                      />
-                      <Input
-                        value={optionValuesText(option.values)}
-                        onChange={(event) =>
-                          setForm((current) => ({
-                            ...current,
-                            options: current.options.map((item, itemIndex) =>
-                              itemIndex === index
-                                ? {
-                                    ...item,
-                                    values: optionValueList(event.target.value),
-                                  }
-                                : item,
-                            ),
-                          }))
-                        }
-                        className="h-11 rounded-none bg-white"
-                        placeholder="Comma separated values"
-                      />
-                      <button
-                        type="button"
-                        className="flex h-11 items-center justify-center px-3 text-red-600"
-                        onClick={() =>
-                          setForm((current) => ({
-                            ...current,
-                            options: current.options.filter(
-                              (_, itemIndex) => itemIndex !== index,
-                            ),
-                          }))
-                        }
-                        aria-label="Remove option"
-                      >
+                    <div key={`${option.name}-${index}`} className="flex items-start gap-2 rounded-md border p-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="break-words text-sm font-semibold">{option.name}</p>
+                        <p className="break-words text-xs text-[#666]">{option.values.join(", ")}</p>
+                        <p className="mt-1 text-xs text-[#666]">{option.displayLayout === "dropdown" ? "Dropdown" : "Radio buttons"}</p>
+                      </div>
+                      <button type="button" className="inline-flex size-9 items-center justify-center rounded-md hover:bg-[#eff8f6]"
+                        aria-label={`Edit option ${option.name}`}
+                        onClick={() => setOptionDraft({ index, name: option.name, values: option.values.join(", "), displayLayout: option.displayLayout ?? "radio" })}>
+                        <Pencil className="size-4" />
+                      </button>
+                      <button type="button" className="inline-flex size-9 items-center justify-center rounded-md text-red-600 hover:bg-red-50"
+                        aria-label={`Remove option ${option.name}`} onClick={() => removeOption(index)}>
                         <Trash2 className="size-4" />
                       </button>
                     </div>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  className="mt-3 text-sm font-bold text-[#6337d8]"
-                  onClick={() =>
-                    setForm((current) => ({
-                      ...current,
-                      options: [
-                        ...current.options,
-                        { name: "Option", values: ["Value"] },
-                      ],
-                    }))
-                  }
-                >
+                <button type="button" className="mt-3 text-sm font-bold text-[#087d70] hover:underline"
+                  onClick={() => setOptionDraft({ index: null, name: "", values: "", displayLayout: "radio" })}>
                   + Add product option
                 </button>
               </div>
@@ -12327,7 +12291,7 @@ function ProductEditorDialog({
                   </p>
                 </div>
                 <div className="mt-3 max-h-[360px] overflow-y-auto border bg-white">
-                  <div className="grid grid-cols-[1fr_120px_64px] border-b bg-[#fafafa] px-4 py-3 text-xs font-bold uppercase text-[#777]">
+                  <div className="grid grid-cols-[minmax(0,1fr)_72px_40px] sm:grid-cols-[minmax(0,1fr)_120px_64px] border-b bg-[#fafafa] px-4 py-3 text-xs font-bold uppercase text-[#777]">
                     <span>Variation</span>
                     <span>Price</span>
                     <span className="text-center">Hide</span>
@@ -12335,7 +12299,7 @@ function ProductEditorDialog({
                   {form.variants.map((variant) => (
                     <div
                       key={variant.id}
-                      className="grid grid-cols-[1fr_120px_64px] items-center gap-3 border-b px-4 py-2 last:border-b-0"
+                      className="grid grid-cols-[minmax(0,1fr)_72px_40px] sm:grid-cols-[minmax(0,1fr)_120px_64px] items-center gap-3 border-b px-4 py-2 last:border-b-0"
                     >
                       <span
                         className={cn(
@@ -12395,8 +12359,7 @@ function ProductEditorDialog({
                   )}
                 </div>
               </div>
-            </div>
-          )}
+          </div>
 
           {type === "self-fulfilled" && (
             <div className="grid gap-5">
@@ -12451,6 +12414,48 @@ function ProductEditorDialog({
             {pending ? "Saving..." : "Save"}
           </Button>
         </DialogFooter>
+        <Dialog open={!!optionDraft} onOpenChange={(next) => { if (!next) setOptionDraft(null); }}>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[480px]">
+            <DialogHeader>
+              <DialogTitle className="uppercase">{optionDraft?.index === null ? "Add Product Option" : "Edit Product Option"}</DialogTitle>
+              <DialogDescription>Choose what customers can select and how it appears in the store.</DialogDescription>
+            </DialogHeader>
+            {optionDraft && (
+              <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); applyOption(); }}>
+                <Field>
+                  <FieldLabel htmlFor="product-option-name">Name</FieldLabel>
+                  <Input id="product-option-name" placeholder="e.g. Frame, Mat, Cover" autoFocus
+                    value={optionDraft.name} maxLength={80}
+                    onChange={(event) => setOptionDraft({ ...optionDraft, name: event.target.value })} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="product-option-values">Values</FieldLabel>
+                  <textarea id="product-option-values" placeholder="e.g. Black, Natural Oak, White"
+                    className="min-h-20 w-full rounded-md border bg-white px-3 py-2 text-sm"
+                    value={optionDraft.values} maxLength={3700}
+                    onChange={(event) => setOptionDraft({ ...optionDraft, values: event.target.value })} />
+                  <p className="text-xs text-[#666]">Separate choices with a comma or a new line.</p>
+                </Field>
+                <fieldset className="grid gap-2">
+                  <legend className="mb-2 text-sm font-semibold">Display Layout</legend>
+                  {([["radio", "Radio buttons"], ["dropdown", "Dropdown"]] as const).map(([value, label]) => (
+                    <label key={value} className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm">
+                      <input type="radio" name="product-option-layout" value={value} className="accent-[#087d70]"
+                        checked={optionDraft.displayLayout === value}
+                        onChange={() => setOptionDraft({ ...optionDraft, displayLayout: value })} />
+                      {label}
+                    </label>
+                  ))}
+                </fieldset>
+                {!!optionDraft.name && !!optionDraft.values && optionError && <p role="alert" className="text-xs text-red-600">{optionError}</p>}
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setOptionDraft(null)}>Cancel</Button>
+                  <Button type="submit" className="bg-[#087d70] text-white hover:bg-[#066f64]" disabled={!!optionError}>Apply</Button>
+                </DialogFooter>
+              </form>
+            )}
+          </DialogContent>
+        </Dialog>
       </DialogContent>
     </Dialog>
   );

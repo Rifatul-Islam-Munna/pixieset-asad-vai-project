@@ -1,3 +1,5 @@
+import { normalizeProductOptions } from './product-options';
+import { normalizeOrderNote } from './order-note';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -595,12 +597,27 @@ export class StoreService {
       }
     }
     const set: Record<string, unknown> = { 'settings.store.priceSheetId': id };
-    if (dto.activateStore === true) {
-      set['settings.store.enabled'] = true;
-      set['settings.store.storeStatus'] = true;
-    }
-    // Only modify the chosen pricing reference and explicitly requested activation.
-    const result = await this.collectionModel.updateMany(selected, { $set: set });
+    // Launching a store must expose a way to shop, even when a preset hides it.
+    // Reassigning the sheet of an already active gallery keeps its visibility settings.
+    const wasActive = {
+      $or: [
+        { $eq: ['$settings.store.enabled', true] },
+        { $eq: ['$settings.store.storeStatus', true] },
+      ],
+    };
+    const result = dto.activateStore === true
+      ? await this.collectionModel.updateMany(selected, [{ $set: {
+          ...set,
+          'settings.store.enabled': true,
+          'settings.store.storeStatus': true,
+          'settings.store.showPrintStoreNav': {
+            $ifNull: [{ $cond: [wasActive, '$settings.store.showPrintStoreNav', true] }, true],
+          },
+          'settings.store.showBuyPhotoButton': {
+            $ifNull: [{ $cond: [wasActive, '$settings.store.showBuyPhotoButton', true] }, true],
+          },
+        } }], { updatePipeline: true })
+      : await this.collectionModel.updateMany(selected, { $set: set });
     if (result.matchedCount !== ids.length) throw new BadRequestException('Gallery selection changed. Refresh and try again.');
     await this.priceSheetModel.updateOne({ _id: id, userId }, { $addToSet: { collectionIds: { $each: ids } } });
     await this.priceSheetModel.updateMany({ userId, _id: { $ne: id }, collectionIds: { $in: ids } }, { $pull: { collectionIds: { $in: ids } } });
@@ -636,7 +653,7 @@ export class StoreService {
       images: dto.images ?? [],
       downloadType: dto.type === 'digital-download' ? dto.downloadType ?? 'single-photo' : undefined,
       downloadSize: dto.type === 'digital-download' ? dto.downloadSize ?? 'High Resolution Original (Full res)' : undefined,
-      options: dto.options ?? [],
+      options: normalizeProductOptions(dto.options ?? [], dto.variants ?? []),
       variants: dto.variants ?? [],
       noImageRequired: Boolean(dto.noImageRequired),
       exemptFromSalesTax: Boolean(dto.exemptFromSalesTax),
@@ -656,7 +673,11 @@ export class StoreService {
     const product = await this.productModel.findOne({ _id: productId, userId, priceSheetId });
     if (!product) throw new NotFoundException('Product not found');
     if (dto.name !== undefined && !dto.name?.trim()) throw new BadRequestException('Product name is required');
+    const options = dto.options !== undefined || dto.variants !== undefined
+      ? normalizeProductOptions(dto.options ?? product.options ?? [], dto.variants ?? product.variants ?? [])
+      : undefined;
     Object.assign(product, dto);
+    if (options !== undefined) product.options = options;
     if (dto.name !== undefined) product.name = dto.name.trim();
     if (!product.slug) product.slug = `product-${product._id}`;
     if (dto.type === 'digital-download' && !product.downloadSize) {
@@ -677,10 +698,12 @@ export class StoreService {
 
   async findOrders(userId: string, collectionId?: string) {
     await this.deleteExpiredUnpaidOrders(userId);
-    return this.orderModel.find({ userId, ...(collectionId ? { collectionId } : {}) }).sort({ createdAt: -1 }).lean();
+    return this.orderModel.find({ userId, ...(collectionId ? { collectionId } : {}) }).select('+sellerNote').sort({ createdAt: -1 }).lean();
   }
 
   async createOrder(userId: string, dto: any) {
+    const note = normalizeOrderNote(dto.note);
+    const sellerNote = normalizeOrderNote(dto.sellerNote);
     const customer = await this.upsertCustomerFromOrder(userId, dto.customer ?? {});
     if (!customer) throw new BadRequestException('Customer is required');
     const items = await Promise.all((dto.items ?? []).map(async (item) => {
@@ -747,7 +770,8 @@ export class StoreService {
       paymentStatus: dto.paymentStatus ?? 'paid',
       trackingNumber: dto.trackingNumber ?? '',
       trackingUrl: dto.trackingUrl ?? '',
-      note: dto.note ?? '',
+      note,
+      sellerNote,
     });
     await this.recalculateCustomer(userId, customer.email);
     return order.toObject();
@@ -756,7 +780,8 @@ export class StoreService {
   async updateOrder(userId: string, id: string, dto: any) {
     const order = await this.orderModel.findOne({ _id: id, userId });
     if (!order) throw new NotFoundException('Order not found');
-    // Only these owner-editable shipping fields and the status are accepted.
+    // Only these owner-editable fields are accepted. Buyer notes are not editable here.
+    if (dto.sellerNote !== undefined) order.sellerNote = normalizeOrderNote(dto.sellerNote);
     if (dto.trackingNumber !== undefined) {
       if (typeof dto.trackingNumber !== 'string' || dto.trackingNumber.length > 200) throw new BadRequestException('Invalid tracking number');
       order.trackingNumber = dto.trackingNumber.trim();

@@ -1,7 +1,7 @@
 "use client";
 
 import { confirmAction } from "@/lib/app-dialog";
-import { homepagePinError, homepagePinForCreate, homepageSubdomainError, suggestHomepageSubdomain } from "@/lib/homepage-subdomain";
+import { HOMEPAGE_PIN_INPUT_PATTERN, HOMEPAGE_PIN_MAX_LENGTH, HOMEPAGE_PIN_MIN_LENGTH, homepagePinError, homepagePinForCreate, homepageSubdomainError, suggestHomepageSubdomain } from "@/lib/homepage-subdomain";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Check,
@@ -370,7 +370,7 @@ export function HomepageSettingsPanel() {
                           {site.hasPassword && <p className="text-xs text-[#667085]">Your current {site.hasPin ? "PIN" : "password"} remains active until you save a new PIN.</p>}
                           <label className="grid gap-1.5 text-xs font-semibold">{site.hasPassword ? "Change PIN" : "Set PIN (required)"}
                             <div className="flex flex-wrap items-center gap-2">
-                              <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} aria-label={"PIN for " + site.slug} value={pinDraft} onChange={(event) => setPinDrafts((current) => ({ ...current, [site.id]: event.target.value.replace(/[^0-9]/g, "").slice(0, 8) }))} placeholder="Enter a 6-8 digit PIN" disabled={!canSetPin || updateSubdomain.isPending} className="h-10 min-w-0 flex-1 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6F57D9] disabled:opacity-50" />
+                              <input type="password" inputMode="numeric" autoComplete="new-password" maxLength={HOMEPAGE_PIN_MAX_LENGTH} aria-label={"PIN for " + site.slug} value={pinDraft} onChange={(event) => setPinDrafts((current) => ({ ...current, [site.id]: event.target.value.replace(/[^0-9]/g, "").slice(0, HOMEPAGE_PIN_MAX_LENGTH) }))} placeholder="Enter a 4–10 digit PIN" disabled={!canSetPin || updateSubdomain.isPending} className="h-10 min-w-0 flex-1 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6F57D9] disabled:opacity-50" />
                               <button type="button" onClick={() => void saveSitePin(site)} disabled={!canSetPin || updateSubdomain.isPending || Boolean(homepagePinError(true, pinDraft))} className="h-10 rounded-md bg-[#6337d8] px-3 text-xs font-semibold text-white disabled:opacity-50">{site.hasPassword ? "Change PIN" : "Save PIN"}</button>
                             </div>
                           </label>
@@ -409,7 +409,7 @@ export function HomepageSettingsPanel() {
                   <PinProtectionSwitch checked={newSitePinEnabled} disabled={!canCreateSubdomain || createSubdomain.isPending || (!newSitePinEnabled && !canSetPin)} onCheckedChange={(checked) => { if (checked && !canSetPin) return; setNewSitePinEnabled(checked); setSiteError(""); if (!checked) setNewSitePin(""); }} label="PIN protection for new subdomain" description={newSitePinEnabled ? "On - visitors must enter a PIN" : "Off - public homepage"} />
                   {newSitePinEnabled && (
                     <label className="mt-3 grid gap-1.5 border-t border-[#E8E5E1] pt-3 text-xs font-semibold">Homepage PIN (required)
-                      <input type="password" inputMode="numeric" autoComplete="new-password" required pattern="[0-9]{6,8}" minLength={6} maxLength={8} value={newSitePin} onChange={(event) => { setSiteError(""); setNewSitePin(event.target.value.replace(/[^0-9]/g, "").slice(0, 8)); }} placeholder="Enter a 6-8 digit PIN" disabled={!canCreateSubdomain || createSubdomain.isPending || !canSetPin} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
+                      <input type="password" inputMode="numeric" autoComplete="new-password" required pattern={HOMEPAGE_PIN_INPUT_PATTERN} minLength={HOMEPAGE_PIN_MIN_LENGTH} maxLength={HOMEPAGE_PIN_MAX_LENGTH} value={newSitePin} onChange={(event) => { setSiteError(""); setNewSitePin(event.target.value.replace(/[^0-9]/g, "").slice(0, HOMEPAGE_PIN_MAX_LENGTH)); }} placeholder="Enter a 4–10 digit PIN" disabled={!canCreateSubdomain || createSubdomain.isPending || !canSetPin} className="h-11 rounded-md border border-[#E8E5E1] bg-white px-3 text-sm outline-none focus:border-[#6337d8] disabled:opacity-50" />
                       <span className="text-[11px] font-normal text-[#667085]">A PIN is required while protection is on. You can change it anytime.</span>
                     </label>
                   )}

@@ -1,5 +1,6 @@
 import { GALLERY_LANGUAGES, type GalleryLanguage } from "@/lib/gallery-language";
 import { CLIENT_GALLERY_CATEGORIES } from "@/lib/gallery-categories";
+import { defaultCookiePolicy } from "@/lib/default-cookie-policy";
 
 export type HomeLanguage = "en" | "gr";
 
@@ -32,6 +33,7 @@ export type HomeCmsData = {
 export type LegalPages = {
   terms: { title: string; content: string };
   privacy: { title: string; content: string };
+  cookies: { title: string; content: string; bannerTitle: string; bannerMessage: string };
 };
 
 export type BrandSettings = {
@@ -428,6 +430,7 @@ export const defaultHomeCms: HomeCmsData = {
   emailTemplates: defaultEmailTemplates,
   legal: {
     en: {
+      cookies: defaultCookiePolicy.en,
       terms: {
         title: "Terms of Service",
         content:
@@ -440,6 +443,7 @@ export const defaultHomeCms: HomeCmsData = {
       },
     },
     gr: {
+      cookies: defaultCookiePolicy.gr,
       terms: {
         title: "ÎŒÏÎ¿Î¹ Î Î±ÏÎ¿Ï‡Î®Ï‚ Î¥Ï€Î·ÏÎµÏƒÎ¹ÏŽÎ½",
         content:
@@ -897,6 +901,19 @@ Object.assign(defaultHomeCms.content.gr, {
   },
 });
 
+function mergeCookiePolicy(fallback: LegalPages["cookies"], incoming?: Partial<LegalPages["cookies"]>) {
+  const text = (key: keyof LegalPages["cookies"], max: number) => {
+    const value = incoming?.[key];
+    return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : fallback[key];
+  };
+  return {
+    title: text("title", 120),
+    bannerTitle: text("bannerTitle", 100),
+    bannerMessage: text("bannerMessage", 500),
+    content: text("content", 16_000),
+  };
+}
+
 export function mergeHomeCms(data?: Partial<HomeCmsData> | null): HomeCmsData {
   const media = { ...defaultHomeCms.media, ...(data?.media ?? {}) };
   if (!media.heroMediaUrl?.trim())
@@ -1113,6 +1130,7 @@ export function mergeHomeCms(data?: Partial<HomeCmsData> | null): HomeCmsData {
     brand,
     legal: {
       en: {
+        cookies: mergeCookiePolicy(defaultHomeCms.legal.en.cookies, data?.legal?.en?.cookies),
         terms: {
           ...defaultHomeCms.legal.en.terms,
           ...(data?.legal?.en?.terms ?? {}),
@@ -1123,6 +1141,7 @@ export function mergeHomeCms(data?: Partial<HomeCmsData> | null): HomeCmsData {
         },
       },
       gr: {
+        cookies: mergeCookiePolicy(defaultHomeCms.legal.gr.cookies, data?.legal?.gr?.cookies),
         terms: {
           ...defaultHomeCms.legal.gr.terms,
           ...(data?.legal?.gr?.terms ?? {}),

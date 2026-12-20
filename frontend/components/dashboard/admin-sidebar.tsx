@@ -36,7 +36,8 @@ export type AdminSidebarTab =
   | "cms"
   | "seo"
   | "terms"
-  | "privacy";
+  | "privacy"
+  | "cookies";
 
 type Item = {
   label: string;
@@ -88,6 +89,7 @@ const groups: { id: string; label: string; items: Item[] }[] = [
       { label: "SEO", icon: Search, tab: "seo" },
       { label: "Terms of Service", icon: FileText, tab: "terms" },
       { label: "Privacy Policy", icon: ShieldCheck, tab: "privacy" },
+      { label: "Cookie Policy", icon: ShieldCheck, tab: "cookies" },
     ],
   },
 ];

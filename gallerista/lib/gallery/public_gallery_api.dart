@@ -17,12 +17,67 @@ class GalleryLink {
 
   static const keyParam = 'gallerista-key';
 
+  static final _label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+  static const _reserved = {
+    'www',
+    'api',
+    'admin',
+    'app',
+    'mail',
+    'ftp',
+    'cdn',
+    'assets',
+    'support',
+    'status',
+  };
+
+  static String? assignedSite(Map homepage, List<String> assignedIds) {
+    if (homepage['enabled'] == false) return null;
+    final ids = assignedIds.isEmpty ? const ['main'] : assignedIds;
+    final main = homepage['slug']?.toString();
+    if (ids.contains('main') && main != null && _label.hasMatch(main)) {
+      return main;
+    }
+    final sites = homepage['sites'];
+    if (sites is! List) return null;
+    for (final site in sites.whereType<Map>()) {
+      final slug = site['slug']?.toString();
+      if (ids.contains(site['id']?.toString()) &&
+          site['enabled'] != false &&
+          slug != null &&
+          _label.hasMatch(slug)) {
+        return slug;
+      }
+    }
+    return null;
+  }
+
+  static String _shareRoot() {
+    final root = dotenv.isInitialized
+        ? (dotenv.env['GALLERY_ROOT_DOMAIN'] ?? '').trim()
+        : '';
+    final uri = Uri.tryParse(root.contains('://') ? root : 'https://$root');
+    return uri != null && uri.host.contains('.') ? uri.host : 'gallerista.app';
+  }
+
   static GalleryLink? tryParse(String? raw) {
     final uri = Uri.tryParse(raw?.trim() ?? '');
     if (uri == null) return null;
     final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
     final at = segments.indexOf('collection');
-    if (at < 0 || segments.length < at + 3) return null;
+    String? site;
+    String? slug;
+    if (at >= 0 && segments.length >= at + 3) {
+      site = segments[at + 1];
+      slug = segments[at + 2];
+    } else if (uri.scheme == 'https' || uri.scheme == 'http') {
+      final suffix = '.${_shareRoot()}';
+      if (!uri.host.endsWith(suffix) || segments.isEmpty) return null;
+      site = uri.host.substring(0, uri.host.length - suffix.length);
+      if (!_label.hasMatch(site) || _reserved.contains(site)) return null;
+      slug = segments.first;
+    }
+    if (site == null || slug == null) return null;
     String? key;
     if (uri.fragment.isNotEmpty) {
       try {
@@ -32,8 +87,8 @@ class GalleryLink {
       }
     }
     return GalleryLink(
-      site: segments[at + 1],
-      slug: segments[at + 2],
+      site: site,
+      slug: slug,
       key: (key == null || key.isEmpty) ? null : key,
     );
   }
@@ -44,10 +99,26 @@ class GalleryLink {
     String site,
     String slug, {
     String? key,
+    bool preferSubdomain = false,
   }) {
-    final base =
-        '${webOrigin.replaceFirst(RegExp(r'/$'), '')}'
-        '/collection/${Uri.encodeComponent(site)}/${Uri.encodeComponent(slug)}';
+    final uri = Uri.tryParse(webOrigin);
+    final root = _shareRoot();
+    final useSubdomain =
+        preferSubdomain &&
+        uri != null &&
+        (uri.scheme == 'https' || uri.scheme == 'http') &&
+        (uri.host == root || uri.host.endsWith('.$root')) &&
+        _label.hasMatch(site) &&
+        !_reserved.contains(site);
+    final base = useSubdomain
+        ? Uri(
+            scheme: uri.scheme,
+            host: '$site.$root',
+            port: uri.hasPort ? uri.port : null,
+            pathSegments: [slug],
+          ).toString()
+        : '${webOrigin.replaceFirst(RegExp(r'/$'), '')}'
+              '/collection/${Uri.encodeComponent(site)}/${Uri.encodeComponent(slug)}';
     return key == null ? base : '$base#$keyParam=${Uri.encodeComponent(key)}';
   }
 }

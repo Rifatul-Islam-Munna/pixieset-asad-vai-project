@@ -464,6 +464,7 @@ class _GalleryCheckoutPageState extends State<GalleryCheckoutPage> {
       'company',
       'taxId',
       'invoiceNote',
+      'buyerNote',
       'couponCode',
     ])
       key: TextEditingController(
@@ -623,6 +624,7 @@ class _GalleryCheckoutPageState extends State<GalleryCheckoutPage> {
         'store/checkout',
         {
           ..._body(),
+          'note': _text('buyerNote'),
           'successUrl': '$base/store/success?session_id={CHECKOUT_SESSION_ID}',
           'paypalSuccessUrl': '$base/store/success?provider=paypal',
           'cancelUrl': '$base/checkout',
@@ -837,6 +839,18 @@ class _GalleryCheckoutPageState extends State<GalleryCheckoutPage> {
                 _field('taxId', 'Tax ID'),
                 _field('invoiceNote', 'Invoice note'),
               ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: _fields['buyerNote'],
+                enabled: !_busy,
+                maxLength: 1000,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Note for the seller (optional)',
+                  helperText: 'Do not include payment details.',
+                  border: OutlineInputBorder(),
+                ),
+              ),
               const SizedBox(height: 12),
               _field('couponCode', 'Coupon code'),
               if (galleryMap(
@@ -1165,6 +1179,7 @@ class _FreePrintRequestPageState extends State<FreePrintRequestPage> {
             TextField(
               controller: _note,
               enabled: !_busy,
+              maxLength: 1000,
               maxLines: 3,
               decoration: const InputDecoration(
                 labelText: 'Notes for photographer',

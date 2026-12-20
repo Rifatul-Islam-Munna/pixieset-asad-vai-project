@@ -383,6 +383,8 @@ class StoreProductPage extends StatefulWidget {
 
 class _StoreProductPageState extends State<StoreProductPage> {
   late final _variants = storeVariants(widget.product);
+  late final _optionGroups = _resolveOptionGroups();
+  bool _useMultipleVariations = false;
   late final _quantities = <String, int>{
     if (_variants.isNotEmpty)
       storeText(
@@ -399,10 +401,162 @@ class _StoreProductPageState extends State<StoreProductPage> {
   bool _busy = false;
   String? _error;
   bool get _limited => widget.product['limitOnePerCheckout'] == true;
-  bool get _multi =>
+  bool get _canChooseMultiple =>
       _variants.length > 1 &&
       !_limited &&
       widget.product['type'] != 'digital-download';
+  bool get _multi =>
+      _canChooseMultiple && (_optionGroups.isEmpty || _useMultipleVariations);
+
+  List<({String name, List<String> values, bool dropdown})>
+  _resolveOptionGroups() {
+    if (_variants.isEmpty) return [];
+    final groups = <({String name, List<String> values, bool dropdown})>[];
+    final names = <String>{};
+    final rawGroups = storeRows(widget.product['options']);
+    if (!rawGroups.any(
+      (group) =>
+          group['displayLayout'] == 'radio' ||
+          group['displayLayout'] == 'dropdown',
+    ))
+      return [];
+    for (final raw in rawGroups) {
+      final name = storeText(raw['name']);
+      final values = raw['values'] is List
+          ? (raw['values'] as List)
+                .map(storeText)
+                .where((value) => value.isNotEmpty)
+                .toSet()
+                .toList()
+          : <String>[];
+      if (name.isEmpty || values.isEmpty || !names.add(name)) return [];
+      groups.add((
+        name: name,
+        values: values,
+        dropdown: raw['displayLayout'] == 'dropdown',
+      ));
+    }
+    if (groups.isEmpty) return [];
+    // Some older catalogs declare extra groups without pricing those
+    // choices as variants. Keep their existing selector instead of
+    // promising options that checkout cannot fulfill.
+    final seen = <String>{};
+    for (final variant in _variants) {
+      final options = galleryMap(variant['options']);
+      if (groups.any(
+        (group) => !group.values.contains(storeText(options[group.name])),
+      ))
+        return [];
+      final signature = groups
+          .map((group) => group.values.indexOf(storeText(options[group.name])))
+          .join(',');
+      if (!seen.add(signature)) return [];
+    }
+    return groups;
+  }
+
+  Map<String, dynamic> get _chosenVariant => _variants.firstWhere(
+    (variant) => _quantities.containsKey(storeText(variant['id'])),
+    orElse: () => _variants.first,
+  );
+
+  Iterable<Map<String, dynamic>> _matchingPrefix(
+    int count,
+    Map<String, dynamic> current,
+  ) => _variants.where((variant) {
+    final options = galleryMap(variant['options']);
+    for (var i = 0; i < count; i++) {
+      final name = _optionGroups[i].name;
+      if (storeText(options[name]) != storeText(current[name])) return false;
+    }
+    return true;
+  });
+
+  Widget _optionPicker(BuildContext context, int index) {
+    final group = _optionGroups[index];
+    final current = galleryMap(_chosenVariant['options']);
+    final selected = storeText(current[group.name]);
+    final compatible = _matchingPrefix(index, current).toList();
+    final values = group.values
+        .where(
+          (value) => compatible.any(
+            (variant) =>
+                storeText(galleryMap(variant['options'])[group.name]) == value,
+          ),
+        )
+        .toList();
+    void choose(String value) {
+      final candidates = compatible.where(
+        (variant) =>
+            storeText(galleryMap(variant['options'])[group.name]) == value,
+      );
+      // Prefer to keep the later choices when that combination exists.
+      final next = candidates.firstWhere((variant) {
+        final options = galleryMap(variant['options']);
+        return _optionGroups
+            .skip(index + 1)
+            .every(
+              (later) =>
+                  storeText(options[later.name]) ==
+                  storeText(current[later.name]),
+            );
+      }, orElse: () => candidates.first);
+      _variantQuantity(storeText(next['id']), 1);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(group.name, style: Theme.of(context).textTheme.titleSmall),
+          if (group.dropdown)
+            DropdownButton<String>(
+              isExpanded: true,
+              value: selected,
+              items: [
+                for (final value in values)
+                  DropdownMenuItem(value: value, child: Text(value)),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) {
+                      if (value != null) choose(value);
+                    },
+            )
+          else
+            RadioGroup<String>(
+              groupValue: selected,
+              onChanged: (value) {
+                if (!_busy && value != null) choose(value);
+              },
+              child: Column(
+                children: [
+                  for (final value in values)
+                    RadioListTile<String>(
+                      contentPadding: EdgeInsets.zero,
+                      enabled: !_busy,
+                      title: Text(value),
+                      value: value,
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _toggleMultipleVariations() {
+    final variantId = storeText(_chosenVariant['id']);
+    setState(() {
+      _useMultipleVariations = !_useMultipleVariations;
+      _quantities
+        ..clear()
+        ..[variantId] = 1;
+    });
+  }
+
   bool get _bulk =>
       !_limited &&
       widget.product['allowBulkPurchase'] == true &&
@@ -483,7 +637,10 @@ class _StoreProductPageState extends State<StoreProductPage> {
         for (final item in entries) {
           final image = item.image;
           if (image == null || image.isVideo) continue;
-          final aspect = storeAspect(item.variant?['label']);
+          final size = storeText(galleryMap(item.variant?['options'])['Size']);
+          final aspect = storeAspect(
+            size.isEmpty ? (item.variant?['label']) : size,
+          );
           if (!crops.containsKey(image.id)) {
             final crop = await Navigator.push<Map<String, dynamic>>(
               context,
@@ -580,10 +737,19 @@ class _StoreProductPageState extends State<StoreProductPage> {
                 '${item['quantity']} x ${item['name']} ${item['variantLabel'] ?? ''}',
               ),
           ],
-          if (_variants.isNotEmpty) ...[
+          if (_optionGroups.isNotEmpty && !_multi) ...[
+            const SizedBox(height: 18),
+            for (var index = 0; index < _optionGroups.length; index++)
+              _optionPicker(context, index),
+            const SizedBox(height: 8),
+            Text(
+              'Price: ${storeMoney(_chosenVariant['price'], currency)}',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ] else if (_variants.isNotEmpty) ...[
             const SizedBox(height: 18),
             Text(
-              _multi ? 'Select sizes and quantities' : 'Choose variation',
+              _multi ? 'Select variations and quantities' : 'Choose variation',
               style: Theme.of(context).textTheme.titleMedium,
             ),
             for (final v in _variants)
@@ -622,6 +788,16 @@ class _StoreProductPageState extends State<StoreProductPage> {
                 },
               ),
           ],
+          if (_optionGroups.isNotEmpty && _canChooseMultiple)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _busy ? null : _toggleMultipleVariations,
+                child: Text(
+                  _multi ? 'Choose one variation' : 'Order multiple variations',
+                ),
+              ),
+            ),
           if (!_limited && !_multi)
             ListTile(
               contentPadding: EdgeInsets.zero,

@@ -27,11 +27,14 @@ test("saved template name overrides global branding and account display name", (
 test("PIN protection off omits the PIN; on requires a valid PIN including leading zeros", () => {
   assert.equal(homepagePinError(false, ""), "");
   assert.equal(homepagePinForCreate(false, "123456"), undefined);
-  for (const invalid of ["", "12345", "123456789", "abcdef", "123 456"]) {
+  for (const invalid of ["", "123", "01234567890", "abcdef", "123 456"]) {
     assert.ok(homepagePinError(true, invalid));
-    assert.throws(() => homepagePinForCreate(true, invalid), /6 to 8 digits/);
+    assert.throws(() => homepagePinForCreate(true, invalid), /4 to 10 digits/);
   }
-  assert.equal(homepagePinError(true, "012345"), "");
+  for (const valid of ["0123", "01234", "012345", "0123456", "01234567", "012345678", "0123456789"]) {
+    assert.equal(homepagePinError(true, valid), "");
+    assert.equal(homepagePinForCreate(true, valid), valid);
+  }
   assert.equal(homepagePinForCreate(true, "012345"), "012345");
   assert.equal(homepagePinForCreate(true, "12345678"), "12345678");
 });

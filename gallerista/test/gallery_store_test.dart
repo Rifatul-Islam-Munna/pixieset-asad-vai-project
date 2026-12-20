@@ -167,6 +167,101 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   testWidgets(
+    'configured groups use radio and dropdown and submit the priced variant',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final configured = <String, dynamic>{
+        ...product,
+        'name': 'Framed wall art',
+        'options': [
+          {
+            'name': 'Frame',
+            'displayLayout': 'radio',
+            'values': ['Oak', 'Black'],
+          },
+          {
+            'name': 'Mat',
+            'displayLayout': 'dropdown',
+            'values': ['Ivory', 'White', 'Graphite'],
+          },
+        ],
+        'variants': [
+          {
+            'id': 'oak-ivory',
+            'label': 'Oak / Ivory',
+            'price': 21,
+            'options': {'Frame': 'Oak', 'Mat': 'Ivory'},
+            'isDefault': true,
+          },
+          {
+            'id': 'black-ivory',
+            'label': 'Black / Ivory',
+            'price': 25,
+            'options': {'Frame': 'Black', 'Mat': 'Ivory'},
+          },
+          {
+            'id': 'black-white',
+            'label': 'Black / White',
+            'price': 32,
+            'options': {'Frame': 'Black', 'Mat': 'White'},
+          },
+          {
+            'id': 'black-graphite',
+            'label': 'Black / Graphite',
+            'price': 40,
+            'hidden': true,
+            'options': {'Frame': 'Black', 'Mat': 'Graphite'},
+          },
+        ],
+      };
+      final s = session();
+      s.data!['products'] = [configured];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GalleryStorePage(
+            session: s,
+            collection: collection,
+            photo: photo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Framed wall art'));
+      await tester.pumpAndSettle();
+      expect(find.text('Frame'), findsOneWidget);
+      expect(find.text('Mat'), findsOneWidget);
+      expect(find.byType(RadioListTile<String>), findsNWidgets(2));
+      final dropdown = find.byType(DropdownButton<String>);
+      await tester.tap(find.text('Black'));
+      await tester.pumpAndSettle();
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      expect(find.text('Graphite'), findsNothing);
+      await tester.tap(find.text('White').last);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Add to cart'),
+        100,
+        scrollable: find
+            .descendant(
+              of: find.byType(StoreProductPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(find.text('Add to cart'));
+      await tester.pumpAndSettle();
+      final item = s.cart.single;
+      expect(item.toRequest()['variantId'], 'black-white');
+      expect(item.price, 32);
+      expect(item.image?.id, 'im1');
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'native viewer shows buy and free request, not print request for video',
     (tester) async {
       final favorites = ValueNotifier<Set<String>>({});

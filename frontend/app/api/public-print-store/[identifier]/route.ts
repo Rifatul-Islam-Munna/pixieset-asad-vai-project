@@ -1,19 +1,19 @@
 import { apiBaseUrl } from "@/lib/api-base-url";
+import { publicStoreScope } from "@/lib/tenant-host";
 
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ identifier: string }> },
 ) {
   const { identifier } = await params;
-  const siteSlug = new URL(request.url).searchParams.get("siteSlug") ?? "";
+  const scope = publicStoreScope(request, true);
   const headers = { "Cache-Control": "no-store" };
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(siteSlug) || !/^[a-z0-9-]+$/i.test(identifier)) {
+  if (!scope || !/^[a-z0-9-]+$/i.test(identifier)) {
     return Response.json({ message: "Invalid gallery address." }, { status: 400, headers });
   }
 
-  const query = new URLSearchParams({ siteSlug, catalogOnly: "1" });
   const response = await fetch(
-    `${apiBaseUrl()}/public/collections/${encodeURIComponent(identifier)}/store?${query}`,
+    `${apiBaseUrl()}/public/collections/${encodeURIComponent(identifier)}/store${scope}&catalogOnly=1`,
     { cache: "no-store", signal: AbortSignal.timeout(8000) },
   ).catch(() => null);
   const payload = response?.ok ? await response.json().catch(() => null) : null;

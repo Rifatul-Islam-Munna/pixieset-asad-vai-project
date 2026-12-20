@@ -7,7 +7,6 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:gal/gal.dart';
 import 'package:gallerista/api-hooks/dio_helper.dart';
 import 'package:gallerista/core/network/api_error.dart';
-import 'package:gallerista/core/storage/session_storage.dart';
 import 'package:gallerista/core/utils/app_toast.dart';
 import 'package:gallerista/core/utils/share_origin.dart';
 import 'package:gallerista/gallery/collection_models.dart';
@@ -19,34 +18,24 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-String? _homepageSlug;
-String? _homepageSlugUser;
-
-/// The photographer's homepage slug (`/homepages/me`), cached per user so a
-/// different account signing in never reuses someone else's address.
-Future<String> homepageSlug() async {
-  final userId = SessionStorage.getUser()?.id;
-  final cached = _homepageSlug;
-  if (cached != null && _homepageSlugUser == userId) return cached;
+/// Resolve the collection's saved website assignment at share time.
+Future<String> homepageSlug(List<String> siteIds) async {
   final res = await DioHelper.dio.get('/homepages/me');
   final data = (res.data as Map)['data'];
-  final slug = data is Map ? data['slug']?.toString() ?? '' : '';
-  if (slug.isEmpty) throw StateError('Set up your homepage address first.');
-  _homepageSlugUser = userId;
-  return _homepageSlug = slug;
+  final slug = data is Map ? GalleryLink.assignedSite(data, siteIds) : null;
+  if (slug == null) {
+    throw StateError('Assign this gallery to an enabled website first.');
+  }
+  return slug;
 }
 
-/// Public gallery link on the single web domain (no tenant subdomains):
-/// `WEB_URL/collection/{homepage slug}/{gallery slug}`, the
-/// `app/collection/[name]/[galary]` route of the frontend.
 String publicCollectionUrl(String siteSlug, String collectionSlug) {
-  final origin = dotenv
-      .get('WEB_URL', fallback: 'http://localhost:3000')
-      .trim()
-      .replaceFirst(RegExp(r'/$'), '');
-  final site = Uri.encodeComponent(siteSlug);
-  final gallery = Uri.encodeComponent(collectionSlug);
-  return '$origin/collection/$site/$gallery';
+  return GalleryLink.build(
+    dotenv.get('WEB_URL', fallback: 'https://gallerista.app').trim(),
+    siteSlug,
+    collectionSlug,
+    preferSubdomain: true,
+  );
 }
 
 /// Share sheet: link, QR code, copy, share to any app, email clients.
@@ -110,8 +99,8 @@ class _ShareSheetState extends State<_ShareSheet> {
 
   Future<void> _resolve() async {
     try {
-      final slug = await homepageSlug();
       final c = widget.collection;
+      final slug = await homepageSlug(c.homepageSiteIds);
       // Same link and QR code whether "Mobile only" is on or off: the app
       // identifies itself to the backend, so it opens the gallery either
       // way, while the website refuses mobile-only galleries.

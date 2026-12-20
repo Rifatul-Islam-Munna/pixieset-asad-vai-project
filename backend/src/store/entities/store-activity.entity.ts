@@ -22,7 +22,7 @@ export class StoreActivity {
   @Prop({ required: true, index: true })
   collectionId: string;
 
-  @Prop({ required: true, enum: STORE_ACTIVITY_TYPES, index: true })
+  @Prop({ type: String, required: true, enum: STORE_ACTIVITY_TYPES, index: true })
   type: StoreActivityType;
 
   @Prop({ default: '' })

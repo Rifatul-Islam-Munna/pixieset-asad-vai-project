@@ -9,10 +9,12 @@ import { storeCartKey, type PublicStoreCartItem, type PublicStoreData } from "@/
 export function PublicStoreCheckoutPage({
   data,
   identifier,
+  siteSlug,
   backHref,
 }: {
   data?: PublicStoreData | null;
   identifier: string;
+  siteSlug: string;
   backHref: string;
 }) {
   const cartKey = storeCartKey(data?.collection?._id ?? identifier);
@@ -65,6 +67,7 @@ export function PublicStoreCheckoutPage({
               items={items}
               data={data}
               identifier={identifier}
+              siteSlug={siteSlug}
               backLabel="Back to gallery"
               onBack={() => {
                 window.location.href = backHref;
