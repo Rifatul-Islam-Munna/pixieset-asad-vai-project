@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { imageDisplayName } from "@/lib/image-display-name";
 import { ChevronDown, ImageIcon, ShoppingBag } from "lucide-react";
 import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
@@ -48,7 +47,6 @@ export function PublicStoreProductPage({
   siteSlug: string;
   gallerySlug: string;
 }) {
-  const router = useRouter();
   const products = data?.products ?? [];
   const product = products.find(
     (item) => item.active !== false && (item.slug === productSlug || item._id === productSlug),
@@ -98,7 +96,7 @@ export function PublicStoreProductPage({
 
   useEffect(() => setActivePreview(0), [product?._id]);
 
-  const addItems = (incoming: PublicStoreCartItem[], checkoutNow = product?.type === "digital-download") => {
+  const addItems = (incoming: PublicStoreCartItem[]) => {
     if (hydratedKey !== cartKey || !incoming.length) return false;
     const next = mergeStoreCart(reconcileStoreCart(cart, products), incoming);
     if (!saveStoreCart(cartKey, next)) {
@@ -106,8 +104,8 @@ export function PublicStoreProductPage({
       return false;
     }
     setCart(next);
-    if (checkoutNow) router.push(backHref + "/checkout");
-    else setCartOpen(true);
+    setBuilderOpen(false);
+    setCartOpen(true);
     incoming.forEach((item) => {
       void fetch("/api/public-print-store/" + encodeURIComponent(identifier) + "/activity?siteSlug=" + encodeURIComponent(siteSlug), {
         method: "POST",
@@ -286,12 +284,12 @@ export function PublicStoreProductPage({
               className="mt-8 h-12 w-full max-w-[340px] rounded-[7px] bg-gradient-to-r from-[#5527c9] to-[#7436db] text-sm font-semibold text-white disabled:opacity-50"
               disabled={hydratedKey !== cartKey || (requiresPhoto && !photos.length && !photoPage.hasMore) || Boolean(product.variants?.length && !chosenVariant)}
               onClick={() => {
-                if (readyDownload) { addItems([readyDownload], true); return; }
+                if (readyDownload) { addItems([readyDownload]); return; }
                 setBuilderInitialImage(selectedPhoto?._id);
                 setBuilderOpen(true);
               }}
             >
-              {readyDownload ? "Go to checkout" : requiresPhoto ? photoPage.loading && !photos.length ? "Loading photos..." : selectedPhoto ? "Customize selected photo" : "Choose photos" : "Add to cart"}
+              {readyDownload ? "Add to cart" : requiresPhoto ? photoPage.loading && !photos.length ? "Loading photos..." : selectedPhoto ? "Customize selected photo" : "Choose photos" : "Add to cart"}
             </button>
 
             <div className="mt-10 border-y">

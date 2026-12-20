@@ -295,7 +295,7 @@ export function PublicStoreProductBuilder({
                 onClick={startAdd}
               >
                 {digital
-                  ? !requiresPhoto || selectedImages.length ? "Go to checkout" : "Choose photos"
+                  ? !requiresPhoto || selectedImages.length ? "Add to cart" : "Choose photos"
                   : buyPhotoMode ? canCrop ? "Adjust photo" : "Add to cart"
                   : requiresPhoto ? "Choose photos" : "Add to cart"}
               </button>
@@ -344,7 +344,7 @@ export function PublicStoreProductBuilder({
               <div className="flex shrink-0 gap-2 sm:gap-3">
                 {visibleVariants(product).length > 1 && <button className="h-10 border px-4 text-sm sm:px-5" onClick={() => setStep("product")}>Options</button>}
                 <button className="h-10 rounded-[6px] bg-gradient-to-r from-[#5527c9] to-[#7436db] px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(99,55,216,.18)] disabled:opacity-40 sm:px-6" disabled={!selectedImages.length} onClick={continueFromPhotos}>
-                  {digital ? "Go to checkout" : canCrop ? "Adjust selected photos" : "Add to cart"}
+                  {canCrop ? "Adjust selected photos" : "Add to cart"}
                 </button>
               </div>
             </div>

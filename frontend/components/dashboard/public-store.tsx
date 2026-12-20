@@ -73,8 +73,8 @@ export function PublicStore({
     setCart((items) => items.map((item) => item.id === itemId ? { ...item, ...patch } : item));
   };
 
-  const checkoutDigital = (incoming: PublicStoreCartItem[]) => {
-    if (!data?.store?.enabled || hydratedKey !== cartStorageKey) return false;
+  const addItems = (incoming: PublicStoreCartItem[]) => {
+    if (!data?.store?.enabled || hydratedKey !== cartStorageKey || !incoming.length) return false;
     const next = mergeStoreCart(reconcileStoreCart(cart, products), incoming);
     if (!saveStoreCart(cartStorageKey, next)) {
       toast.error("Your cart could not be saved. Please allow browser storage and try again.");
@@ -87,7 +87,9 @@ export function PublicStore({
         body: JSON.stringify({ type: "add_to_cart", metadata: { productId: item.product._id, productName: item.product.name, imageId: item.image?._id, source: "public-store", amount: Number(item.variant?.price ?? item.product.price ?? 0) * item.quantity, currency } }),
       }).catch(() => null);
     });
-    router.push(backHref + "/checkout");
+    setDigitalProduct(null);
+    setCartOpen(true);
+    toast.success("Added to cart");
     return true;
   };
 
@@ -97,7 +99,7 @@ export function PublicStore({
       return;
     }
     const ready = readyDigitalCartItem(product);
-    if (ready) checkoutDigital([ready]);
+    if (ready) addItems([ready]);
     else setDigitalProduct(product);
   };
 
@@ -178,7 +180,7 @@ export function PublicStore({
             <h2 className="mt-2 text-2xl font-normal md:text-4xl">Shop this collection</h2>
             <p className="mt-4 max-w-[720px] text-sm leading-7 text-[#666]">
               Curated prints, wall art, and keepsakes built from this gallery. Choose a product,
-              personalize it, then checkout in one flow.
+              personalize it, and add it to your cart.
             </p>
             {categories.length > 0 && (
               <div className="mt-6 flex flex-wrap gap-2">
@@ -229,7 +231,7 @@ export function PublicStore({
         loadingImages={photoPage.loading}
         onLoadMoreImages={photoPage.loadMore}
         onClose={() => setDigitalProduct(null)}
-        onAdd={checkoutDigital}
+        onAdd={addItems}
       />}
       <StoreCartPanel
         open={cartOpen}

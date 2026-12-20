@@ -105,7 +105,7 @@ export function PublicGalleryStoreBridge({
     return Array.from(byId.values()).filter((image) => builder?.product.type === "digital-download" || !isVideo(image));
   }, [photoPage.images, images, builder?.product.type]);
 
-  const addItems = (incoming: PublicStoreCartItem[], checkoutNow: boolean) => {
+  const addItems = (incoming: PublicStoreCartItem[]) => {
     if (!storeData?.store?.enabled || !incoming.length || hydratedKey !== cartKey) return false;
     // Reconcile with the exact gallery price sheet before merging the selection.
     const existing = reconcileStoreCart(cart, storeData.products ?? []);
@@ -124,8 +124,8 @@ export function PublicGalleryStoreBridge({
     });
     setBuyOpen(false);
     setBuilder(undefined);
-    if (checkoutNow) router.push(checkoutHref);
-    else { setCartOpen(true); toast.success("Added to cart"); }
+    setCartOpen(true);
+    toast.success("Added to cart");
     return true;
   };
 
@@ -263,7 +263,7 @@ export function PublicGalleryStoreBridge({
           onPickProduct={(product, variantId) => {
             const ready = readyDigitalCartItem(product, selectedImage, variantId);
             if (ready) {
-              addItems([ready], true);
+              addItems([ready]);
               return;
             }
             setBuilder({ product, variantId });
@@ -286,7 +286,7 @@ export function PublicGalleryStoreBridge({
           loadingImages={photoPage.loading}
           onLoadMoreImages={photoPage.loadMore}
           onClose={() => setBuilder(undefined)}
-          onAdd={(items) => addItems(items, builder.product.type === "digital-download")}
+          onAdd={addItems}
         />
       )}
 
