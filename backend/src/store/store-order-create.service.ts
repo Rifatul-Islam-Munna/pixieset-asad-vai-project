@@ -32,6 +32,15 @@ export class StoreOrderCreateService {
     if (!customer.email || !customer.email.includes('@')) {
       throw new BadRequestException('A valid email is required');
     }
+    if (!printRequestMode && !customer.name?.trim()) {
+      throw new BadRequestException('Customer name is required');
+    }
+    if (!printRequestMode && priced.requiresShipping && (
+      !customer.phone?.trim() || !customer.address?.country?.trim() ||
+      !customer.address?.line1?.trim() || !customer.address?.city?.trim()
+    )) {
+      throw new BadRequestException('Phone, country, delivery address and city are required for physical orders');
+    }
     if (!printRequestMode && resolved.config.requireProfessionalInfo && !priced.professionalInfo?.company) {
       throw new BadRequestException('Professional information is required');
     }

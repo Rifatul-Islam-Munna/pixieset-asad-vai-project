@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { groupedProductOptions } from "@/lib/store-product-options";
 import { imageDisplayName } from "@/lib/image-display-name";
@@ -14,6 +13,7 @@ import {
   formatMoney,
   GALLERY_STORE_PHOTO_EVENT,
   storeCartKey,
+  reconcileStoreCart,
   publicImageSrc,
   stripHtml,
   storeProductImages,
@@ -24,8 +24,7 @@ import {
   type PublicStoreImage,
   type PublicStoreProduct,
 } from "@/lib/public-store";
-import { categoryNames, productCategory, PublicStoreCatalog } from "./public-store-catalog";
-import { PublicStoreProductBuilder } from "./public-store-product-builder";
+import { categoryNames, productCategory } from "./public-store-catalog";
 import { StoreCartPanel } from "./store-cart-panel";
 import { FreePrintRequestDialog } from "./free-print-request-dialog";
 
@@ -58,6 +57,7 @@ export function PublicGalleryStoreBridge({
   } | null;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const storeSettings = collection?.settings?.store ?? {};
   const paidStoreEnabled = Boolean(storeSettings.enabled || storeSettings.storeStatus);
   const printRequestsEnabled = Boolean(storeSettings.printRequestsEnabled);
@@ -70,12 +70,10 @@ export function PublicGalleryStoreBridge({
   const [activeImageId, setActiveImageId] = useState("");
   const [buyOpen, setBuyOpen] = useState(false);
   const [printRequestOpen, setPrintRequestOpen] = useState(false);
-  const [storeOpen, setStoreOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const catalogOpen = buyOpen || storeOpen || printRequestOpen || cartOpen;
-  const [activeProduct, setActiveProduct] = useState<PublicStoreProduct | null>(null);
-  const [activeVariantId, setActiveVariantId] = useState<string>();
+  const catalogOpen = buyOpen || printRequestOpen || cartOpen;
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
+  const [hydratedKey, setHydratedKey] = useState("");
   const [extraImages, setExtraImages] = useState<GalleryImage[]>([]);
   const images = useMemo(() => {
     const base = collection?.images ?? [];
@@ -89,36 +87,24 @@ export function PublicGalleryStoreBridge({
   const catalogMessage = storeData === undefined
     ? "Loading products…"
     : storeData === null ? "The store could not be loaded. Please refresh and try again." : "";
-  const checkoutHref = pathname.startsWith("/collection/")
-    ? `/collection/${encodeURIComponent(name)}/${encodeURIComponent(galary)}/checkout`
-    : `/${encodeURIComponent(galary)}/checkout`;
-
+  const galleryHref = pathname.startsWith("/collection/")
+    ? '/collection/' + encodeURIComponent(name) + '/' + encodeURIComponent(galary)
+    : '/' + encodeURIComponent(galary);
+  const storeHref = galleryHref + "/store";
+  const checkoutHref = galleryHref + "/checkout";
   useEffect(() => {
     try {
       const stored = window.localStorage.getItem(cartKey);
-      if (stored) setCart(JSON.parse(stored) as PublicStoreCartItem[]);
+      setCart(stored ? JSON.parse(stored) as PublicStoreCartItem[] : []);
     } catch {
       setCart([]);
     }
+    setHydratedKey(cartKey);
   }, [cartKey]);
 
   useEffect(() => {
-    window.localStorage.setItem(cartKey, JSON.stringify(cart));
-  }, [cart, cartKey]);
-
-  const addItems = (incoming: PublicStoreCartItem[]) => {
-    setCart((current) => {
-      const next = [...current];
-      incoming.forEach((item) => {
-        const existing = next.find((entry) => entry.id === item.id);
-        if (existing) existing.quantity += item.quantity;
-        else next.push(item);
-      });
-      return next;
-    });
-    setCartOpen(true);
-    toast.success(incoming.length > 1 ? `${incoming.length} products added to cart` : "Product added to cart");
-  };
+    if (hydratedKey === cartKey) window.localStorage.setItem(cartKey, JSON.stringify(cart));
+  }, [cart, cartKey, hydratedKey]);
 
   useEffect(() => {
     if (!enabled || !catalogOpen) return;
@@ -134,7 +120,11 @@ export function PublicGalleryStoreBridge({
         const catalog = payload?.data as PublicStoreData | undefined;
         // A catalog response must belong to this gallery, even when galleries
         // have identical slugs on other sites.
-        setStoreData(catalog && (!collection?._id || catalog.collection?._id === collection._id) ? catalog : null);
+        const ownCatalog = catalog && (!collection?._id || catalog.collection?._id === collection._id) ? catalog : null;
+        setStoreData(ownCatalog);
+        if (ownCatalog?.store?.enabled && ownCatalog.products) {
+          setCart((items) => reconcileStoreCart(items, ownCatalog.products ?? []));
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setStoreData(null);
@@ -194,11 +184,7 @@ export function PublicGalleryStoreBridge({
               type="button"
               data-print-store-reference="true"
               className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap border border-black/10 px-3 text-xs font-bold uppercase tracking-[0.12em] text-black/70 transition-colors hover:text-black"
-              onClick={() => {
-                setStoreData(undefined);
-                setActiveImageId("");
-                setStoreOpen(true);
-              }}
+              onClick={() => router.push(storeHref)}
               aria-label="Print Store"
             >
               <Store className="size-5" />
@@ -236,49 +222,15 @@ export function PublicGalleryStoreBridge({
           products={isVideo(selectedImage) ? (storeData?.products ?? []).filter((product) => product.type === "digital-download") : storeData?.products ?? []}
           catalogMessage={catalogMessage}
           currency={storeData?.store?.currency ?? "EUR"}
-          onOpenStore={() => {
-            setBuyOpen(false);
-            setStoreOpen(true);
-          }}
+          onOpenStore={() => router.push(storeHref)}
           onPickProduct={(product, variantId) => {
-            setBuyOpen(false);
-            setActiveProduct(product);
-            setActiveVariantId(variantId);
+            const query = new URLSearchParams({ imageId: selectedImage._id });
+            if (variantId) query.set("variantId", variantId);
+            router.push(storeHref + "/" + encodeURIComponent(product._id) + "?" + query.toString());
           }}
           onClose={() => setBuyOpen(false)}
         />
       )}
-
-      {storeOpen && paidStoreEnabled && (
-        <StoreOverlay
-          data={storeData}
-          catalogMessage={catalogMessage}
-          currency={storeData?.store?.currency ?? "EUR"}
-          onClose={() => setStoreOpen(false)}
-          onOpenProduct={(product) => {
-            setStoreOpen(false);
-            setActiveProduct(product);
-            setActiveVariantId(undefined);
-          }}
-          onOpenCart={() => {
-            setStoreOpen(false);
-            setCartOpen(true);
-          }}
-          cartCount={cartCount}
-        />
-      )}
-
-      <PublicStoreProductBuilder
-        open={Boolean(activeProduct)}
-        product={activeProduct}
-        images={images}
-        currency={storeData?.store?.currency ?? "EUR"}
-        allowBulkBuy={Boolean(storeData?.store?.allowBulkBuy)}
-        initialImageId={activeImageId}
-        initialVariantId={activeVariantId}
-        onClose={() => setActiveProduct(null)}
-        onAdd={addItems}
-      />
 
       <StoreCartPanel
         open={cartOpen}
@@ -403,7 +355,7 @@ function BuyPhotoDialog({
                       key={variant.id}
                       type="button"
                       onClick={() => onPickProduct(mainPrint, variant.id)}
-                      className="flex min-h-11 items-center justify-between gap-5 py-3 text-sm"
+                      className="flex min-h-11 w-full items-center justify-between gap-5 py-3 text-left text-sm"
                     >
                       <span>{variant.label}</span>
                       <span className="flex items-center gap-5 text-[#777]">
@@ -465,83 +417,13 @@ function ProductChoiceGrid({
               )}
             </div>
             <p className="mt-3 text-sm font-medium">{product.name}</p>
-            {description && <p className="mt-1 break-words text-sm text-[#666]">{description}</p>}
+            {description && <p className="mt-1 line-clamp-2 break-words text-sm text-[#666]">{description}</p>}
             <p className="mt-1 text-sm text-[#888]">
               From {formatMoney(displayPrice(product), currency)}
             </p>
           </button>
         );
       })}
-    </div>
-  );
-}
-
-function StoreOverlay({
-  data,
-  catalogMessage,
-  currency,
-  cartCount,
-  onClose,
-  onOpenProduct,
-  onOpenCart,
-}: {
-  data?: PublicStoreData | null;
-  catalogMessage: string;
-  currency: string;
-  cartCount: number;
-  onClose: () => void;
-  onOpenProduct: (product: PublicStoreProduct) => void;
-  onOpenCart: () => void;
-}) {
-  const products = (data?.products ?? []).filter((product) => product.active !== false);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const categories = categoryNames(products);
-  const activeCategory = selectedCategory && categories.includes(selectedCategory) ? selectedCategory : null;
-  const visibleProducts = activeCategory ? products.filter((product) => productCategory(product) === activeCategory) : products;
-  return (
-    <div className="fixed inset-0 z-[110] bg-black/55 p-0 md:p-5" role="dialog" aria-modal="true">
-      <div className="mx-auto flex h-full max-h-[940px] w-full max-w-[1180px] flex-col overflow-hidden bg-white shadow-2xl">
-        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b px-4 md:px-8">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#888]">Store</p>
-            <h2 className="truncate text-lg font-medium">{data?.collection?.name || "Collection Store"}</h2>
-          </div>
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            <button className="inline-flex h-10 items-center gap-2 border px-4 text-sm" onClick={onOpenCart} type="button">
-              <ShoppingBag className="size-4" /> {cartCount}
-            </button>
-            <button className="flex size-10 items-center justify-center" onClick={onClose} aria-label="Close">
-              <X className="size-5" />
-            </button>
-          </div>
-        </header>
-        {categories.length > 0 && (
-          <nav aria-label="Product categories" className="flex shrink-0 gap-5 overflow-x-auto border-b bg-white px-5 md:px-8">
-            {[null, ...categories].map((category) => (
-              <button
-                key={category ?? "all-products"}
-                type="button"
-                aria-pressed={activeCategory === category}
-                onClick={() => setSelectedCategory(category)}
-                className={cn(
-                  "min-h-12 shrink-0 whitespace-nowrap border-b-2 px-1 text-sm",
-                  activeCategory === category ? "border-black font-semibold" : "border-transparent text-[#666] hover:text-black",
-                )}
-              >
-                {category ?? "All products"}
-              </button>
-            ))}
-          </nav>
-        )}
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 md:p-8" key={activeCategory ?? "all-products"}>
-          {catalogMessage ? <p className="py-16 text-center text-sm text-[#777]">{catalogMessage}</p> : <PublicStoreCatalog
-            products={visibleProducts}
-            currency={currency}
-            enabled={data?.store?.enabled !== false}
-            onOpen={onOpenProduct}
-          />}
-        </div>
-      </div>
     </div>
   );
 }

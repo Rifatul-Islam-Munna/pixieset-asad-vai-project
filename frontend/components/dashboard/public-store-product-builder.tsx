@@ -33,6 +33,10 @@ export function PublicStoreProductBuilder({
   allowBulkBuy,
   initialImageId,
   initialVariantId,
+  initialStep = "product",
+  hasMoreImages = false,
+  loadingImages = false,
+  onLoadMoreImages,
   onClose,
   onAdd,
 }: {
@@ -43,6 +47,10 @@ export function PublicStoreProductBuilder({
   allowBulkBuy: boolean;
   initialImageId?: string;
   initialVariantId?: string;
+  initialStep?: BuilderStep;
+  hasMoreImages?: boolean;
+  loadingImages?: boolean;
+  onLoadMoreImages?: () => void;
   onClose: () => void;
   onAdd: (items: PublicStoreCartItem[]) => void;
 }) {
@@ -60,7 +68,7 @@ export function PublicStoreProductBuilder({
   useEffect(() => {
     if (!open || !product) return;
     const initialVariant = variants.find((variant) => variant.id === initialVariantId) ?? defaultVariant(product);
-    setStep("product");
+    setStep(initialStep);
     setVariantId(initialVariant?.id ?? "");
     setQuantity(1);
     setVariantQuantities(initialVariant ? { [initialVariant.id]: 1 } : {});
@@ -68,7 +76,7 @@ export function PublicStoreProductBuilder({
     setActiveCropImageId(initialImageId ?? "");
     setCrop(defaultCrop(variantAspect(product, initialVariant)));
     setCropsByImageId({});
-  }, [initialImageId, initialVariantId, open, product, variants]);
+  }, [initialImageId, initialVariantId, initialStep, open, product, variants]);
 
   if (!open || !product) return null;
 
@@ -314,7 +322,7 @@ export function PublicStoreProductBuilder({
               </div>
               <div className="flex shrink-0 gap-2 sm:gap-3">
                 <button className="h-10 border px-4 text-sm sm:px-5" onClick={() => setStep("product")}>Back</button>
-                <button className="h-10 rounded-[6px] bg-gradient-to-r from-[#5527c9] to-[#7436db] px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(99,55,216,.18)] disabled:opacity-40 sm:px-6" disabled={!selectedImageIds.length} onClick={continueFromPhotos}>
+                <button className="h-10 rounded-[6px] bg-gradient-to-r from-[#5527c9] to-[#7436db] px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(99,55,216,.18)] disabled:opacity-40 sm:px-6" disabled={!selectedImages.length} onClick={continueFromPhotos}>
                   Continue
                 </button>
               </div>
@@ -336,6 +344,7 @@ export function PublicStoreProductBuilder({
                   </button>
                 );
               })}
+              {(hasMoreImages || loadingImages) && <button type="button" className="col-span-full my-2 h-11 border text-sm font-medium disabled:opacity-50" disabled={loadingImages} onClick={onLoadMoreImages}>{loadingImages ? "Loading more photos..." : "Load more photos"}</button>}
             </div>
           </div>
         )}

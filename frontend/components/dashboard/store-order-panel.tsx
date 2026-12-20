@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, CheckCircle2, Download, Loader2, Package } from "lucide-react";
 import {
   cartItemPrice,
+  publicImageSrc,
+  storeCartKey,
   formatMoney,
   type PublicStoreCartItem,
   type PublicStoreData,
@@ -40,7 +42,7 @@ export function StoreOrderPanel({
     city: "", state: "", postalCode: "",
   });
   const [buyerNote, setBuyerNote] = useState("");
-  const [marketingOptIn, setMarketingOptIn] = useState(true);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [professional, setProfessional] = useState({ company: "", taxId: "", invoiceNote: "" });
   const [shippingMethodId, setShippingMethodId] = useState("");
   const [couponCode, setCouponCode] = useState("");
@@ -127,8 +129,12 @@ export function StoreOrderPanel({
   }, [items, shippingMethodId, couponCode, customer.country, siteSlug]);
 
   const submit = async () => {
-    if (!customer.name.trim() || !customer.email.includes("@")) {
+    if (!customer.name.trim() || !/^\S+@\S+\.\S+$/.test(customer.email.trim())) {
       setMessage("Enter your name and a valid email address.");
+      return;
+    }
+    if (!printRequestMode && requiresShipping && (!customer.phone.trim() || !customer.country.trim() || !customer.line1.trim() || !customer.city.trim())) {
+      setMessage("Enter your phone number, country, delivery address and city.");
       return;
     }
     if (data?.store?.requireProfessionalInfo && !professional.company.trim()) {
@@ -178,7 +184,15 @@ export function StoreOrderPanel({
       setPlacingOrder(false);
       return;
     }
-    onClear();
+    // Preserve the cart on cancellation. Only remove purchased items after the
+    // payment provider confirms this exact order on the success page.
+    try {
+      const orderId = payload.data.order?._id || payload.data.order?.id;
+      if (orderId) window.localStorage.setItem("pixieset-store-pending:" + orderId, JSON.stringify({
+        cartKey: storeCartKey(data?.collection?._id ?? identifier),
+        items: items.map((item) => ({ id: item.id, quantity: item.quantity })),
+      }));
+    } catch { /* payment must remain available if local storage is restricted */ }
     window.location.href = payload.data.checkoutUrl;
   };
 
@@ -200,6 +214,21 @@ export function StoreOrderPanel({
       <button className="mb-6 inline-flex items-center gap-2 text-sm" onClick={onBack}>
         <ArrowLeft className="size-4" /> {backLabel}
       </button>
+      <Section title="Your order">
+        <div className="divide-y border">
+          {items.map((item) => (
+            <div key={item.id} className="flex items-center gap-3 p-3 text-sm">
+              {(item.image?.thumbnailUrl || item.image?.url || item.product.images?.[0]) && <img alt="" src={publicImageSrc(item.image?.thumbnailUrl || item.image?.url || item.product.images?.[0])} className="size-16 shrink-0 object-cover" />}
+              <div className="min-w-0 flex-1">
+                <p className="break-words font-semibold">{item.product.name}</p>
+                <p className="mt-1 text-xs text-[#666]">{item.variant?.label || "Standard"} - Qty {item.quantity}</p>
+                {item.image?.originalName && <p className="mt-1 truncate text-xs text-[#777]">{item.image.originalName}</p>}
+              </div>
+              <p className="shrink-0 font-medium">{formatMoney(cartItemPrice(item) * item.quantity, currency)}</p>
+            </div>
+          ))}
+        </div>
+      </Section>
       <Section title="Contact">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field placeholder="Full name" value={customer.name} onChange={(name) => setCustomer((v) => ({ ...v, name }))} />

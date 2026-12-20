@@ -154,6 +154,19 @@ export function displayPrice(product: PublicStoreProduct) {
   return prices.length ? Math.min(...prices) : Number(product.price ?? 0);
 }
 
+/** A cart can outlive a price-sheet reassignment. Never display or charge old products or prices. */
+export function reconcileStoreCart(items: PublicStoreCartItem[], products: PublicStoreProduct[]): PublicStoreCartItem[] {
+  const available = new Map(products.filter((p) => p.active !== false).map((p) => [p._id, p]));
+  return items.flatMap((item) => {
+    const product = available.get(item.product._id);
+    if (!product) return [];
+    const variants = visibleVariants(product);
+    const variant = item.variant ? variants.find((v) => v.id === item.variant?.id) : undefined;
+    if ((item.variant && !variant) || (!item.variant && variants.length)) return [];
+    return [{ ...item, product, variant }];
+  });
+}
+
 export function cartItemPrice(item: PublicStoreCartItem) {
   return Number(item.variant?.price ?? item.product.price ?? 0);
 }

@@ -8682,6 +8682,12 @@ function StoreOrdersPanel() {
   const settingsQuery = useStoreSettings().settingsQuery;
   const currency = settingsQuery.data?.data?.currency ?? "EUR";
   const orders = ordersQuery.data?.data ?? [];
+  const { collectionsQuery } = useCollections();
+  const { priceSheetsQuery } = useStorePriceSheets();
+  const collections = collectionsQuery.data?.data ?? [];
+  const priceSheets = priceSheetsQuery.data?.data ?? [];
+  const collectionName = (id?: string) => collections.find((collection) => collection._id === id)?.name || (id ? "Collection unavailable" : "Manual order");
+  const sheetName = (id?: string) => priceSheets.find((sheet) => sheet._id === id)?.name || (id ? "Price sheet unavailable" : "Not assigned");
   const shippingMethods = shippingQuery.data?.data ?? [];
   const [open, setOpen] = useState(false);
   const [viewOrderId, setViewOrderId] = useState<string | null>(null);
@@ -8782,11 +8788,11 @@ function StoreOrdersPanel() {
             "Actions",
           ]}
           rows={orders.map((order) => [
-            <div key="order"><p className="font-medium">{order.orderNumber}</p>{order.checkoutSource === "print-request" && <span className="mt-1 inline-flex bg-[#eaf8f4] px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-[#159d8b]">Print request</span>}</div>,
+            <div key="order"><p className="font-medium">{order.orderNumber}</p><p className="mt-1 text-xs text-[#777]">{collectionName(order.collectionId)}</p>{order.createdAt && <p className="text-xs text-[#777]">{new Date(order.createdAt).toLocaleDateString()}</p>}{order.checkoutSource === "print-request" && <span className="mt-1 inline-flex bg-[#eaf8f4] px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-[#159d8b]">Print request</span>}</div>,
             <div key="customer">
               <p className="font-medium">{order.customer?.name}</p>
               <p className="text-xs text-[#777]">{order.customer?.email}</p>
-              {order.customer?.phone && <p className="text-xs text-[#777]">{order.customer.phone}</p>}
+              {order.customer?.phone && <p className="text-xs text-[#777]">{order.customer.phone}</p>}{order.customer?.address?.city && <p className="text-xs text-[#777]">{[order.customer.address.city, order.customer.address.country].filter(Boolean).join(", ")}</p>}
               {order.note && <span className="mt-1 inline-block text-xs font-semibold text-[#6337d8]">Buyer note</span>}
               {order.sellerNote && <span className="ml-2 inline-block text-xs font-semibold text-[#555]">Seller note</span>}
             </div>,
@@ -8815,8 +8821,8 @@ function StoreOrdersPanel() {
                 </option>
               ))}
             </select>,
-            <StatusBadge key="payment" value={order.paymentStatus} />,
-            money(order.total, currency),
+            <div key="payment"><StatusBadge value={order.paymentStatus} />{order.paymentProvider && <p className="mt-1 text-xs capitalize text-[#777]">{order.paymentProvider}</p>}</div>,
+            money(order.total, order.currency || currency),
             <div key="actions" className="flex items-center gap-3">
               <button
                 className="text-[#555] hover:text-black"
@@ -8877,9 +8883,14 @@ function StoreOrdersPanel() {
                 <div className="border p-3">
                   <p className="text-xs text-[#777]">Total</p>
                   <p className="mt-1 font-semibold">
-                    {money(viewOrder.total, currency)}
+                    {money(viewOrder.total, viewOrder.currency || currency)}
                   </p>
                 </div>
+              </div>
+              <div className="mt-4 grid gap-3 border bg-[#fafafa] p-4 text-sm sm:grid-cols-3">
+                <div><p className="text-xs text-[#777]">Collection</p><p className="mt-1 break-words font-semibold">{collectionName(viewOrder.collectionId)}</p></div>
+                <div><p className="text-xs text-[#777]">Price sheet used</p><p className="mt-1 break-words font-semibold">{sheetName(viewOrder.priceSheetId)}</p></div>
+                <div><p className="text-xs text-[#777]">Payment method</p><p className="mt-1 capitalize font-semibold">{viewOrder.paymentProvider || (viewOrder.paymentStatus === "not-required" ? "Free request" : "Not recorded")}</p></div>
               </div>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <section className="min-w-0 border p-4 text-sm">
@@ -9002,12 +9013,12 @@ function StoreOrdersPanel() {
                           </p>
                         </div>
                         <p className="font-semibold">
-                          {money(item.total, currency)}
+                          {money(item.total, viewOrder.currency || currency)}
                         </p>
                       </div>
                       <div className="mt-4 grid gap-2 text-sm text-[#555] sm:grid-cols-3">
                         <p>Qty: {item.quantity}</p>
-                        <p>Unit: {money(item.unitPrice, currency)}</p>
+                        <p>Unit: {money(item.unitPrice, viewOrder.currency || currency)}</p>
                         <p>Image: {item.imageId || "-"}</p>
                       </div>
                       {item.options && Object.keys(item.options).length > 0 && (

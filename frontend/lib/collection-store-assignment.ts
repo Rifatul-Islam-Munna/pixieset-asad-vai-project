@@ -16,6 +16,7 @@ export function editedCollectionStoreSettings(
     Object.keys(changes).map((key) => [key, next[key as keyof StoreSettingsForm]]),
   );
   if (changes.enabled !== undefined) values.storeStatus = next.enabled;
+  if (changes.enabled === true) values.priceSheetId = next.priceSheetId;
   if (changes.printLabEmail !== undefined) values.printLabEmail = next.printLabEmail.trim();
   if (changes.minimumOrderAmount !== undefined) values.minimumOrderAmount = Number(next.minimumOrderAmount || 0);
   return values;

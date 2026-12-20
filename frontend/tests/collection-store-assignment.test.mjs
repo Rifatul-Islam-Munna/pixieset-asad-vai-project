@@ -24,3 +24,9 @@ test("choosing a specific sheet and enabling paid sales sends the exact id", () 
     priceSheetId: selected, enabled: true, storeStatus: true,
   });
 });
+
+test("enabling a legacy-linked gallery pins the resolved sheet rather than an implied default", () => {
+  assert.deepEqual(editedCollectionStoreSettings(form, { enabled: true }), {
+    enabled: true, storeStatus: true, priceSheetId: selected,
+  });
+});

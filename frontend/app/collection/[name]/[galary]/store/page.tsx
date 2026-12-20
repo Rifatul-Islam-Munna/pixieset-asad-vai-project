@@ -1,10 +1,10 @@
-import { redirect } from "next/navigation";
+import { PublicStore } from "@/components/dashboard/public-store";
+import { loadPublicStorePage } from "@/lib/public-store-page";
 
-export default async function CollectionStorePage({
-  params,
-}: {
+export default async function CollectionStorePage({ params }: {
   params: Promise<{ name: string; galary: string }>;
 }) {
-  const { galary } = await params;
-  redirect(`/${encodeURIComponent(galary)}`);
+  const { name, galary } = await params;
+  const { data, backHref } = await loadPublicStorePage(name, galary);
+  return <PublicStore data={data} identifier={data?.collection?._id ?? galary} backHref={backHref} />;
 }

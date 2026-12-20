@@ -12,7 +12,7 @@ describe('order notes and customer details', () => {
     const findOneAndUpdate = jest.fn().mockResolvedValue({ _id: 'customer' });
     const pricing = { price: jest.fn().mockResolvedValue({
       resolved: { userId: ownerId, collection: { _id: 'gallery' }, config: {}, settings: {} },
-      customer: buyer, items: [], total: 20, currency: 'EUR',
+      customer: buyer, items: [], total: 20, currency: 'EUR', requiresShipping: false,
     }) };
     const catalog = {
       log: jest.fn(), stripeReady: jest.fn().mockReturnValue(true),
@@ -30,6 +30,14 @@ describe('order notes and customer details', () => {
     expect(result.order).not.toHaveProperty('sellerNote');
     expect(stripe.createCheckoutSession).toHaveBeenCalledTimes(1);
     await expect(checkout.checkout('gallery', { note: 'x'.repeat(1001) })).rejects.toThrow('at most 1000');
+    expect(create).toHaveBeenCalledTimes(1);
+
+    pricing.price.mockResolvedValueOnce({
+      resolved: { userId: ownerId, collection: { _id: 'gallery' }, config: {}, settings: {} },
+      customer: { ...buyer, phone: '', address: { line1: '', city: '', country: '' } },
+      items: [], total: 20, currency: 'EUR', requiresShipping: true,
+    });
+    await expect(checkout.checkout('gallery', { customer: buyer })).rejects.toThrow('delivery address');
     expect(create).toHaveBeenCalledTimes(1);
   });
 

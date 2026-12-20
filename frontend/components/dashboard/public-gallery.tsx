@@ -17,7 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Textarea } from "@/components/ui/textarea";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useDashboardStore, type PresetDesignSettings, type PresetDownloadSettings } from "@/lib/dashboard-store";
 import { galleryLanguageCode } from "@/lib/gallery-language";
 import { resolveGalleryFontFamily } from "@/lib/gallery-fonts";
@@ -1639,66 +1639,66 @@ export function PublicGallery({
       detail: { action, image: { ...image, originalName: displayFilename(image) } },
     }));
   };
-  const photoOptions = (photo: PublicImage, index = 0) => (
-    <DropdownMenu key={photo._id}>
-      <DropdownMenuTrigger asChild>
-        <button
-          className="polished-icon-button absolute right-3 top-3 z-30 sm:right-5 sm:top-5"
-          type="button"
-          aria-label="More photo options"
-          title="More photo options"
-        >
-          <Ellipsis className="size-5" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={8} className="z-[80] w-56">
-        {favoritesEnabled && isPersistedImageId(photo._id) && (
-          <DropdownMenuItem
-            disabled={favoriteImageBusy === photo._id}
-            onSelect={() => void toggleImageFavorite(photo)}
-          >
-            <Star className={cn("size-4", favoriteImageIds.has(photo._id) && "fill-amber-400 text-amber-500")} />
-            {favoriteImageIds.has(photo._id) ? "Remove favorite" : "Add to favorites"}
-          </DropdownMenuItem>
-        )}
-        {isPersistedImageId(photo._id) && (
-          <DropdownMenuItem
-            disabled={privateImageBusy === photo._id}
-            onSelect={() => void togglePrivatePhoto(photo)}
-          >
-            <EyeOff className="size-4" />
-            {privateImageIds.has(photo._id) ? "Cancel hide request" : "Request hide"}
-          </DropdownMenuItem>
-        )}
-        {socialSharingEnabled && (
-          <DropdownMenuItem onSelect={() => sharePhoto(photo)}>
-            <Share2 className="size-4" />
-            Share photo
-          </DropdownMenuItem>
-        )}
-        {(isVideo(photo) ? videoDownloadsEnabled : photoDownloadsEnabled && singlePhotoDownloadEnabled) && (
-          <DropdownMenuItem onSelect={() => requestPhotoDownload(photo, index)}>
-            <Download className="size-4" />
-            Download photo
-          </DropdownMenuItem>
-        )}
-        {(showBuyPhotoButton || (showPrintRequestButton && !isVideo(photo))) && isPersistedImageId(photo._id) && (
-          <DropdownMenuSeparator />
-        )}
+  const photoOptions = (photo: PublicImage, index: number, close: () => void, slideLabel?: string) => (
+    <header className="absolute inset-x-0 top-0 z-30 flex h-16 items-center gap-1 border-b border-black/10 bg-white px-2 text-[#202326] sm:gap-3 sm:px-5">
+      <button className="flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-[#f3f3f3]" onClick={close} type="button" aria-label="Back to gallery" title="Back">
+        <ChevronLeft className="size-5" />
+      </button>
+      {slideLabel && <span className="hidden shrink-0 text-sm text-[#666] sm:block">{slideLabel}</span>}
+      <div className="min-w-0 flex-1" />
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
         {showBuyPhotoButton && isPersistedImageId(photo._id) && (
-          <DropdownMenuItem onSelect={() => openPhotoStore(photo, "buy")}>
-            <ShoppingBag className="size-4" />
-            Print order
-          </DropdownMenuItem>
+          <button type="button" onClick={() => openPhotoStore(photo, "buy")} className="flex h-10 items-center gap-2 rounded-md px-2 text-xs font-semibold hover:bg-[#f3f3f3] sm:px-3 sm:text-sm" aria-label="Print order" title="Print order">
+            <ShoppingBag className="size-[19px]" /><span>Print<span className="hidden sm:inline"> order</span></span>
+          </button>
         )}
         {showPrintRequestButton && !isVideo(photo) && isPersistedImageId(photo._id) && (
-          <DropdownMenuItem onSelect={() => openPhotoStore(photo, "request")}>
-            <Printer className="size-4" />
-            Request print
-          </DropdownMenuItem>
+          <button type="button" onClick={() => openPhotoStore(photo, "request")} className="flex h-10 items-center gap-2 rounded-md px-2 text-xs font-semibold hover:bg-[#f3f3f3] sm:px-3 sm:text-sm" aria-label="Request print" title="Request print">
+            <Printer className="size-[19px]" /><span>Request<span className="hidden sm:inline"> print</span></span>
+          </button>
         )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        {(isVideo(photo) ? videoDownloadsEnabled : photoDownloadsEnabled && singlePhotoDownloadEnabled) && (
+          <button type="button" onClick={() => requestPhotoDownload(photo, index)} className="flex h-10 items-center gap-2 rounded-md px-2 text-xs font-semibold hover:bg-[#f3f3f3] sm:px-3 sm:text-sm" aria-label="Download photo" title="Download photo">
+            <Download className="size-[19px]" /><span className="hidden sm:inline">Download</span>
+          </button>
+        )}
+        {(favoritesEnabled || isPersistedImageId(photo._id) || socialSharingEnabled) && (
+          <DropdownMenu key={photo._id}>
+            <DropdownMenuTrigger asChild>
+              <button className="flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-[#f3f3f3]" type="button" aria-label="More photo options" title="More photo options">
+                <Ellipsis className="size-5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={8} className="z-[80] w-56">
+              {favoritesEnabled && isPersistedImageId(photo._id) && (
+                <DropdownMenuItem
+                  disabled={favoriteImageBusy === photo._id}
+                  onSelect={() => void toggleImageFavorite(photo)}
+                >
+                  <Star className={cn("size-4", favoriteImageIds.has(photo._id) && "fill-amber-400 text-amber-500")} />
+                  {favoriteImageIds.has(photo._id) ? "Remove favorite" : "Add to favorites"}
+                </DropdownMenuItem>
+              )}
+              {isPersistedImageId(photo._id) && (
+                <DropdownMenuItem
+                  disabled={privateImageBusy === photo._id}
+                  onSelect={() => void togglePrivatePhoto(photo)}
+                >
+                  <EyeOff className="size-4" />
+                  {privateImageIds.has(photo._id) ? "Cancel hide request" : "Request hide"}
+                </DropdownMenuItem>
+              )}
+              {socialSharingEnabled && (
+                <DropdownMenuItem onSelect={() => sharePhoto(photo)}>
+                  <Share2 className="size-4" />
+                  Share photo
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+    </header>
   );
 
   return (
@@ -2280,10 +2280,7 @@ export function PublicGallery({
       </Dialog>
 
       {activeImage && (
-        <div className="fixed inset-0 z-50 isolate flex items-center justify-center overflow-hidden bg-black px-2 pb-4 pt-16 sm:p-4" role="dialog" data-photo-viewer aria-modal="true" aria-label={`Preview ${displayFilename(activeImage) || "photo"}`}>
-          <button className="polished-icon-button absolute left-3 top-3 z-30 sm:left-5 sm:top-5" onClick={() => setActiveImage(null)} aria-label="Back to gallery" title="Back">
-            <ChevronLeft className="size-5" />
-          </button>
+        <div className="fixed inset-0 z-50 isolate flex items-center justify-center overflow-hidden bg-black px-2 pb-4 pt-[72px] sm:px-4 sm:pb-4 sm:pt-20" role="dialog" data-photo-viewer aria-modal="true" aria-label={`Preview ${displayFilename(activeImage) || "photo"}`}>
           <PhotoViewerArrows
             key={activeSetId}
             items={visibleImages}
@@ -2294,7 +2291,7 @@ export function PublicGallery({
             loadMore={() => loadMoreImages(activeSetId)}
             keyboardEnabled={!downloadEmailOpen && !pinDialogOpen && !shareTarget && !downloadScopeOpen && !popupOpen && !faceSheetOpen}
           />
-          {photoOptions(activeImage, Math.max(0, visibleImages.findIndex((photo) => photo._id === activeImage._id)))}
+          {photoOptions(activeImage, Math.max(0, visibleImages.findIndex((photo) => photo._id === activeImage._id)), () => setActiveImage(null))}
           {isVideo(activeImage) ? (
             <video key={activeImage._id} src={imageSrc(activeImage.url)} className="relative z-0 max-h-full max-w-full object-contain" controls autoPlay />
           ) : (
@@ -2324,20 +2321,14 @@ export function PublicGallery({
       )}
 
       {slideshowImage && (
-        <div className="fixed inset-0 z-50 isolate flex items-center justify-center overflow-hidden bg-black px-2 pb-4 pt-16 sm:p-4" onDoubleClick={closeSlideshow}>
-          <button className="polished-icon-button absolute left-3 top-3 z-30 sm:left-5 sm:top-5" onClick={closeSlideshow} aria-label="Back to gallery" title="Back">
-            <ChevronLeft className="size-5" />
-          </button>
-          <div className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full bg-white/10 px-3 py-2 text-sm font-bold text-white backdrop-blur sm:left-5 sm:right-auto sm:top-20 sm:translate-x-0 sm:px-4">
-            {slideshowPosition + 1} / {visibleImages.length}
-          </div>
+        <div className="fixed inset-0 z-50 isolate flex items-center justify-center overflow-hidden bg-black px-2 pb-4 pt-[72px] sm:px-4 sm:pb-4 sm:pt-20" onDoubleClick={closeSlideshow}>
           <button className="absolute left-2 top-1/2 z-30 -translate-y-1/2 rounded-full bg-white/90 p-2.5 text-black shadow sm:left-5 sm:p-3" onClick={showPreviousSlide} aria-label="Previous slide" type="button">
             <ChevronLeft className="size-5 sm:size-6" />
           </button>
           <button className="absolute right-2 top-1/2 z-30 -translate-y-1/2 rounded-full bg-white/90 p-2.5 text-black shadow sm:right-5 sm:p-3" onClick={showNextSlide} aria-label="Next slide" type="button">
             <ChevronRight className="size-5 sm:size-6" />
           </button>
-          {photoOptions(slideshowImage, slideshowPosition)}
+          {photoOptions(slideshowImage, slideshowPosition, closeSlideshow, (slideshowPosition + 1) + " / " + visibleImages.length)}
           {isVideo(slideshowImage) ? (
             <video key={slideshowImage._id} src={imageSrc(slideshowImage.url)} className="relative z-0 max-h-full max-w-full object-contain" controls autoPlay />
           ) : (

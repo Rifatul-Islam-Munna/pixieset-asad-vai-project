@@ -1,33 +1,10 @@
 import { PublicStoreCheckoutPage } from "@/components/dashboard/public-store-checkout-page";
-import { apiBaseUrl } from "@/lib/api-base-url";
-import { publicTenantSlugFromHeaders } from "@/lib/tenant-host";
-import { headers } from "next/headers";
+import { loadPublicStorePage } from "@/lib/public-store-page";
 
-async function getStore(identifier: string, siteSlug: string) {
-  const response = await fetch(`${apiBaseUrl()}/public/collections/${encodeURIComponent(identifier)}/store?siteSlug=${encodeURIComponent(siteSlug)}&catalogOnly=1`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(8000),
-  }).catch(() => null);
-  const payload = response?.ok ? await response.json().catch(() => null) : null;
-  return payload?.data ?? null;
-}
-
-export default async function CollectionCheckoutPage({
-  params,
-}: {
+export default async function CollectionCheckoutPage({ params }: {
   params: Promise<{ name: string; galary: string }>;
 }) {
   const { name, galary } = await params;
-  const [data, requestHeaders] = await Promise.all([getStore(galary, name), headers()]);
-  const tenant = publicTenantSlugFromHeaders(requestHeaders);
-  const galleryPath = `/${encodeURIComponent(galary)}`;
-
-  return (
-    <PublicStoreCheckoutPage
-      data={data}
-      identifier={data?.collection?._id ?? galary}
-      siteSlug={name}
-      backHref={tenant === name ? galleryPath : `/collection/${encodeURIComponent(name)}${galleryPath}`}
-    />
-  );
+  const { data, backHref } = await loadPublicStorePage(name, galary);
+  return <PublicStoreCheckoutPage data={data} identifier={data?.collection?._id ?? galary} siteSlug={name} backHref={backHref} />;
 }

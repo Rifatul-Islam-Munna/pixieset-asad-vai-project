@@ -87,6 +87,8 @@ export type StoreOrderStatus =
 export type StoreOrderRecord = {
   _id: string;
   collectionId?: string;
+  priceSheetId?: string;
+  currency?: string;
   orderNumber: string;
   customerId?: string;
   customer: { name: string; email: string; phone?: string; address?: Record<string, any> };

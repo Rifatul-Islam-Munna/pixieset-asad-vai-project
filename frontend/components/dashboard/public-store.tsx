@@ -2,31 +2,27 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ChevronRight, ShoppingBag, Sparkles } from "lucide-react";
-import { toast } from "sonner";
-import { PublicStoreProductBuilder } from "./public-store-product-builder";
 import { StoreCartPanel } from "./store-cart-panel";
 import { PublicStoreCatalog, StoreMegaMenu, categoryNames } from "./public-store-catalog";
 import {
   storeCartKey,
+  reconcileStoreCart,
   type PublicStoreCartItem,
   type PublicStoreData,
-  type PublicStoreProduct,
 } from "@/lib/public-store";
 
 export function PublicStore({
   data,
   identifier,
   backHref,
-  initialProductSlug,
-  initialImageId,
 }: {
   data?: PublicStoreData | null;
   identifier: string;
   backHref: string;
-  initialProductSlug?: string;
-  initialImageId?: string;
 }) {
+  const router = useRouter();
   const products = useMemo(
     () => (data?.products ?? [])
       .filter((product) => product.active !== false)
@@ -34,66 +30,30 @@ export function PublicStore({
     [data?.products],
   );
   const categories = useMemo(() => categoryNames(products), [products]);
-  const [activeProduct, setActiveProduct] = useState<PublicStoreProduct | null>(null);
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [hydrated, setHydrated] = useState(false);
+  const [hydratedKey, setHydratedKey] = useState("");
   const currency = data?.store?.currency ?? "EUR";
-  const cartStorageKey = storeCartKey(data?.collection?._id);
+  const cartStorageKey = storeCartKey(data?.collection?._id ?? identifier);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const collectionSets = data?.collection?.sets ?? [];
 
   useEffect(() => {
     try {
       const stored = window.localStorage.getItem(cartStorageKey);
-      if (stored) setCart(JSON.parse(stored) as PublicStoreCartItem[]);
+      const saved = stored ? JSON.parse(stored) as PublicStoreCartItem[] : [];
+      setCart(data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved);
     } catch {
       window.localStorage.removeItem(cartStorageKey);
     }
-    setHydrated(true);
-  }, [cartStorageKey]);
+    setHydratedKey(cartStorageKey);
+  }, [cartStorageKey, data]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (hydratedKey !== cartStorageKey || !data?.store?.enabled) return;
     window.localStorage.setItem(cartStorageKey, JSON.stringify(cart));
-  }, [cart, cartStorageKey, hydrated]);
-
-  useEffect(() => {
-    if (!initialProductSlug || !products.length) return;
-    const product = products.find((item) => item.slug === initialProductSlug || item._id === initialProductSlug);
-    if (product) setActiveProduct(product);
-  }, [initialProductSlug, products]);
-
-  const addItems = (incoming: PublicStoreCartItem[]) => {
-    setCart((current) => {
-      const next = [...current];
-      incoming.forEach((entry) => {
-        const index = next.findIndex((item) => item.id === entry.id);
-        if (index >= 0) next[index] = { ...next[index], quantity: next[index].quantity + entry.quantity };
-        else next.push(entry);
-      });
-      return next;
-    });
-    incoming.forEach((item) => {
-      void fetch(`/api/public-print-store/${encodeURIComponent(identifier)}/activity`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "add_to_cart",
-          metadata: {
-            productId: item.product._id,
-            productName: item.product.name,
-            imageId: item.image?._id,
-            source: initialImageId ? "buy-photo" : "public-store",
-            amount: Number(item.variant?.price ?? item.product.price ?? 0) * item.quantity,
-            currency,
-          },
-        }),
-      }).catch(() => null);
-    });
-    toast.success(incoming.length > 1 ? `${incoming.length} products added to cart` : "Product added to cart");
-  };
+  }, [cart, cartStorageKey, hydratedKey, data?.store?.enabled]);
 
   const updateCartItem = (itemId: string, patch: Partial<PublicStoreCartItem>) => {
     setCart((items) => items.map((item) => item.id === itemId ? { ...item, ...patch } : item));
@@ -152,7 +112,7 @@ export function PublicStore({
                   products={products}
                   currency={currency}
                   onOpen={(product) => {
-                    setActiveProduct(product);
+                    router.push(backHref + "/store/" + encodeURIComponent(product._id));
                     setMenuOpen(false);
                   }}
                 />
@@ -212,25 +172,16 @@ export function PublicStore({
           products={products}
           currency={currency}
           enabled={data.store?.enabled !== false}
-          onOpen={setActiveProduct}
+          onOpen={(product) => router.push(backHref + "/store/" + encodeURIComponent(product._id))}
         />
       </section>
 
-      <PublicStoreProductBuilder
-        open={Boolean(activeProduct)}
-        product={activeProduct}
-        images={data.collection?.images ?? []}
-        currency={currency}
-        allowBulkBuy={data.store?.allowBulkBuy !== false}
-        initialImageId={initialImageId}
-        onClose={() => setActiveProduct(null)}
-        onAdd={addItems}
-      />
       <StoreCartPanel
         open={cartOpen}
         items={cart}
         data={data}
         identifier={identifier}
+        checkoutHref={backHref + "/checkout"}
         onClose={() => setCartOpen(false)}
         onChange={updateCartItem}
         onRemove={(itemId) => setCart((items) => items.filter((item) => item.id !== itemId))}
