@@ -8,6 +8,7 @@ export type FaceIndexProgress = {
   missingImages: number;
   retryingImages: number;
   failedImages: number;
+  skippedImages?: number;
   indexing: boolean;
   lastIndexedAt?: string;
   sidebarCountsRevision?: string;
@@ -19,6 +20,7 @@ export function validFaceIndexProgress(value: unknown, collectionId: string): va
   return p.collectionId === collectionId && ["", "preparing", "queued", "processing", "completed"].includes(p.status) &&
     typeof p.indexing === "boolean" &&
     [p.totalImages, p.indexedImages, p.missingImages, p.retryingImages, p.failedImages].every(n => Number.isSafeInteger(n) && n >= 0) &&
+    (p.skippedImages === undefined || (Number.isSafeInteger(p.skippedImages) && p.skippedImages >= 0 && p.skippedImages <= p.missingImages)) &&
     p.indexedImages + p.missingImages === p.totalImages;
 }
 

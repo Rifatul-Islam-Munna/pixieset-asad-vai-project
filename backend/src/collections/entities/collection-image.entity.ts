@@ -83,6 +83,11 @@ export class CollectionImage {
   @Prop()
   faceIndexLastError?: string;
 
+  // A rejected source is retried only when a safe preview is created,
+  // an explicit reindex is requested, or the index model changes.
+  @Prop({ index: true })
+  faceIndexBlockedVersion?: number;
+
   @Prop({ type: Object, default: {} })
   metadata: Record<string, unknown>;
 }

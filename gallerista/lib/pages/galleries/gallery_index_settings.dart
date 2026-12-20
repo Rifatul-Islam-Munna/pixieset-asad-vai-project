@@ -94,6 +94,10 @@ class _GalleryIndexSettingsState extends State<GalleryIndexSettings> {
       if (data['collectionId'] != widget.collectionId ||
           data['indexing'] is! bool ||
           countKeys.any((k) => data[k] is! int || (data[k] as int) < 0) ||
+          (data['skippedImages'] != null &&
+              (data['skippedImages'] is! int ||
+                  (data['skippedImages'] as int) < 0 ||
+                  data['skippedImages'] > data['missingImages'])) ||
           data['indexedImages'] + data['missingImages'] !=
               data['totalImages']) {
         throw const FormatException('Invalid indexing progress.');
@@ -183,7 +187,7 @@ class _GalleryIndexSettingsState extends State<GalleryIndexSettings> {
                 if (_progress != null) ...[
                   Text(
                     '${_progress!['status'] == 'completed'
-                        ? 'Indexed'
+                        ? ((_progress!['skippedImages'] ?? 0) > 0 ? 'Finished with skipped photos' : 'Indexed')
                         : _progress!['status'] == ''
                         ? 'Ready'
                         : _progress!['status']}  -  $indexed / $total photos',
@@ -200,6 +204,10 @@ class _GalleryIndexSettingsState extends State<GalleryIndexSettings> {
                   Text(
                     'Missing: ${_progress!['missingImages']}  |  Retrying: ${_progress!['retryingImages']}  |  Failed: ${_progress!['failedImages']}',
                   ),
+                  if ((_progress!['skippedImages'] ?? 0) > 0)
+                    Text(
+                      'Skipped oversized photos: ${_progress!['skippedImages']}. Indexing will retry when a resized preview is available.',
+                    ),
                   if (cooling)
                     Text('Available again: ${nextAllowed!.toLocal()}'),
                   if (_progress!['cooldownMinutes'] != null)

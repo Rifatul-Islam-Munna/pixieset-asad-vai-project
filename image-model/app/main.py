@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import math
 import logging
 import os
@@ -23,7 +22,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, status
-from PIL import Image, ImageOps
+from .image_decode import ImageSizeRejected, prepare_face_image
 from pydantic import BaseModel
 from insightface.app import FaceAnalysis
 from insightface.utils import face_align
@@ -57,7 +56,7 @@ class Settings:
     tile_size: int = int(os.getenv("TILE_SIZE", "896"))
     tile_overlap: int = int(os.getenv("TILE_OVERLAP", "320"))
     max_tiles: int = int(os.getenv("MAX_TILES", "48"))
-    max_image_side: int = int(os.getenv("MAX_IMAGE_SIDE", "3200"))
+    max_image_side: int = max(1, min(4096, int(os.getenv("MAX_IMAGE_SIDE", "3200"))))
     min_face_size: int = max(int(os.getenv("MIN_FACE_SIZE", "32")), int(os.getenv("FACE_QUALITY_MIN_PIXELS", "32")))
     min_face_visible: float = float(os.getenv("FACE_QUALITY_MIN_VISIBLE", "0.90"))
     min_face_sharpness: float = float(os.getenv("FACE_QUALITY_MIN_SHARPNESS", "35"))
@@ -81,28 +80,17 @@ effective_request_concurrency = 1
 
 
 def decode_image(data: bytes) -> tuple[np.ndarray, int, int, float, float]:
-    """Read EXIF orientation, return BGR working image and scaling to original pixels."""
+    """Read EXIF orientation and a bounded working image."""
     try:
-        with Image.open(io.BytesIO(data)) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            original_width, original_height = image.size
-            rgb = np.asarray(image)
-    except Exception as exc:  # Pillow error messages are safe to return as 400.
+        image, original_width, original_height = prepare_face_image(data, SETTINGS.max_image_side)
+        rgb = np.asarray(image)
+    except ImageSizeRejected as exc:
+        raise HTTPException(status_code=413, detail={"code": "IMAGE_SIZE_LIMIT", "message": str(exc)}) from exc
+    except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
 
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    working_height, working_width = bgr.shape[:2]
-    biggest_side = max(working_width, working_height)
-
-    if biggest_side > SETTINGS.max_image_side:
-        resize_scale = SETTINGS.max_image_side / biggest_side
-        working_width = max(1, round(working_width * resize_scale))
-        working_height = max(1, round(working_height * resize_scale))
-        bgr = cv2.resize(bgr, (working_width, working_height), interpolation=cv2.INTER_AREA)
-
-    scale_x = original_width / bgr.shape[1]
-    scale_y = original_height / bgr.shape[0]
-    return bgr, original_width, original_height, scale_x, scale_y
+    return bgr, original_width, original_height, original_width / bgr.shape[1], original_height / bgr.shape[0]
 
 
 def read_faces(
@@ -527,6 +515,7 @@ def health() -> dict[str, Any]:
         "tileOverlap": SETTINGS.tile_overlap,
         "maxTiles": SETTINGS.max_tiles,
         "maxUploadMb": SETTINGS.max_upload_mb,
+        "maxImageSide": SETTINGS.max_image_side,
     }
 
 

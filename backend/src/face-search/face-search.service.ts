@@ -107,6 +107,18 @@ const FACE_SEARCH_POLICY_VERSION = 3;
 const DEFAULT_FACE_REINDEX_COOLDOWN_MINUTES = 1440;
 
 class FaceSourceFetchError extends Error {}
+class FaceInputSizeError extends Error {}
+function rejectsImageSize(error: unknown) {
+  return error instanceof FaceInputSizeError ||
+    /decompression bomb|image size .*pixels.*exceeds limit|image (?:exceeds|requires).*pixel limit/i.test(error instanceof Error ? error.message : String(error));
+}
+function modelInputError(payload: any, status: number, fallback: string): Error {
+  const detail = payload?.detail;
+  const message = typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : String(payload?.message ?? fallback);
+  // Compatibility with already deployed Python images and the new structured error.
+  if (detail?.code === 'IMAGE_SIZE_LIMIT' || status === 413 || rejectsImageSize(message)) return new FaceInputSizeError(message);
+  return new Error(message);
+}
 class FaceIndexCancelled extends Error {
   constructor() { super('Face indexing superseded'); }
 }
@@ -299,6 +311,7 @@ export class FaceSearchService implements OnModuleInit {
       const now = new Date();
       const pendingFilter: Record<string, any> = {
         mediaType: { $ne: 'video' },
+        faceIndexBlockedVersion: { $ne: this.faceIndexVersion() },
         ...(selected.length ? { _id: { $nin: [...selected] } } : {}),
         $and: [
           { $or: [{ faceIndexedAt: { $exists: false } }, { faceIndexVersion: { $ne: this.faceIndexVersion() } }] },
@@ -507,7 +520,7 @@ export class FaceSearchService implements OnModuleInit {
     const collectionId = String(image.collectionId ?? '');
     if (!imageId || !image.url || !collectionId) return 0;
 
-    const sourceUrl = this.faceIndexImageUrl(image);
+    const sources = this.faceIndexImageSources(image);
     const started = Date.now();
     const beforeCommit = async () => {
       // Revalidate only after the previous photo has finished mutating
@@ -516,52 +529,60 @@ export class FaceSearchService implements OnModuleInit {
       await scan?.check();
     };
     let faces: DetectedFace[] | undefined;
-    try {
-      // Fast path: the image-model downloads the thumbnail itself. This avoids
-      // R2/Imagor -> Nest -> image-model byte relaying and keeps large batches
-      // out of the API process RAM.
-      faces = await this.extractFacesFromImageUrl(sourceUrl, scan);
-    } catch (error) {
-      scan?.signal.throwIfAborted();
-      const message = error instanceof Error ? error.message : String(error);
-      if (!(error instanceof FaceSourceFetchError)) {
-        await beforeCommit();
-        await this.markFaceIndexFailure(imageId, message);
-        this.logger.warn('Face URL scan failed without duplicate inference for ' + imageId + ': ' + message);
-        return 0;
-      }
-      this.logger.warn('Face source fetch failed for ' + imageId + '; trying byte upload: ' + message);
-    }
-
-    if (faces === undefined) {
-      let buffer: Buffer | null = null;
+    let sizeRejection: string | undefined;
+    for (const sourceUrl of sources) {
       try {
-        buffer = await this.readImage(sourceUrl, scan?.signal);
-      } catch (error) {
-        scan?.signal.throwIfAborted();
-        await beforeCommit();
-        await this.markFaceIndexFailure(
-          imageId,
-          `image download failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return 0;
-      }
-      if (!buffer) {
-        await beforeCommit();
-        await this.markFaceIndexFailure(imageId, 'image download failed');
-        return 0;
-      }
-
-      try {
-        faces = await this.extractFaces(buffer, scan);
+        faces = await this.extractFacesFromImageUrl(sourceUrl, scan);
       } catch (error) {
         scan?.signal.throwIfAborted();
         const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`Face indexing failed for ${imageId}: ${message}`);
-        await beforeCommit();
-        await this.markFaceIndexFailure(imageId, message);
-        return 0;
+        if (rejectsImageSize(error)) {
+          sizeRejection = message;
+          // The model rejected the file BEFORE inference. A different, resized
+          // source is safe to try; relaying these same bytes would do no good.
+          continue;
+        }
+        if (!(error instanceof FaceSourceFetchError)) {
+          await beforeCommit();
+          await this.markFaceIndexFailure(imageId, message);
+          this.logger.warn('Face URL scan failed without duplicate inference for ' + imageId + ': ' + message);
+          return 0;
+        }
+        this.logger.warn('Face source fetch failed for ' + imageId + '; trying byte upload: ' + message);
       }
+
+      if (faces === undefined) {
+        try {
+          const buffer = await this.readImage(sourceUrl, scan?.signal);
+          if (!buffer) throw new Error('image download failed');
+          faces = await this.extractFaces(buffer, scan);
+        } catch (error) {
+          scan?.signal.throwIfAborted();
+          const message = error instanceof Error ? error.message : String(error);
+          if (rejectsImageSize(error) || /exceeds 16 MiB download limit/i.test(message)) {
+            sizeRejection = message;
+            continue;
+          }
+          await beforeCommit();
+          await this.markFaceIndexFailure(imageId, message);
+          this.logger.warn('Face indexing failed for ' + imageId + ': ' + message);
+          return 0;
+        }
+      }
+      if (faces !== undefined) {
+        if (sizeRejection) this.logger.log('Face indexing recovered using a resized preview for ' + imageId);
+        break;
+      }
+    }
+    if (faces === undefined) {
+      await beforeCommit();
+      if (sizeRejection) {
+        await this.markFaceIndexBlocked(imageId, sizeRejection);
+        this.logger.warn('Face indexing skipped oversized image ' + imageId + '; no safe preview available. Reindex after generating a resized preview.');
+      } else {
+        await this.markFaceIndexFailure(imageId, 'image download failed');
+      }
+      return 0;
     }
 
     const modelMs = Date.now() - started;
@@ -656,10 +677,18 @@ export class FaceSearchService implements OnModuleInit {
           faceIndexAttempts: 0,
           faceIndexLastError: '',
         },
-        $unset: { faceIndexNextAttemptAt: 1 },
+        $unset: { faceIndexNextAttemptAt: 1, faceIndexBlockedVersion: 1 },
       },
     );
     if (result.matchedCount === 0) throw new Error('Face progress photo no longer exists: ' + imageId);
+  }
+
+  private async markFaceIndexBlocked(imageId: string, reason: string) {
+    await this.imageModel.updateOne({ _id: imageId }, {
+      $inc: { faceIndexAttempts: 1 },
+      $set: { faceIndexBlockedVersion: this.faceIndexVersion(), faceIndexLastError: String(reason).slice(0, 500) },
+      $unset: { faceIndexNextAttemptAt: 1 },
+    });
   }
 
   private async markFaceIndexFailure(imageId: string, reason: string) {
@@ -867,7 +896,7 @@ export class FaceSearchService implements OnModuleInit {
     return {
       collectionId, queued: true, images, status: 'preparing' as const,
       totalImages: images, indexedImages: 0, missingImages: images,
-      retryingImages: 0, failedImages: 0, indexing: true,
+      retryingImages: 0, failedImages: 0, skippedImages: 0, indexing: true,
       requestedAt: now,
       nextAllowedAt: new Date(now.getTime() + cooldownMs),
       cooldownMinutes: cooldownMs / 60000,
@@ -900,7 +929,7 @@ export class FaceSearchService implements OnModuleInit {
     await this.deleteCollectionFaces(collectionId, true);
     await this.imageModel.updateMany({ collectionId, mediaType: { $ne: 'video' } }, {
       $set: { faceCount: 0, faceIndexAttempts: 0, faceIndexLastError: '' },
-      $unset: { faceIndexedAt: 1, faceIndexVersion: 1, faceIndexNextAttemptAt: 1 },
+      $unset: { faceIndexedAt: 1, faceIndexVersion: 1, faceIndexNextAttemptAt: 1, faceIndexBlockedVersion: 1 },
     });
     if (requestedAt) {
       // A newer request received during cleanup stays preparing.
@@ -922,6 +951,7 @@ export class FaceSearchService implements OnModuleInit {
       const pending = await this.imageModel.exists({
         collectionId: String(collection._id),
         mediaType: { $ne: 'video' },
+        faceIndexBlockedVersion: { $ne: this.faceIndexVersion() },
         $or: [
           { faceIndexedAt: { $exists: false } },
           { faceIndexVersion: { $ne: this.faceIndexVersion() } },
@@ -1757,9 +1787,10 @@ export class FaceSearchService implements OnModuleInit {
       { $eq: ['$faceIndexVersion', this.faceIndexVersion()] },
       { $ne: [{ $ifNull: ['$faceIndexedAt', null] }, null] },
     ] };
+    const skipped = { $and: [{ $not: [indexed] }, { $eq: ['$faceIndexBlockedVersion', this.faceIndexVersion()] }] };
     try {
       const [row] = await this.imageModel.aggregate<{
-        totalImages: number; indexedImages: number; retryingImages: number;
+        totalImages: number; indexedImages: number; retryingImages: number; skippedImages: number;
         failedImages: number; lastIndexedAt?: Date;
       }>([
         { $match: { collectionId, mediaType: { $ne: 'video' } } },
@@ -1767,8 +1798,9 @@ export class FaceSearchService implements OnModuleInit {
           _id: null,
           totalImages: { $sum: 1 },
           indexedImages: { $sum: { $cond: [indexed, 1, 0] } },
+          skippedImages: { $sum: { $cond: [skipped, 1, 0] } },
           retryingImages: { $sum: { $cond: [{ $and: [{ $not: [indexed] }, { $gt: ['$faceIndexNextAttemptAt', new Date()] }] }, 1, 0] } },
-          failedImages: { $sum: { $cond: [{ $and: [{ $not: [indexed] }, { $gt: ['$faceIndexAttempts', 0] }] }, 1, 0] } },
+          failedImages: { $sum: { $cond: [{ $and: [{ $not: [indexed] }, { $not: [skipped] }, { $gt: ['$faceIndexAttempts', 0] }] }, 1, 0] } },
           lastIndexedAt: { $max: { $cond: [indexed, '$faceIndexedAt', null] } },
         } },
       ]).option({ maxTimeMS: timeoutMs }).exec();
@@ -1776,6 +1808,7 @@ export class FaceSearchService implements OnModuleInit {
       const done = row?.indexedImages ?? 0;
       return {
         totalImages: total, indexedImages: done, missingImages: total - done,
+        skippedImages: row?.skippedImages ?? 0,
         retryingImages: row?.retryingImages ?? 0, failedImages: row?.failedImages ?? 0,
         lastIndexedAt: row?.lastIndexedAt ?? undefined,
       };
@@ -1792,11 +1825,11 @@ export class FaceSearchService implements OnModuleInit {
     const status = !this.collectionUsesModel(collection) ? 'preparing' : storedStatus === 'queued' && progress.indexedImages > 0 ? 'processing' : storedStatus;
     const counts = status === 'preparing' ? {
       ...progress, indexedImages: 0, missingImages: progress.totalImages,
-      retryingImages: 0, failedImages: 0, lastIndexedAt: undefined,
+      retryingImages: 0, failedImages: 0, skippedImages: 0, lastIndexedAt: undefined,
     } : progress;
     return {
       collectionId, ...counts, status, model: this.expectedImageModelName(), requestedAt: collection.faceReindexRequestedAt,
-      indexing: ['preparing', 'queued', 'processing'].includes(status) || counts.missingImages > 0,
+      indexing: ['preparing', 'queued', 'processing'].includes(status) || counts.missingImages > (counts.skippedImages ?? 0),
       sidebarCountsRevision: (collection as { faceSidebarCompletedRevision?: string }).faceSidebarCompletedRevision ?? '',
     };
   }
@@ -1861,7 +1894,7 @@ export class FaceSearchService implements OnModuleInit {
     return createHash('sha256').update(JSON.stringify([
       'sidebar-materialized-v2', FACE_SEARCH_POLICY_VERSION, this.faceIndexVersion(),
       progress.collectionId, progress.model, progress.requestedAt ?? '', progress.indexedImages,
-      progress.totalImages, progress.lastIndexedAt ?? '', this.matchSimilarity(),
+      progress.totalImages, progress.skippedImages ?? 0, progress.lastIndexedAt ?? '', this.matchSimilarity(),
       this.configNumber('FACE_MATCH_MARGIN', 0.06, 0, 0.3),
       this.configService.get<string>('FACE_SEARCH_EXACT') ?? 'true',
       this.configNumber('FACE_SEARCH_SCAN_LIMIT', 100000, 1, 100000),
@@ -3063,24 +3096,29 @@ export class FaceSearchService implements OnModuleInit {
     return this.configNumber('FACE_BACKGROUND_GAP_MS', 100, 0, 30000);
   }
 
-  private faceIndexImageUrl(image: IndexedImage) {
+  private faceIndexImageSources(image: IndexedImage): string[] {
     const metadata = (image.metadata ?? {}) as Record<string, any>;
-    const originalObjectKey = String(image.originalObjectKey ?? '').trim() ||
-      String(metadata.directUploadObjectKey ?? '').trim();
+    const key = String(image.originalObjectKey ?? '').trim() || String(metadata.directUploadObjectKey ?? '').trim();
     const useThumbnail = !['0', 'false', 'no', 'off'].includes(String(
       this.configService.get<string>('FACE_INDEX_USE_THUMBNAIL') ?? 'false',
     ).trim().toLowerCase());
-    // Use the existing full-frame, higher-resolution gallery derivative.
-    // Do not crop, replace or publish an unwatermarked copy of the original.
-    if (originalObjectKey && this.imagorService.isEnabled()) {
-      const watermark = (metadata.imagorWatermark ?? metadata.imgproxyWatermark) as ImagorWatermark | undefined;
-      const urls = this.imagorService.imageUrls(originalObjectKey, watermark, {
-        width: Number(image.width) || undefined, height: Number(image.height) || undefined,
-      });
-      const source = useThumbnail ? urls?.responsive?.small : urls?.url;
-      if (source) return source;
-    }
-    return useThumbnail && image.thumbnailUrl ? image.thumbnailUrl : image.url;
+    const cached = metadata.imageCache?.status === 'ready' ? metadata.imageCache?.urls : undefined;
+    const watermark = (metadata.imagorWatermark ?? metadata.imgproxyWatermark) as ImagorWatermark | undefined;
+    const urls = key && this.imagorService.isEnabled() ? this.imagorService.imageUrls(key, watermark, {
+      width: Number(image.width) || undefined, height: Number(image.height) || undefined,
+    }) : null;
+    // Prefer a full-frame high-resolution derivative. Only use the small
+    // previews as a last resort for a file rejected before inference.
+    const primary = useThumbnail
+      ? urls?.responsive?.small || cached?.small || image.thumbnailUrl || image.url
+      : urls?.url || cached?.view || image.url;
+    return [...new Set([primary, cached?.view, urls?.responsive?.small, cached?.small, urls?.thumbnailUrl, cached?.thumbnail, image.thumbnailUrl]
+      .filter((value): value is string => typeof value === 'string' && /^https?:\/\//i.test(value.trim()))
+      .map(value => value.trim()))];
+  }
+
+  private faceIndexImageUrl(image: IndexedImage) {
+    return this.faceIndexImageSources(image)[0] ?? image.url;
   }
 
   private newPersonKey(collectionId: string, imageId: string, faceIndex: number) {
@@ -3365,11 +3403,7 @@ export class FaceSearchService implements OnModuleInit {
         if (response.status === 502 && String(payload?.detail ?? '').startsWith('Could not fetch source image')) {
           throw new FaceSourceFetchError(String(payload.detail));
         }
-        throw new Error(
-          payload?.detail ??
-            payload?.message ??
-            `Image model URL scan HTTP ${response.status}`,
-        );
+        throw modelInputError(payload, response.status, 'Image model URL scan HTTP ' + response.status);
       }
       return this.detectedFacesFromPayload(payload);
     } finally {
@@ -3393,7 +3427,7 @@ export class FaceSearchService implements OnModuleInit {
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error(payload?.detail ?? payload?.message ?? `Image model HTTP ${response.status}`);
+      throw modelInputError(payload, response.status, 'Image model HTTP ' + response.status);
     }
 
     return this.detectedFacesFromPayload(payload);

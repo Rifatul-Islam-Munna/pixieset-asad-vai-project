@@ -1101,6 +1101,7 @@ describe('Face-search accuracy safeguards', () => {
     const jobs = await internals.pickBackgroundFaceJobs(2);
     expect(jobs.map((job: any) => job.image._id)).toEqual(['photo-a', 'photo-b']);
     expect(internals.imageModel.findOne.mock.calls[1][0]._id).toEqual({ $nin: ['photo-a'] });
+    expect(internals.imageModel.findOne.mock.calls[0][0].faceIndexBlockedVersion).toEqual({ $ne: internals.faceIndexVersion() });
   });
 
   it('writes at most 128 deterministic points per request without duplicating photo URLs', async () => {
@@ -1593,6 +1594,45 @@ describe('Face-search accuracy safeguards', () => {
     expect(() => internals.detectedFacesFromPayload({})).toThrow('Invalid face model response');
     expect(() => internals.detectedFacesFromPayload({ faces: [{ embedding: [1, 2], boxPercent: box }] })).toThrow('Invalid face embedding');
     expect(internals.detectedFacesFromPayload({ model: 'buffalo_s', faces: [{ embedding: basis(2, 0), boxPercent: box }] })[0].vector).toEqual(basis());
+  });
+
+  it('recovers oversized originals by trying a distinct resized preview without relaying the rejected bytes', async () => {
+    const { internals } = setup();
+    const oversized = new Error('Invalid image file: Image size (203707699 pixels) exceeds limit of 178956970 pixels, could be decompression bomb DOS attack.');
+    const inference = jest.spyOn(internals, 'extractFacesFromImageUrl').mockRejectedValueOnce(oversized).mockResolvedValueOnce([]);
+    const relay = jest.spyOn(internals, 'readImage');
+    const success = jest.spyOn(internals, 'markFaceIndexSuccess').mockResolvedValue(undefined);
+    const failed = jest.spyOn(internals, 'markFaceIndexFailure').mockResolvedValue(undefined);
+    jest.spyOn(internals, 'deleteImageFaces').mockResolvedValue(undefined);
+    await internals.indexImageNow({ _id: 'photo-oversized', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/full.jpg', thumbnailUrl: 'https://example.test/preview.jpg' });
+    expect(inference.mock.calls.map((call: any[]) => call[0])).toEqual(['https://example.test/full.jpg', 'https://example.test/preview.jpg']);
+    expect(relay).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(success).toHaveBeenCalledWith('photo-oversized', 0);
+  });
+
+  it('blocks an oversized photo with no safe alternate instead of retrying or deleting its existing vectors', async () => {
+    const { internals } = setup();
+    const oversized = new Error('Image size (203707699 pixels) exceeds limit of 178956970 pixels');
+    const inference = jest.spyOn(internals, 'extractFacesFromImageUrl').mockRejectedValue(oversized);
+    const relay = jest.spyOn(internals, 'readImage');
+    const failed = jest.spyOn(internals, 'markFaceIndexFailure').mockResolvedValue(undefined);
+    const blocked = jest.spyOn(internals, 'markFaceIndexBlocked').mockResolvedValue(undefined);
+    const remove = jest.spyOn(internals, 'deleteImageFaces').mockResolvedValue(undefined);
+    await internals.indexImageNow({ _id: 'photo-oversized', collectionId: galleryId, userId: 'owner-a', url: 'https://example.test/full.jpg', thumbnailUrl: 'https://example.test/full.jpg' });
+    expect(inference).toHaveBeenCalledTimes(1);
+    expect(relay).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(blocked).toHaveBeenCalledWith('photo-oversized', oversized.message);
+  });
+
+  it('does not wait for retry on a size-blocked image, and reports the photo as skipped instead of indexed', async () => {
+    const { internals } = setup();
+    jest.spyOn(internals, 'collectionFaceIndexProgress').mockResolvedValue({
+      totalImages: 3, indexedImages: 2, missingImages: 1, skippedImages: 1, failedImages: 0, retryingImages: 0,
+    });
+    expect(await internals.faceProgressSnapshot({ _id: galleryId, faceReindexStatus: 'completed' })).toMatchObject({ indexedImages: 2, skippedImages: 1, missingImages: 1, indexing: false });
   });
 
   it('retains existing face points if inference and image fallback fail', async () => {

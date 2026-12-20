@@ -4757,6 +4757,8 @@ export class CollectionsService implements OnModuleInit {
             lastError: '',
           },
         },
+        // A fresh resized preview can make a previously oversized photo indexable.
+        $unset: { faceIndexBlockedVersion: 1 },
       },
     );
     if (!cacheCommit.matchedCount) {
