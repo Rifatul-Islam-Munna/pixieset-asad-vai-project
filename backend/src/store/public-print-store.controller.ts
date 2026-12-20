@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Headers, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { PublicStoreService } from './public-store.service';
 import { PrintLabNotificationService } from './print-lab-notification.service';
@@ -37,11 +37,13 @@ export class PublicPrintStoreController {
     );
   }
   @Get(':identifier/store')
+  @Header('Cache-Control', 'no-store')
   async storefront(@Param('identifier') identifier: string, @Query('siteSlug') siteSlug?: string, @Query('catalogOnly') catalogOnly?: string) {
     return { data: await this.store.getStore(identifier, siteSlug, catalogOnly === '1') };
   }
 
   @Get(':identifier/store/products/:slug')
+  @Header('Cache-Control', 'no-store')
   async product(@Param('identifier') identifier: string, @Param('slug') slug: string, @Query('siteSlug') siteSlug?: string) {
     return { data: await this.store.getProduct(identifier, slug, siteSlug) };
   }

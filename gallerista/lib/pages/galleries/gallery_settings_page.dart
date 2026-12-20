@@ -131,6 +131,9 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
           galleryBool(stored['storeStatus']);
     }
     final stored = _stored(group);
+    if (group == 'store' && key == 'priceSheetId') {
+      return _currentPriceSheet(stored);
+    }
     if (stored.containsKey(key) && stored[key] != null) return stored[key];
     if (group == 'preferences') {
       if (key == 'filenameDisplay' &&
@@ -145,7 +148,6 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
     if (group == 'general' && key == 'collectionTags')
       return galleryStrings(_raw?['tags']).join(', ');
     if (group == 'store') {
-      if (key == 'priceSheetId') return stored['priceSheet'] ?? '';
       if (key == 'freePrintSizes' || key == 'freePrintPapers') {
         final sheets = _sheets ?? const <Map<String, dynamic>>[];
         final assigned = _get('store', 'priceSheetId').toString();
@@ -164,6 +166,36 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
       }
     }
     return gallerySettingsDefaults[group]?[key];
+  }
+
+  static final _sheetIdPattern = RegExp(
+    r'^[a-f0-9]{24}$',
+    caseSensitive: false,
+  );
+
+  String _currentPriceSheet(Map<String, dynamic> store) {
+    if (store.containsKey('priceSheetId')) {
+      return store['priceSheetId']?.toString() ?? '';
+    }
+    final legacy = store['priceSheet']?.toString() ?? '';
+    if (_sheetIdPattern.hasMatch(legacy)) return legacy;
+    final sheets = _sheets ?? const <Map<String, dynamic>>[];
+    final linked = sheets
+        .where(
+          (sheet) => galleryStrings(
+            sheet['collectionIds'],
+          ).contains(widget.collectionId),
+        )
+        .firstOrNull;
+    if (linked != null) return linked['_id']?.toString() ?? '';
+    if (galleryBool(store['enabled']) || galleryBool(store['storeStatus'])) {
+      return sheets
+              .where((sheet) => sheet['isDefault'] == true)
+              .firstOrNull?['_id']
+              ?.toString() ??
+          '';
+    }
+    return '';
   }
 
   bool _bool(String group, String key) => galleryBool(_get(group, key));
@@ -221,6 +253,16 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
           ...galleryMap(galleryMap(latest['settings'])['store']),
           ...store,
         };
+        final editedPaidStore =
+            store['enabled'] == true || store.containsKey('priceSheetId');
+        if (editedPaidStore &&
+            (galleryBool(effective['enabled']) ||
+                galleryBool(effective['storeStatus'])) &&
+            !_sheetIdPattern.hasMatch(_currentPriceSheet(effective))) {
+          throw const FormatException(
+            'Choose a price sheet before turning on paid sales.',
+          );
+        }
         if (galleryBool(effective['printRequestsEnabled'])) {
           for (final key in ['freePrintSizes', 'freePrintPapers']) {
             if (!effective.containsKey(key))
@@ -940,7 +982,7 @@ class _GallerySettingsPageState extends State<GallerySettingsPage> {
         'Price sheet',
         _str('store', 'priceSheetId'),
         {
-          '': 'Use default price sheet',
+          '': 'Choose a price sheet',
           for (final sheet in _sheets ?? <Map<String, dynamic>>[])
             sheet['_id'].toString():
                 '${sheet['name']} (${sheet['productCount'] ?? 0} products)',

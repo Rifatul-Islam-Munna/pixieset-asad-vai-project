@@ -2101,8 +2101,7 @@ export function PublicGallery({
         </div>
       </section>
 
-      {(preferences.termsOfService || preferences.privacyPolicy) && (
-        <section className="border-t border-black/10 bg-white px-5 py-8 md:px-8">
+      <footer className="border-t border-black/10 bg-white px-5 py-8 md:px-8">
           <div className="mx-auto grid max-w-4xl gap-4 text-sm leading-6" style={{ color: fg }}>
             {preferences.termsOfService && (
               <details className="border border-black/10 p-4">
@@ -2116,9 +2115,9 @@ export function PublicGallery({
                 <p className="mt-3 whitespace-pre-line text-[#666]">{preferences.privacyPolicy}</p>
               </details>
             )}
+            <a className="w-fit font-medium underline underline-offset-4" href="/legal/cookies">Cookie settings</a>
           </div>
-        </section>
-      )}
+      </footer>
 
       {favoriteTools.overlays}
       {downloadScopeOpen && (

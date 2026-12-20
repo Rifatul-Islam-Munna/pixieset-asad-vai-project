@@ -1,3 +1,4 @@
+import { explicitCollectionSheet } from './collection-price-sheet';
 import { normalizeProductOptions } from './product-options';
 import { normalizeOrderNote } from './order-note';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
@@ -563,9 +564,9 @@ export class StoreService {
     if (search) query.name = { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     const total = await this.collectionModel.countDocuments(query);
     const page = Math.min(requested, Math.max(1, Math.ceil(total / pageSize)));
-    const rows = await this.collectionModel.find(query).select('_id name status coverImage settings.store.priceSheetId settings.store.enabled settings.store.storeStatus').sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean();
+    const rows = await this.collectionModel.find(query).select('_id name status coverImage settings.store.priceSheetId settings.store.priceSheet settings.store.enabled settings.store.storeStatus').sort({ createdAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean();
     const pageIds = rows.map(row => String(row._id));
-    const explicitIds = rows.map(row => String((row.settings as any)?.store?.priceSheetId || '')).filter(value => Types.ObjectId.isValid(value));
+    const explicitIds = rows.map(row => explicitCollectionSheet((row.settings as any)?.store ?? {}).id).filter(value => Types.ObjectId.isValid(value));
     const sheets = await this.priceSheetModel.find({ userId, $or: [{ collectionIds: { $in: pageIds } }, { _id: { $in: explicitIds } }] }).select('_id name collectionIds isDefault createdAt').sort({ isDefault: -1, createdAt: -1 }).lean();
     const byId = new Map(sheets.map(sheet => [String(sheet._id), sheet]));
     const legacy = new Map<string, typeof sheets[number]>();
@@ -575,7 +576,8 @@ export class StoreService {
       page, pageSize, total,
       items: rows.map(row => {
         const raw = (row.settings as any)?.store ?? {};
-        const current = byId.get(String(raw.priceSheetId || '')) ?? legacy.get(String(row._id));
+        const assignment = explicitCollectionSheet(raw);
+        const current = assignment.present ? byId.get(assignment.id) : legacy.get(String(row._id));
         return { _id: String(row._id), name: row.name, status: row.status, coverImage: row.coverImage, currentSheetId: current ? String(current._id) : '', currentSheetName: current?.name || '', storeEnabled: Boolean(raw.enabled || raw.storeStatus) };
       }),
     };
@@ -628,7 +630,10 @@ export class StoreService {
     const sheet = await this.priceSheetModel.findOneAndDelete({ _id: id, userId }).lean();
     if (!sheet) throw new NotFoundException('Price sheet not found');
     await this.productModel.deleteMany({ userId, priceSheetId: id });
-    await this.collectionModel.updateMany({ userId, 'settings.store.priceSheetId': id }, { $unset: { 'settings.store.priceSheetId': 1 } });
+    await this.collectionModel.updateMany({ userId, $or: [
+      { 'settings.store.priceSheetId': id },
+      { 'settings.store.priceSheetId': { $exists: false }, 'settings.store.priceSheet': id },
+    ] }, { $set: { 'settings.store.priceSheetId': '' } });
     return sheet;
   }
 

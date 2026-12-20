@@ -80,6 +80,36 @@ describe('buyer catalog on an assigned gallery subdomain', () => {
     });
   });
 
+  it('never replaces a deleted or explicitly cleared assignment with another sheet', async () => {
+    const { catalog, collection, sheets, products } = fixture();
+    sheets.findOne.mockReturnValue(query(null));
+    const missing = await catalog.getPublicStore(galleryId, false, 'wedding-studio');
+    expect(missing.products).toEqual([]);
+    expect(missing.store.canCheckout).toBe(false);
+    expect(sheets.findOne).toHaveBeenCalledTimes(1);
+    expect(sheets.findOne).toHaveBeenCalledWith({ _id: sheetId, userId: owner });
+    expect(sheets.updateOne).not.toHaveBeenCalled();
+    expect(products.find).not.toHaveBeenCalled();
+    collection.settings.store.priceSheetId = '';
+    sheets.findOne.mockClear();
+    await expect(catalog.getPublicStore(galleryId, false, 'wedding-studio')).resolves.toMatchObject({ products: [] });
+    expect(sheets.findOne).not.toHaveBeenCalled();
+  });
+
+  it('uses a legacy ObjectId or explicitly marked default only when no modern field exists', async () => {
+    const { catalog, collection, sheets } = fixture();
+    delete (collection.settings.store as any).priceSheetId;
+    (collection.settings.store as any).priceSheet = sheetId;
+    await catalog.getPublicStore(galleryId, false, 'wedding-studio');
+    expect(sheets.findOne).toHaveBeenLastCalledWith({ _id: sheetId, userId: owner });
+    sheets.findOne.mockClear();
+    (collection.settings.store as any).priceSheet = 'Wedding Price Sheet';
+    sheets.findOne.mockReturnValueOnce(query(null));
+    await catalog.getPublicStore(galleryId, false, 'wedding-studio');
+    expect(sheets.findOne.mock.calls).toEqual([[{ userId: owner, collectionIds: galleryId }], [{ userId: owner, isDefault: true }]]);
+    expect(sheets.updateOne).not.toHaveBeenCalled();
+  });
+
   it('does not expose assigned paid products when the selected gallery store is off', async () => {
     const { collection, catalog, products } = fixture();
     collection.settings.store.enabled = false;

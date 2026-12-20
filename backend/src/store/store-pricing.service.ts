@@ -53,6 +53,7 @@ export class StorePricingService {
     const rawItems = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
     if (!rawItems.length) throw new BadRequestException('Cart is empty');
     if (printRequestMode) return this.pricePrintRequest(resolved, rawItems, body);
+    if (!resolved.config.paidStoreEnabled) throw new BadRequestException('Paid store is not enabled for this collection');
     if (!resolved.sheet) throw new BadRequestException('No price sheet is assigned to this collection');
 
     const productIdStrings = Array.from(new Set<string>(

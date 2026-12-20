@@ -1,7 +1,7 @@
 "use client";
 
 import { invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useCollectionDetail } from "./use-collections";
@@ -13,6 +13,7 @@ import {
   hideCollectionStoreProduct,
 } from "./collection-store-api";
 import type { StoreSettingsForm } from "@/components/dashboard/collection-store-settings-panel";
+import { collectionStoreSheetId, editedCollectionStoreSettings } from "@/lib/collection-store-assignment";
 import { validatePrintLabSettings } from "@/lib/print-lab-settings";
 
 const defaults: StoreSettingsForm = {
@@ -36,21 +37,29 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
   const client = useQueryClient();
   const { collectionQuery, updateCollection } = useCollectionDetail(collectionId);
   const collection = collectionQuery.data?.data;
-  const [form, setForm] = useState(defaults);
-  const [loaded, setLoaded] = useState(false);
+  const store = (collection?.settings?.store ?? {}) as Record<string, unknown>;
+  const savedSheet = collectionStoreSheetId(store);
+  const [draft, setDraft] = useState<{ id: string; patch: Partial<StoreSettingsForm> }>();
   const [busy, setBusy] = useState(false);
   const catalogQuery = useQuery({
-    enabled: Boolean(collectionId) && enabled,
-    queryKey: ["collection-store-catalog", collectionId],
+    enabled: Boolean(collectionId && collection) && enabled,
+    queryKey: ["collection-store-catalog", collectionId, savedSheet],
     queryFn: () => getCollectionStoreCatalog(collectionId),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     retry: 1,
   });
 
-  useEffect(() => {
-    if (!enabled || !collection || loaded || catalogQuery.isLoading) return;
-    const store = (collection.settings?.store ?? {}) as Record<string, any>;
-    const catalog = catalogQuery.data?.data;
-    setForm({
+  const resolvedCatalog = catalogQuery.data?.data;
+  // Do not briefly show the previous sheet while its replacement is loading.
+  const catalog = savedSheet && resolvedCatalog?._id !== savedSheet ? undefined : resolvedCatalog;
+  const pending = draft?.id === collectionId ? draft.patch : {};
+  const patchForm = (patch: Partial<StoreSettingsForm>) => setDraft((current) => ({
+    id: collectionId,
+    patch: { ...(current?.id === collectionId ? current.patch : {}), ...patch },
+  }));
+  const form = {
+
       ...defaults,
       enabled: Boolean(store.enabled || store.storeStatus),
       printRequestsEnabled: Boolean(store.printRequestsEnabled),
@@ -59,16 +68,15 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
       printLabEmail: String(store.printLabEmail ?? ""),
       notifyPrintLabForFreeRequests: Boolean(store.notifyPrintLabForFreeRequests),
       notifyPrintLabForPaidOrders: Boolean(store.notifyPrintLabForPaidOrders),
-      priceSheetId: store.priceSheetId ?? "",
-      showPrintStoreNav: store.showPrintStoreNav ?? defaults.showPrintStoreNav,
-      showBuyPhotoButton: store.showBuyPhotoButton ?? defaults.showBuyPhotoButton,
-      allowBulkBuy: store.allowBulkBuy ?? defaults.allowBulkBuy,
+      priceSheetId: collectionStoreSheetId(store, catalog?._id),
+      showPrintStoreNav: typeof store.showPrintStoreNav === "boolean" ? store.showPrintStoreNav : defaults.showPrintStoreNav,
+      showBuyPhotoButton: typeof store.showBuyPhotoButton === "boolean" ? store.showBuyPhotoButton : defaults.showBuyPhotoButton,
+      allowBulkBuy: typeof store.allowBulkBuy === "boolean" ? store.allowBulkBuy : defaults.allowBulkBuy,
       minimumOrderAmount: String(store.minimumOrderAmount ?? 0),
       currency: String(store.currency ?? "EUR").toUpperCase(),
       requireProfessionalInfo: Boolean(store.requireProfessionalInfo),
-    });
-    setLoaded(true);
-  }, [enabled, collection, loaded, catalogQuery.isLoading, catalogQuery.data]);
+      ...pending,
+  };
 
   const refresh = () => invalidateRelated(client, [cacheTarget(["collection-store-catalog", collectionId]), cacheTarget(["store-activity", collectionId]), cacheTarget(["store-price-sheets"]), cacheTarget(["store-price-sheet"]), cacheTarget(["store-dashboard"])]);
 
@@ -86,7 +94,13 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
 
   const saveSettings = async (patch: Partial<StoreSettingsForm> = {}) => {
     if (!collection) return;
+    const changes = { ...pending, ...patch };
+    if (!Object.keys(changes).length) return;
     const nextForm = { ...form, ...patch };
+    if (nextForm.enabled && (changes.enabled === true || changes.priceSheetId !== undefined) && !nextForm.priceSheetId) {
+      toast.error("Choose a price sheet before turning on paid sales.");
+      return;
+    }
     nextForm.freePrintSizes = cleanOptions(nextForm.freePrintSizes);
     nextForm.freePrintPapers = cleanOptions(nextForm.freePrintPapers);
     const validationError = validatePrintLabSettings(nextForm);
@@ -94,42 +108,23 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
       toast.error(validationError);
       return;
     }
+    setBusy(true);
     try {
-      const catalog = !(nextForm.enabled || nextForm.printRequestsEnabled)
-        ? null
-        : nextForm.priceSheetId
-          ? { _id: nextForm.priceSheetId }
-          : await ensureCollectionStoreCatalog(
-              collectionId,
-              Number(nextForm.minimumOrderAmount || 0),
-            );
-      await updateCollection.mutateAsync({
-        settings: {
-          ...(collection.settings ?? {}),
-          store: {
-            ...(collection.settings?.store ?? {}),
-            enabled: nextForm.enabled,
-            storeStatus: nextForm.enabled,
-            printRequestsEnabled: nextForm.printRequestsEnabled,
-            freePrintSizes: nextForm.freePrintSizes,
-            freePrintPapers: nextForm.freePrintPapers,
-            printLabEmail: nextForm.printLabEmail.trim(),
-            notifyPrintLabForFreeRequests: nextForm.notifyPrintLabForFreeRequests,
-            notifyPrintLabForPaidOrders: nextForm.notifyPrintLabForPaidOrders,
-            priceSheetId: catalog?._id ?? nextForm.priceSheetId,
-            showPrintStoreNav: nextForm.showPrintStoreNav,
-            showBuyPhotoButton: nextForm.showBuyPhotoButton,
-            allowBulkBuy: nextForm.allowBulkBuy,
-            minimumOrderAmount: Number(nextForm.minimumOrderAmount || 0),
-            currency: nextForm.currency,
-            requireProfessionalInfo: nextForm.requireProfessionalInfo,
-          },
-        },
+      await updateCollection.mutateAsync({ settings: { store: editedCollectionStoreSettings(nextForm, changes) } });
+      setDraft((current) => {
+        if (current?.id !== collectionId) return current;
+        const remaining = { ...current.patch };
+        for (const key of Object.keys(changes) as Array<keyof StoreSettingsForm>) {
+          if (Object.is(remaining[key], changes[key])) delete remaining[key];
+        }
+        return Object.keys(remaining).length ? { ...current, patch: remaining } : undefined;
       });
       await refresh();
       toast.success("Collection store settings saved");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to save store settings");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -141,8 +136,12 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
         collectionId,
         Number(form.minimumOrderAmount || 0),
       );
-      await refresh();
+      await Promise.all([refresh(), collectionQuery.refetch()]);
+      toast.success("Price sheet created and assigned");
       return result;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not create price sheet");
+      return null;
     } finally {
       setBusy(false);
     }
@@ -150,9 +149,9 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
 
   return {
     collection,
-    collectionLoading: collectionQuery.isLoading || !loaded,
+    collectionLoading: collectionQuery.isLoading,
     form,
-    setForm,
+    patchForm,
     catalog: catalogQuery.data?.data,
     sheet: catalogQuery.data?.data,
     catalogLoading: catalogQuery.isLoading,

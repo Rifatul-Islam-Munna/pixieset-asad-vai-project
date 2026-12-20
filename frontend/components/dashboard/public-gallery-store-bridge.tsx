@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { usePathname } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
 import { toast } from "sonner";
@@ -57,6 +57,9 @@ export function PublicGalleryStoreBridge({
   } | null;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const lastResumeRefresh = useRef(0);
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
   const storeSettings = collection?.settings?.store ?? {};
   const paidStoreEnabled = Boolean(storeSettings.enabled || storeSettings.storeStatus);
   const printRequestsEnabled = Boolean(storeSettings.printRequestsEnabled);
@@ -129,13 +132,37 @@ export function PublicGalleryStoreBridge({
     })
       .then((response) => (response.ok ? response.json() : null))
       .then((payload) => {
-        if (!controller.signal.aborted) setStoreData(payload?.data ?? null);
+        if (controller.signal.aborted) return;
+        const catalog = payload?.data as PublicStoreData | undefined;
+        // A catalog response must belong to this gallery, even when galleries
+        // have identical slugs on other sites.
+        setStoreData(catalog && (!collection?._id || catalog.collection?._id === collection._id) ? catalog : null);
       })
       .catch(() => {
         if (!controller.signal.aborted) setStoreData(null);
       });
     return () => controller.abort();
-  }, [catalogOpen, enabled, identifier, name]);
+  }, [catalogOpen, catalogRefresh, collection?._id, enabled, identifier, name]);
+
+  useEffect(() => {
+    if (!collection?._id) return;
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastResumeRefresh.current < 5000) return;
+      // Do not interrupt an open product customization step.
+      if (activeProduct) return;
+      lastResumeRefresh.current = Date.now();
+      if (catalogOpen) setCatalogRefresh((revision) => revision + 1);
+      // The page also carries the Store/Buy Photo visibility settings. Refresh
+      // those so a store activated while this tab was away can appear.
+      router.refresh();
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [activeProduct, catalogOpen, collection?._id, router]);
 
   useEffect(() => {
     if (!paidStoreEnabled) return;
@@ -169,6 +196,7 @@ export function PublicGalleryStoreBridge({
       setExtraImages((current) => current.some((item) => item._id === image._id)
         ? current.map((item) => item._id === image._id ? image : item)
         : [...current, image]);
+      setStoreData(undefined);
       setActiveImageId(image._id);
       setBuyOpen(action === "buy");
       setPrintRequestOpen(action === "request");
@@ -189,6 +217,7 @@ export function PublicGalleryStoreBridge({
               data-print-store-reference="true"
               className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap border border-black/10 px-3 text-xs font-bold uppercase tracking-[0.12em] text-black/70 transition-colors hover:text-black"
               onClick={() => {
+                setStoreData(undefined);
                 setActiveImageId("");
                 setStoreOpen(true);
               }}

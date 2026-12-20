@@ -46,6 +46,16 @@ export function invalidateStoreOrders(client: QueryClient) {
   return invalidateRelated(client, ["store-orders", "store-customers", "store-dashboard", "client-gallery-dashboard-overview", "dashboard-notifications", "store-activity"].map(key => cacheTarget([key])));
 }
 
+export function storePriceSheetAssignmentTargets(ids: readonly string[] = []): CacheTarget[] {
+  return [
+    cacheTarget(["store-price-sheets"]),
+    // A reassignment changes the old sheet's gallery membership as well.
+    cacheTarget(["store-price-sheet"]),
+    cacheTarget(["store-dashboard"]),
+    ...galleryCacheTargets(ids),
+  ];
+}
+
 export function invalidateStoreCatalog(client: QueryClient, sheetId?: string) {
   return invalidateRelated(client, [cacheTarget(["store-price-sheets"]), cacheTarget(sheetId ? ["store-price-sheet", sheetId] : ["store-price-sheet"]), cacheTarget(["price-sheet-galleries"]), cacheTarget(["collection-store-catalog"]), cacheTarget(["store-dashboard"])]);
 }

@@ -15,7 +15,7 @@ export type CollectionStoreCatalog = {
 };
 
 export const getCollectionStoreCatalog = (collectionId: string) =>
-  GetRequestNormal<{ data: CollectionStoreCatalog }>(
+  GetRequestNormal<{ data: CollectionStoreCatalog | null }>(
     `/store/collection/${collectionId}/catalog`,
   );
 

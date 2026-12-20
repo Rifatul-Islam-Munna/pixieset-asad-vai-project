@@ -13,9 +13,10 @@ export class StoreCollectionProductService {
   ) {}
 
   async createProduct(userId: string, collectionId: string, body: any) {
-    const catalog = await this.catalogService.getCatalog(userId, collectionId);
-    const priceSheetId = String(catalog._id);
     if (!body?.name?.trim()) throw new BadRequestException('Product name is required');
+    const catalog = await this.catalogService.getCatalog(userId, collectionId, false);
+    if (!catalog) throw new BadRequestException('Assign a price sheet before adding products');
+    const priceSheetId = String(catalog._id);
     const type = body.type === 'digital-download'
       ? 'digital-download'
       : body.type === 'package' ? 'package' : 'self-fulfilled';
@@ -68,7 +69,8 @@ export class StoreCollectionProductService {
   }
 
   async updateProduct(userId: string, collectionId: string, productId: string, body: any) {
-    const catalog = await this.catalogService.getCatalog(userId, collectionId);
+    const catalog = await this.catalogService.getCatalog(userId, collectionId, false);
+    if (!catalog) throw new BadRequestException('No price sheet is assigned to this collection');
     const priceSheetId = String(catalog._id);
     const product = await this.productModel.findOne({
       _id: productId,
@@ -107,7 +109,8 @@ export class StoreCollectionProductService {
   }
 
   async hideProduct(userId: string, collectionId: string, productId: string) {
-    const catalog = await this.catalogService.getCatalog(userId, collectionId);
+    const catalog = await this.catalogService.getCatalog(userId, collectionId, false);
+    if (!catalog) throw new BadRequestException('No price sheet is assigned to this collection');
     const priceSheetId = String(catalog._id);
     const product = await this.productModel.findOne({
       _id: productId,

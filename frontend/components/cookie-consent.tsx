@@ -13,6 +13,7 @@ import {
 } from "@/lib/cookie-preferences";
 
 const Preferences = createContext<CookieChoices>(NO_OPTIONAL_COOKIES);
+const OpenCookieSettings = createContext<(() => void) | null>(null);
 const preferenceEvent = "gallerista:cookie-preferences";
 let inMemoryChoice: string | null = null;
 let optionalVendorMounted = false;
@@ -62,6 +63,15 @@ export function useCookieChoices() {
   return useContext(Preferences);
 }
 
+export function CookieSettingsButton({ language }: { language: HomeLanguage }) {
+  const open = useContext(OpenCookieSettings);
+  return (
+    <button type="button" onClick={open ?? undefined} className="rounded-lg border border-neutral-500 px-4 py-3 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2">
+      {copy[language].settings}
+    </button>
+  );
+}
+
 function MarkVendorMounted() {
   useEffect(() => { optionalVendorMounted = true; }, []);
   return null;
@@ -95,6 +105,7 @@ export function CookieConsent({
   const hasOptionalSiteVendor =
     (gtmId && isMarketing && choices?.analytics) || (isMarketing && choices?.support) || (choices?.translation && cookieNoticeVisible(pathname));
   const noticeVisible = loaded && cookieNoticeVisible(pathname);
+  const onPolicyPage = pathname === "/legal/cookies" || pathname === "/legal/cookies/";
 
   function save(next: CookieChoices) {
     const updated = serializeCookieChoices(next);
@@ -119,8 +130,10 @@ export function CookieConsent({
       {gtmId && isMarketing && choices?.analytics && <GoogleTagManager gtmId={gtmId} />}
       {isMarketing && choices?.support && <ChatwootWidget />}
       {choices?.translation && cookieNoticeVisible(pathname) && <GoogleTranslate />}
-      {children}
-      {noticeVisible && (open || !choices ? (
+      <OpenCookieSettings.Provider value={() => setOpen(true)}>
+        {children}
+      </OpenCookieSettings.Provider>
+      {noticeVisible && (!choices || (open && onPolicyPage)) && (
         <section role="region" aria-label={t.settings} className="fixed inset-x-3 bottom-3 z-[70] max-h-[88dvh] overflow-y-auto rounded-2xl border border-neutral-300 bg-white p-4 text-neutral-950 shadow-xl sm:inset-x-auto sm:bottom-5 sm:left-5 sm:w-[27rem] sm:p-5">
           <div className="flex items-start justify-between gap-4">
             <h2 className="text-lg font-bold">{banner.title}</h2>
@@ -148,9 +161,7 @@ export function CookieConsent({
             <button type="button" className={buttonStyle} onClick={() => save(ALL_OPTIONAL_COOKIES)}>{t.accept}</button>
           </div>
         </section>
-      ) : (
-        <button type="button" className="fixed bottom-3 left-3 z-50 min-h-9 rounded-full border border-neutral-300 bg-white px-3 text-xs font-semibold text-neutral-950 shadow-sm hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950 sm:bottom-5 sm:left-5" onClick={() => setOpen(true)}>{t.settings}</button>
-      ))}
+      )}
     </Preferences.Provider>
   );
 }

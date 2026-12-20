@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, Plus, Save, Trash2, X } from "lucide-react";
 import { useCollectionStoreAdmin } from "@/api-hooks/use-collection-store-admin";
@@ -77,22 +77,8 @@ const productPayload = (draft: ProductDraft) => ({
 export function CollectionStoreManager({ collectionId }: { collectionId: string }) {
   const admin = useCollectionStoreAdmin(collectionId);
   const { priceSheetsQuery } = useStorePriceSheets();
-  const preparing = useRef(false);
   const [draft, setDraft] = useState<ProductDraft | null>(null);
   const products = useMemo(() => admin.catalog?.products ?? [], [admin.catalog?.products]);
-
-  useEffect(() => {
-    if (
-      admin.collectionLoading ||
-      admin.form.priceSheetId ||
-      admin.busy ||
-      preparing.current
-    ) return;
-    preparing.current = true;
-    void admin.createCatalog().finally(() => {
-      preparing.current = false;
-    });
-  }, [admin.busy, admin.collectionLoading, admin.form.priceSheetId, admin.createCatalog]);
 
   if (admin.collectionLoading) {
     return (
@@ -127,7 +113,7 @@ export function CollectionStoreManager({ collectionId }: { collectionId: string 
           form={admin.form}
           busy={admin.busy}
           priceSheets={priceSheetsQuery.data?.data ?? []}
-          onChange={(patch) => admin.setForm((value) => ({ ...value, ...patch }))}
+          onChange={admin.patchForm}
           onSave={admin.saveSettings}
         />
 
@@ -142,11 +128,18 @@ export function CollectionStoreManager({ collectionId }: { collectionId: string 
             </div>
             <button
               type="button"
-              onClick={() => setDraft(productDraft())}
+              disabled={admin.busy || admin.catalogLoading || (!admin.catalog?._id && Boolean(admin.form.priceSheetId))}
+              onClick={() => {
+                if (admin.catalog?._id) {
+                  setDraft(productDraft());
+                } else if (!admin.form.priceSheetId) {
+                  void admin.createCatalog().catch(() => undefined);
+                }
+              }}
               className="inline-flex items-center gap-2 bg-[#1C1C1C] px-4 py-2 text-sm font-semibold text-white hover:bg-[#2E2E2E]"
             >
               <Plus className="size-4" />
-              Add product
+              {admin.catalog?._id ? "Add product" : admin.form.priceSheetId ? "Save a valid price sheet first" : "Create price sheet"}
             </button>
           </div>
 

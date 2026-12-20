@@ -1,3 +1,4 @@
+import { StorePriceSheet, StorePriceSheetDocument } from '../store/entities/store-price-sheet.entity';
 import {
   BadRequestException,
   ForbiddenException,
@@ -182,6 +183,8 @@ export class CollectionsService implements OnModuleInit {
     private readonly brandingEmailService: BrandingEmailService,
     private readonly marketingScheduleService: MarketingScheduleService,
     private readonly configService: ConfigService,
+    @InjectModel(StorePriceSheet.name)
+    private readonly priceSheetModel: Model<StorePriceSheetDocument>,
   ) {}
 
   private previewWorkerRunning = false;
@@ -2314,9 +2317,28 @@ export class CollectionsService implements OnModuleInit {
     const nextPublishRecipients = dto.clientEmails !== undefined
       ? this.cleanEmailList(dto.clientEmails)
       : this.cleanEmailList(collection.clientEmails);
-    const requestedSettings = dto.settings !== undefined
-      ? ((dto.settings ?? {}) as Record<string, any>)
-      : currentSettings;
+    const settingsPatch = (dto.settings ?? {}) as Record<string, any>;
+    const requestedSettings = { ...currentSettings, ...settingsPatch };
+    if (Object.hasOwn(settingsPatch, 'store')) {
+      const storePatch = settingsPatch.store as Record<string, unknown>;
+      const previousStore = (currentSettings.store ?? {}) as Record<string, unknown>;
+      if (Object.hasOwn(storePatch, 'priceSheetId')) {
+        const value = storePatch.priceSheetId;
+        if (value != null && typeof value !== 'string') throw new BadRequestException('Choose a valid price sheet');
+        const id = typeof value === 'string' ? value.trim().toLowerCase() : '';
+        if (id && id !== previousStore.priceSheetId && (!/^[a-f0-9]{24}$/.test(id) ||
+            !(await this.priceSheetModel.exists({ _id: id, userId })))) {
+          throw new BadRequestException('Choose a price sheet from your store');
+        }
+        storePatch.priceSheetId = id;
+      }
+      const mergedStore = { ...previousStore, ...storePatch };
+      if (!(previousStore.enabled || previousStore.storeStatus) && (mergedStore.enabled || mergedStore.storeStatus)) {
+        if (!Object.hasOwn(storePatch, 'showPrintStoreNav')) mergedStore.showPrintStoreNav = true;
+        if (!Object.hasOwn(storePatch, 'showBuyPhotoButton')) mergedStore.showBuyPhotoButton = true;
+      }
+      requestedSettings.store = mergedStore;
+    }
     const requestedAccess = ((requestedSettings.access ?? currentAccess) as Record<string, any>);
     const requestedAllowedEmails = this.cleanEmailList(
       Array.isArray(requestedAccess.allowedEmails) ? requestedAccess.allowedEmails : [],
@@ -7645,6 +7667,8 @@ export class CollectionsService implements OnModuleInit {
     const settings = { ...((next.settings ?? {}) as any) };
     const download = { ...(settings.download ?? {}) };
     const store = { ...(settings.store ?? {}) };
+    const editStore = !collectionId || Object.hasOwn(settings, 'store');
+    const editDownload = !collectionId || Object.hasOwn(settings, 'download');
 
     if (!features.downloads) {
       download.enabled = false;
@@ -7671,12 +7695,12 @@ export class CollectionsService implements OnModuleInit {
       download.downloadPin = false;
       download.downloadPinCode = '';
     }
-    if (!features.store) {
+    if (editStore && !features.store) {
       store.enabled = false;
       store.storeStatus = false;
       store.showPrintStoreNav = false;
       store.showBuyPhotoButton = false;
-    } else if ((store.enabled || store.storeStatus) && !features.multipleGalleryStores) {
+    } else if (editStore && (store.enabled || store.storeStatus) && !features.multipleGalleryStores) {
       const storeQuery: any = {
         userId,
         $or: [
@@ -7691,7 +7715,7 @@ export class CollectionsService implements OnModuleInit {
       }
     }
 
-    if (next.settings) next.settings = { ...settings, download, store };
+    if (next.settings) next.settings = { ...settings, ...(editDownload ? { download } : {}), ...(editStore ? { store } : {}) };
     return next as T;
   }
 }

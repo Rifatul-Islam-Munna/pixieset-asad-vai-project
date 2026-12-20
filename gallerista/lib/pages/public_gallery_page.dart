@@ -913,7 +913,9 @@ class _PublicGalleryPageState extends State<PublicGalleryPage> {
   }
 
   GalleryStoreSession _session(PublicGallery gallery) {
-    if (_storeSession?.collectionId != gallery.collection.id) {
+    if (_storeSession?.collectionId != gallery.collection.id ||
+        _storeSession?.link.site != widget.link.site ||
+        _storeSession?.link.slug != widget.link.slug) {
       _storeSession = GalleryStoreSession(
         link: widget.link,
         collectionId: gallery.collection.id,

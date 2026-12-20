@@ -14442,8 +14442,10 @@ function CollectionDetailView({
       form.general.defaultWatermark === "No watermark"
         ? ""
         : form.general.defaultWatermark;
+    const existingSettings = { ...(collection.settings ?? {}) };
+    delete existingSettings.store;
     const nextSettings = {
-      ...(collection.settings ?? {}),
+      ...existingSettings,
       general: {
         ...((collection.settings?.general as Record<string, unknown> | undefined) ?? {}),
         ...form.general,
@@ -14452,7 +14454,6 @@ function CollectionDetailView({
       },
       download: form.download,
       favorite: form.favorite,
-      store: { ...collection.settings?.store, ...form.store },
       preferences: form.preferences,
       access: collection.settings?.access,
     };
@@ -14496,10 +14497,9 @@ function CollectionDetailView({
       payload.homepageSiteIds = nextHomepageSiteIds;
     if (JSON.stringify(form.design) !== JSON.stringify(collection.design ?? {}))
       payload.design = form.design;
-    if (
-      JSON.stringify(nextSettings) !==
-      JSON.stringify(collection.settings ?? {})
-    )
+    // The store tab saves its own fields. A general gallery edit must not
+    // resend an outdated price sheet or change whether visitors can shop.
+    if (JSON.stringify(nextSettings) !== JSON.stringify(existingSettings))
       payload.settings = nextSettings;
 
     if (!Object.keys(payload).length) {
@@ -18597,25 +18597,7 @@ function CollectionDetailView({
                   form={collectionStoreAdmin.form}
                   busy={collectionStoreAdmin.busy}
                   priceSheets={collectionStorePriceSheetsQuery.data?.data ?? []}
-                  onChange={(patch) => {
-                    collectionStoreAdmin.setForm((value) => ({
-                      ...value,
-                      ...patch,
-                    }));
-                    setForm((value) => ({
-                      ...value,
-                      store: {
-                        ...value.store,
-                        storeStatus: patch.enabled ?? value.store.storeStatus,
-                        ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-                        ...(patch.priceSheetId === undefined ? {} : { priceSheetId: patch.priceSheetId }),
-                        priceSheet:
-                          patch.priceSheetId ?? value.store.priceSheet,
-                        productPreview:
-                          patch.allowBulkBuy ?? value.store.productPreview,
-                      },
-                    }));
-                  }}
+                  onChange={collectionStoreAdmin.patchForm}
                   onSave={collectionStoreAdmin.saveSettings}
                 />
               )}

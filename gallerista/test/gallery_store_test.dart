@@ -23,24 +23,30 @@ final product = <String, dynamic>{
 };
 const photo = CollectionImage(id: 'im1', url: '', originalName: 'Photo 1');
 const video = CollectionImage(id: 'v1', url: '', mediaType: 'video');
-GalleryStoreSession session() =>
-    GalleryStoreSession(
-        link: const GalleryLink(site: 'studio', slug: 'event'),
-        collectionId: 'gallery',
-      )
-      ..data = {
-        'collection': {'_id': 'gallery'},
-        'store': {
-          'currency': 'EUR',
-          'enabled': true,
-          'paidStoreEnabled': true,
-          'canCheckout': false,
-          'printRequestsEnabled': true,
-          'freePrintSizes': ['8 x 10', '4 x 6'],
-          'freePrintPapers': ['Matte', 'Glossy'],
-        },
-        'products': [product],
-      };
+GalleryStoreSession session() {
+  late GalleryStoreSession fixture;
+  fixture =
+      GalleryStoreSession(
+          link: const GalleryLink(site: 'studio', slug: 'event'),
+          collectionId: 'gallery',
+          catalogLoader: (_) async => Map<String, dynamic>.of(fixture.data!),
+        )
+        ..data = {
+          'collection': {'_id': 'gallery'},
+          'store': {
+            'currency': 'EUR',
+            'enabled': true,
+            'paidStoreEnabled': true,
+            'canCheckout': false,
+            'printRequestsEnabled': true,
+            'freePrintSizes': ['8 x 10', '4 x 6'],
+            'freePrintPapers': ['Matte', 'Glossy'],
+          },
+          'products': [product],
+        };
+  return fixture;
+}
+
 final collection = Collection.fromJson({
   '_id': 'gallery',
   'name': 'Wedding gallery',
@@ -112,6 +118,52 @@ void main() {
     expect(storeShippingApplies({'region': 'Greece'}, 'Greece'), isTrue);
     expect(storeShippingApplies({'region': 'Greece'}, 'France'), isFalse);
   });
+  testWidgets(
+    'reopening the gallery store reloads even a previously empty sheet',
+    (tester) async {
+      var calls = 0;
+      final s = GalleryStoreSession(
+        link: const GalleryLink(site: 'weddings', slug: 'event'),
+        collectionId: 'gallery',
+        catalogLoader: (link) async {
+          expect(link.site, 'weddings');
+          calls++;
+          return {
+            'collection': {'_id': 'gallery'},
+            'store': {
+              'currency': 'EUR',
+              'paidStoreEnabled': true,
+              'enabled': true,
+            },
+            'products': calls == 1 ? <Map<String, dynamic>>[] : [product],
+          };
+        },
+      );
+      Future<void> showStore() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: GalleryStorePage(
+              session: s,
+              collection: collection,
+              photo: photo,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await showStore();
+      expect(calls, 1);
+      expect(find.text('Fine art print'), findsNothing);
+      expect(s.products, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await showStore();
+      expect(calls, 2);
+      expect(find.text('Fine art print'), findsOneWidget);
+      expect(s.products.single['_id'], 'p1');
+    },
+  );
+
   test('limited products and pending checkout cannot be duplicated', () {
     final s = session();
     final item = GalleryCartItem(

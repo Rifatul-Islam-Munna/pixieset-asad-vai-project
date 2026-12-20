@@ -94,7 +94,13 @@ class GalleryCartItem {
 
 /// Scoped to the open native gallery: catalog, cart and pending checkout.
 class GalleryStoreSession {
-  GalleryStoreSession({required this.link, required this.collectionId});
+  GalleryStoreSession({
+    required this.link,
+    required this.collectionId,
+    Future<Map<String, dynamic>> Function(GalleryLink)? catalogLoader,
+  }) : _catalogLoader = catalogLoader ?? PublicGalleryApi.storeCatalog;
+
+  final Future<Map<String, dynamic>> Function(GalleryLink) _catalogLoader;
   final GalleryLink link;
   final String collectionId;
   Map<String, dynamic>? data;
@@ -109,9 +115,9 @@ class GalleryStoreSession {
       storeRows(data?['products']).where((p) => p['active'] != false).toList();
   int get count => cart.fold(0, (sum, item) => sum + item.quantity);
   Future<Map<String, dynamic>> load({bool refresh = false}) async {
-    if (!refresh && data != null) return data!;
     if (_loading != null) return _loading!;
-    final request = PublicGalleryApi.storeCatalog(link).then((result) {
+    if (!refresh && data != null) return data!;
+    final request = _catalogLoader(link).then((result) {
       if (storeText(galleryMap(result['collection'])['_id']) != collectionId) {
         throw const FormatException('The store belongs to another gallery.');
       }

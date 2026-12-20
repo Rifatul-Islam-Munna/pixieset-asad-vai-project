@@ -1,3 +1,4 @@
+import { resolveCollectionPriceSheet } from './collection-price-sheet';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -115,8 +116,10 @@ export class StoreCatalogService {
         enabled: resolved.config.paidStoreEnabled,
         priceSheetId: resolved.sheet?._id?.toString(),
         globalStatus: resolved.settings?.globalStatus ?? false,
-        canCheckout: Boolean(this.stripeReady(stripe) || this.paypalReady(paypal)),
-        checkoutMessage: this.paymentMessage(stripe, paypal),
+        canCheckout: Boolean(resolved.config.paidStoreEnabled && resolved.sheet && (this.stripeReady(stripe) || this.paypalReady(paypal))),
+        checkoutMessage: resolved.config.paidStoreEnabled && !resolved.sheet
+          ? 'No price sheet is assigned to this collection.'
+          : this.paymentMessage(stripe, paypal),
         paymentMethods: {
           stripe: { enabled: this.stripeReady(stripe), publishableKey: stripe.publishableKey },
           paypal: { enabled: this.paypalReady(paypal), environment: paypal.environment },
@@ -204,63 +207,15 @@ export class StoreCatalogService {
     const paidStoreEnabled = Boolean(raw.enabled || raw.storeStatus);
     const printRequestsEnabled = Boolean(raw.printRequestsEnabled);
     const enabled = paidStoreEnabled || printRequestsEnabled;
-    let sheet: any | null = null;
-
-    if (raw.priceSheetId && Types.ObjectId.isValid(raw.priceSheetId)) {
-      sheet = await this.priceSheetModel.findOne({ _id: raw.priceSheetId, userId }).lean();
-    }
-    if (!sheet) {
-      sheet = await this.priceSheetModel
-        .findOne({ userId, collectionIds: collection._id.toString() })
-        .sort({ isDefault: -1, createdAt: -1 })
-        .lean();
-    }
-    if (!sheet) {
-      sheet = await this.priceSheetModel
-        .findOne({ userId })
-        .sort({ isDefault: -1, createdAt: 1 })
-        .lean();
-    }
-    if (paidStoreEnabled && !sheet) {
-      sheet = await this.priceSheetModel.create({
-        userId,
-        name: 'Default Print Store',
-        isDefault: true,
-        collectionIds: [collection._id.toString()],
-        minimumOrderAmount: Number(raw.minimumOrderAmount ?? 0),
-      });
-      const defaults = await this.defaultProducts.listActiveData();
-      await this.productModel.insertMany(
-        defaults.map((item: any) => ({
-          userId,
-          priceSheetId: sheet._id.toString(),
-          defaultTemplateSlug: item.slug,
-          ...item,
-        })),
-      );
-      await this.collectionModel.updateOne(
-        { _id: collection._id, userId },
-        {
-          $set: {
-            'settings.store.priceSheetId': sheet._id.toString(),
-            'settings.store.showPrintStoreNav': true,
-            'settings.store.showBuyPhotoButton': true,
-            'settings.store.allowBulkBuy': true,
-          },
-        },
-      );
-    } else if (sheet && paidStoreEnabled) {
-      await this.priceSheetModel.updateOne(
-        { _id: sheet._id, userId },
-        { $addToSet: { collectionIds: collection._id.toString() } },
-      );
-    }
+    const sheet = enabled
+      ? await resolveCollectionPriceSheet(this.priceSheetModel, userId, collection._id.toString(), raw, paidStoreEnabled)
+      : null;
 
     const config: CollectionStoreConfig = {
       enabled,
       paidStoreEnabled,
       printRequestsEnabled,
-      priceSheetId: sheet?._id?.toString() || raw.priceSheetId,
+      priceSheetId: sheet?._id?.toString(),
       showPrintStoreNav: raw.showPrintStoreNav ?? true,
       showBuyPhotoButton: raw.showBuyPhotoButton ?? true,
       allowBulkBuy: raw.allowBulkBuy ?? true,

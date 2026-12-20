@@ -1,3 +1,4 @@
+import { StorePriceSheet, StorePriceSheetSchema } from '../store/entities/store-price-sheet.entity';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { MinioService } from 'src/lib/minio.service';
@@ -101,6 +102,7 @@ import {
       },
       { name: CollectionView.name, schema: CollectionViewSchema },
       { name: StoreOrder.name, schema: StoreOrderSchema },
+      { name: StorePriceSheet.name, schema: StorePriceSheetSchema },
       { name: DashboardSetting.name, schema: DashboardSettingSchema },
       { name: User.name, schema: UserSchema },
       { name: MobileGalleryImage.name, schema: MobileGalleryImageSchema },

@@ -185,8 +185,9 @@ class PublicGalleryApi {
     return configured.isEmpty ? _defaultAppKey : configured;
   }
 
-  static Options _options(GalleryLink link) => Options(
+  static Options _options(GalleryLink link, {bool fresh = false}) => Options(
     headers: {
+      if (fresh) 'Cache-Control': 'no-cache',
       'x-gallerista-app': _appKey,
       if (link.key != null) 'x-gallerista-mobile-key': link.key,
     },
@@ -389,7 +390,7 @@ class PublicGalleryApi {
         await _public.get(
           '/public/collections/${Uri.encodeComponent(link.slug)}/store',
           queryParameters: {'siteSlug': link.site, 'catalogOnly': '1'},
-          options: _options(link),
+          options: _options(link, fresh: true),
         ),
       );
 

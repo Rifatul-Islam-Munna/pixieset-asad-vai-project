@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CookieSettingsButton } from "@/components/cookie-consent";
 import { cookies } from "next/headers";
 import { getHomeCmsShell } from "@/lib/home-cms-server";
 import type { HomeLanguage } from "@/lib/home-cms";
@@ -18,6 +19,7 @@ export default async function CookiePolicyPage({ searchParams }: { searchParams:
         </div>
         <h1 className="mt-8 text-3xl font-semibold sm:text-4xl">{page.title}</h1>
         <p className="mt-6 whitespace-pre-line text-base leading-7 text-neutral-700">{page.content}</p>
+        <div className="mt-8"><CookieSettingsButton language={lang} /></div>
       </article>
     </main>
   );

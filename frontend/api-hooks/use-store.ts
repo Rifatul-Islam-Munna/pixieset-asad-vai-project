@@ -1,6 +1,6 @@
 "use client";
 
-import { galleryCacheTargets, invalidateStoreOrders, invalidateStoreCatalog, invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
+import { storePriceSheetAssignmentTargets, invalidateStoreOrders, invalidateStoreCatalog, invalidateRelated, cacheTarget } from "@/lib/cache-invalidation";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DeleteRequestAxios,
@@ -257,7 +257,9 @@ export function useStorePriceSheets(collectionId?: string, enabled = true) {
     : "";
   const priceSheetsQuery = useQuery({
     enabled,
-    staleTime: 30_000,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
     queryKey,
     queryFn: () =>
       GetRequestNormal<ListResponse<StorePriceSheetRecord[]>>(
@@ -278,10 +280,18 @@ export function useStorePriceSheets(collectionId?: string, enabled = true) {
         ListResponse<StorePriceSheetRecord> & { message: string }
       >(payload.fulfillment ? "/store/price-sheets" : "/store/catalog/price-sheets/default", payload);
 
-      if (error) throw new Error(error.message);
+      if (error || !data?.data?._id) throw new Error(error?.message || "Price sheet creation could not be confirmed.");
       return data;
     },
-    onSuccess: (_data, variables) => invalidateRelated(queryClient, [cacheTarget(["store-price-sheets"]), cacheTarget(["price-sheet-galleries"]), cacheTarget(["store-dashboard"]), ...galleryCacheTargets(variables.collectionIds ?? [])]),
+    onSuccess: async (response, variables) => {
+      const key = ["store-price-sheets", "all"] as const;
+      const sheet = response.data;
+      await queryClient.cancelQueries({ queryKey: key, exact: true });
+      queryClient.setQueryData<ListResponse<StorePriceSheetRecord[]>>(key, (current) =>
+        current ? { ...current, data: [sheet, ...(current.data ?? []).filter((entry) => entry._id !== sheet._id)] } : undefined,
+      );
+      await invalidateRelated(queryClient, storePriceSheetAssignmentTargets(variables.collectionIds));
+    },
   });
 
   const deletePriceSheet = useMutation({
@@ -313,6 +323,8 @@ export function usePriceSheetGalleries(priceSheetId: string, page: number, searc
   return useQuery({
     enabled: Boolean(priceSheetId),
     queryKey: ["price-sheet-galleries", priceSheetId, page, search],
+    staleTime: 0,
+    refetchOnWindowFocus: "always",
     queryFn: () => GetRequestNormal<ListResponse<{ items: PriceSheetGallery[]; page: number; pageSize: number; total: number }>>("/store/catalog/price-sheets/" + encodeURIComponent(priceSheetId) + "/galleries?" + params.toString()),
   });
 }
@@ -322,11 +334,11 @@ export function useAssignPriceSheet() {
   return useMutation({
     mutationFn: async ({ sheetId, collectionIds, activateStore }: { sheetId: string; collectionIds: string[]; activateStore: boolean }) => {
       const [data, error] = await PostRequestAxios<ListResponse<{ assigned: number }>>("/store/catalog/price-sheets/" + encodeURIComponent(sheetId) + "/galleries", { collectionIds, activateStore });
-      if (error) throw new Error(error.message);
+      if (error || typeof data?.data?.assigned !== "number") throw new Error(error?.message || "Price sheet assignment could not be confirmed.");
       return data;
     },
     onSuccess: async (_data, variables) => {
-      await invalidateRelated(client, [cacheTarget(["store-price-sheets"]), cacheTarget(["store-price-sheet", variables.sheetId]), cacheTarget(["price-sheet-galleries"]), cacheTarget(["store-dashboard"]), ...variables.collectionIds.map(id => cacheTarget(["collection-store-catalog", id])), ...galleryCacheTargets(variables.collectionIds)]);
+      await invalidateRelated(client, storePriceSheetAssignmentTargets(variables.collectionIds));
     },
   });
 }

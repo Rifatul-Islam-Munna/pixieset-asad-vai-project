@@ -45,7 +45,7 @@ describe('price sheet product options', () => {
     const productModel = { find: () => ({ lean: async () => [{ ...product, variants: available }] }) };
     const emptyModel = { find: () => ({ sort: () => ({ lean: async () => [] }) }) };
     const service = new StorePricingService({} as any, {} as any, productModel as any, {} as any, emptyModel as any, {} as any);
-    const resolved = { collection: { _id: 'gallery' }, sheet: { _id: 'sheet' }, userId: 'owner', config: { currency: 'EUR' } } as any;
+    const resolved = { collection: { _id: 'gallery' }, sheet: { _id: 'sheet' }, userId: 'owner', config: { currency: 'EUR', paidStoreEnabled: true } } as any;
     const body = (variantId?: string) => ({ items: [{
       variantId, productId: id, quantity: 2, unitPrice: 0.01, variantLabel: 'Changed', options: { Frame: 'Different' },
     }] });

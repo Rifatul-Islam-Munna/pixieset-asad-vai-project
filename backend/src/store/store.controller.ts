@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { AuthGuard, type ExpressRequest } from 'src/lib/auth.guard';
 import { AssignPriceSheetDto } from './dto/assign-price-sheet.dto';
@@ -76,6 +76,7 @@ export class StoreController {
 
 
   @Get('catalog/price-sheets')
+  @Header('Cache-Control', 'private, no-store')
   async catalogPriceSheets(
     @Req() req: ExpressRequest,
     @Query('collectionId') collectionId?: string,
@@ -98,6 +99,7 @@ export class StoreController {
   }
 
   @Get('catalog/price-sheets/:id')
+  @Header('Cache-Control', 'private, no-store')
   async catalogPriceSheet(@Param('id') id: string, @Req() req: ExpressRequest) {
     return { data: await this.storeService.findPriceSheet(req.user.id, id) };
   }
@@ -113,6 +115,7 @@ export class StoreController {
   }
 
   @Get('catalog/price-sheets/:id/galleries')
+  @Header('Cache-Control', 'private, no-store')
   async priceSheetGalleries(@Param('id') id: string, @Query('page') page: string, @Query('search') search: string, @Req() req: ExpressRequest) {
     return { data: await this.storeService.priceSheetGalleries(req.user.id, id, page, search) };
   }
@@ -185,6 +188,7 @@ export class StoreController {
   }
 
   @Get('collection/:collectionId/catalog')
+  @Header('Cache-Control', 'private, no-store')
   async getCollectionCatalog(
     @Param('collectionId') collectionId: string,
     @Req() req: ExpressRequest,
@@ -199,8 +203,8 @@ export class StoreController {
     @Body() dto: { minimumOrderAmount?: number },
     @Req() req: ExpressRequest,
   ) {
-    const data = await this.collectionCatalogService.getCatalog(req.user.id, collectionId, {
-      minimumOrderAmount: Number(dto?.minimumOrderAmount ?? 0),
+    const data = await this.collectionCatalogService.ensureCatalog(req.user.id, collectionId, {
+      minimumOrderAmount: dto?.minimumOrderAmount,
     });
     return { message: 'Collection catalog ready', data };
   }

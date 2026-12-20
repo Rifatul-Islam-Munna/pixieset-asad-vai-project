@@ -39,7 +39,7 @@ class _GalleryStorePageState extends State<GalleryStorePage> {
     _load();
   }
 
-  Future<void> _load({bool refresh = false}) async {
+  Future<void> _load({bool refresh = true}) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -994,7 +994,7 @@ class _FreePrintRequestPageState extends State<FreePrintRequestPage> {
       _error = null;
     });
     try {
-      await widget.session.load();
+      await widget.session.load(refresh: true);
       if (!mounted) return;
       if (widget.session.settings['printRequestsEnabled'] != true ||
           _sizes.isEmpty ||

@@ -139,7 +139,10 @@ export function CollectionStoreSettingsPanel({ form, busy, priceSheets, onChange
             onChange={(event) => onChange({ priceSheetId: event.target.value })}
             className="mt-3 h-12 w-full border bg-white px-4 text-sm outline-none focus:border-[#555]"
           >
-            <option value="">Use default price sheet</option>
+            <option value="" disabled={form.enabled}>Choose a price sheet</option>
+            {form.priceSheetId && !sheets.some((sheet) => sheet._id === form.priceSheetId) && (
+              <option value={form.priceSheetId}>{priceSheets ? "Selected price sheet unavailable" : "Loading selected price sheet"}</option>
+            )}
             {sheets.map((sheet) => (
               <option key={sheet._id} value={sheet._id}>
                 {sheet.name}
@@ -147,7 +150,7 @@ export function CollectionStoreSettingsPanel({ form, busy, priceSheets, onChange
             ))}
           </select>
           <span className="mt-3 block text-sm font-normal text-[#666]">
-            Set which products are for sale in this collection.
+            Only products from this collection’s selected sheet are offered for sale.
           </span>
         </label>
         <label className="grid cursor-pointer gap-3">

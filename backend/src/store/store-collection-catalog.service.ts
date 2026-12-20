@@ -1,7 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Model } from 'mongoose';
 import { Collection, CollectionDocument } from 'src/collections/entities/collection.entity';
+import { explicitCollectionSheet, resolveCollectionPriceSheet } from './collection-price-sheet';
 import { DEFAULT_STORE_PRODUCTS } from './store-defaults';
 import { StorePriceSheet, StorePriceSheetDocument } from './entities/store-price-sheet.entity';
 import { StoreProduct, StoreProductDocument } from './entities/store-product.entity';
@@ -17,78 +18,75 @@ export class StoreCollectionCatalogService {
     private readonly productModel: Model<StoreProductDocument>,
   ) {}
 
-  async getCatalog(
-    userId: string,
-    collectionId: string,
-    options: { minimumOrderAmount?: number } = {},
-  ) {
+  async getCatalog(userId: string, collectionId: string, includePaidDefault = true) {
+    const raw = await this.getCollectionStore(userId, collectionId);
+    const sheet = await resolveCollectionPriceSheet(
+      this.priceSheetModel, userId, collectionId, raw, includePaidDefault && Boolean(raw.enabled || raw.storeStatus),
+    );
+    return sheet ? this.withProducts(userId, sheet) : null;
+  }
+
+  async ensureCatalog(userId: string, collectionId: string, options: { minimumOrderAmount?: number } = {}) {
+    const raw = await this.getCollectionStore(userId, collectionId);
+    const existing = await resolveCollectionPriceSheet(this.priceSheetModel, userId, collectionId, raw);
+    if (existing) return this.withProducts(userId, existing);
+    if (explicitCollectionSheet(raw).id) {
+      throw new BadRequestException('The selected price sheet is unavailable. Choose another price sheet.');
+    }
+    const minimum = Number(options.minimumOrderAmount ?? raw.minimumOrderAmount ?? 0);
+    if (!Number.isFinite(minimum) || minimum < 0) throw new BadRequestException('Minimum order must be a non-negative number');
+    const collection = await this.collectionModel.findOne({ _id: collectionId, userId }).select('name').lean();
+    if (!collection) throw new NotFoundException('Collection not found');
+    const created = await this.priceSheetModel.create({
+      userId,
+      name: `${collection.name || 'Collection'} Print Store`,
+      isDefault: false,
+      collectionIds: [],
+      minimumOrderAmount: minimum,
+      fulfillment: 'self-fulfilled',
+    });
+    const priceSheetId = created._id.toString();
+    try {
+      await this.productModel.bulkWrite(
+        DEFAULT_STORE_PRODUCTS.map((item) => ({
+          updateOne: {
+            filter: { userId, priceSheetId, slug: item.slug },
+            update: { $setOnInsert: { userId, priceSheetId, ...item } },
+            upsert: true,
+          },
+        })),
+        { ordered: false },
+      );
+      const assignment = await this.collectionModel.updateOne(
+        {
+          _id: collectionId,
+          userId,
+          'settings.store.priceSheetId': raw.priceSheetId === undefined ? { $exists: false } : raw.priceSheetId,
+          'settings.store.priceSheet': raw.priceSheet === undefined ? { $exists: false } : raw.priceSheet,
+        },
+        { $set: { 'settings.store.priceSheetId': priceSheetId } },
+      );
+      if (!assignment.matchedCount) throw new ConflictException('The collection changed. Reload it before setting up its catalog.');
+    } catch (error) {
+      await Promise.allSettled([
+        this.productModel.deleteMany({ userId, priceSheetId }),
+        this.priceSheetModel.deleteOne({ _id: priceSheetId, userId, collectionIds: { $size: 0 } }),
+      ]);
+      throw error;
+    }
+    await this.priceSheetModel.updateOne({ _id: priceSheetId, userId }, { $addToSet: { collectionIds: collectionId } });
+    return this.getCatalog(userId, collectionId, false);
+  }
+
+  private async getCollectionStore(userId: string, collectionId: string) {
     const collection = await this.collectionModel.findOne({ _id: collectionId, userId }).lean();
     if (!collection) throw new NotFoundException('Collection not found');
+    return ((collection.settings as any)?.store ?? {}) as Record<string, any>;
+  }
 
-    const raw = ((collection.settings as any)?.store ?? {}) as Record<string, any>;
-    let sheet: any | null = null;
-    if (raw.priceSheetId && Types.ObjectId.isValid(raw.priceSheetId)) {
-      sheet = await this.priceSheetModel.findOne({ _id: raw.priceSheetId, userId }).lean();
-    }
-    if (!sheet) {
-      sheet = await this.priceSheetModel
-        .findOne({ userId, collectionIds: collectionId })
-        .sort({ createdAt: -1 })
-        .lean();
-    }
-    const createdSheet = !sheet;
-    if (!sheet) {
-      sheet = await this.priceSheetModel.create({
-        userId,
-        name: `${collection.name || 'Collection'} Print Store`,
-        isDefault: false,
-        collectionIds: [collectionId],
-        minimumOrderAmount: Number(options.minimumOrderAmount ?? raw.minimumOrderAmount ?? 0),
-        fulfillment: 'self-fulfilled',
-      });
-    }
-
-    const priceSheetId = sheet._id.toString();
-    if (createdSheet) await this.productModel.bulkWrite(
-      DEFAULT_STORE_PRODUCTS.map((item) => ({
-        updateOne: {
-          filter: { userId, priceSheetId, slug: item.slug },
-          update: { $setOnInsert: { userId, priceSheetId, ...item } },
-          upsert: true,
-        },
-      })),
-      { ordered: false },
-    );
-
-    const update: Record<string, any> = { $addToSet: { collectionIds: collectionId } };
-    if (options.minimumOrderAmount !== undefined) {
-      update.$set = { minimumOrderAmount: Number(options.minimumOrderAmount || 0) };
-    }
-    await this.priceSheetModel.updateOne({ _id: priceSheetId, userId }, update);
-    await this.collectionModel.updateOne(
-      { _id: collectionId, userId },
-      {
-        $set: {
-          'settings.store.priceSheetId': priceSheetId,
-          'settings.store.showPrintStoreNav': true,
-          'settings.store.showBuyPhotoButton': true,
-          'settings.store.allowBulkBuy': true,
-        },
-      },
-    );
-
-    const [freshSheet, products] = await Promise.all([
-      this.priceSheetModel.findOne({ _id: priceSheetId, userId }).lean(),
-      this.productModel
-        .find({ userId, priceSheetId })
-        .sort({ category: 1, sortOrder: 1, createdAt: 1 })
-        .lean(),
-    ]);
-    return {
-      ...freshSheet,
-      productCount: products.length,
-      collectionCount: freshSheet?.collectionIds?.length ?? 0,
-      products,
-    };
+  private async withProducts(userId: string, sheet: Awaited<ReturnType<typeof resolveCollectionPriceSheet>> & {}) {
+    const products = await this.productModel.find({ userId, priceSheetId: sheet._id.toString() })
+      .sort({ category: 1, sortOrder: 1, createdAt: 1 }).lean();
+    return { ...sheet, productCount: products.length, collectionCount: sheet.collectionIds?.length ?? 0, products };
   }
 }
