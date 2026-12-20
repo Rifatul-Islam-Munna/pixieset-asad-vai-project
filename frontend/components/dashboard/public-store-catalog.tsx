@@ -7,6 +7,7 @@ import {
   formatMoney,
   publicImageSrc,
   stripHtml,
+  storeProductImages,
   type PublicStoreProduct,
 } from "@/lib/public-store";
 import { FallbackImage } from "@/components/ui/fallback-image";
@@ -35,7 +36,7 @@ export function PublicStoreCatalog({
     return (
       <div className="mt-12 border bg-[#fafafa] p-8 text-center">
         <h3 className="text-xl font-medium">No products are available yet</h3>
-        <p className="mt-2 text-sm text-[#666]">The collection owner can add the default print catalog from the admin panel.</p>
+        <p className="mt-2 text-sm text-[#666]">This collection’s price sheet does not have any products available for sale.</p>
       </div>
     );
   }
@@ -47,7 +48,7 @@ export function PublicStoreCatalog({
           <section key={category} id={slugify(category)} className="scroll-mt-24 pt-14">
             <div className="mb-6 flex items-center justify-between border-b pb-4">
               <h3 className="text-2xl font-normal">{category}</h3>
-              <span className="text-xs uppercase tracking-[0.18em] text-[#888]">{items.length} products</span>
+              <span className="text-xs uppercase tracking-[0.18em] text-[#888]">{items.length} {items.length === 1 ? "product" : "products"}</span>
             </div>
             <div className="grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {items.map((product) => (
@@ -70,7 +71,7 @@ export function StoreMegaMenu({
   currency: string;
   onOpen: (product: PublicStoreProduct) => void;
 }) {
-  const groups = STORE_CATEGORY_ORDER
+  const groups = categoryNames(products)
     .map((category) => ({ category, products: products.filter((product) => productCategory(product) === category) }))
     .filter((group) => group.products.length);
   return (
@@ -114,12 +115,13 @@ export function slugify(value: string) {
 }
 
 function ProductCard({ product, currency, onOpen }: { product: PublicStoreProduct; currency: string; onOpen: () => void }) {
-  const preview = product.previewImages?.[0] || product.images?.[0];
+  const images = storeProductImages(product);
+  const preview = images[0];
   return (
     <button className="group text-left" onClick={onOpen}>
       <div className="aspect-[1.08] overflow-hidden bg-[#f2f2f0]">
         {preview ? (
-          <FallbackImage src={publicImageSrc(preview)} fallbackSources={[...(product.previewImages ?? []), ...(product.images ?? [])].map(publicImageSrc)} alt={product.name} className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.025]" />
+          <FallbackImage src={publicImageSrc(preview)} fallbackSources={images.map(publicImageSrc)} alt={product.name} className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.025]" />
         ) : (
           <div className="flex h-full items-center justify-center text-[#aaa]"><ImageIcon className="size-8" /></div>
         )}

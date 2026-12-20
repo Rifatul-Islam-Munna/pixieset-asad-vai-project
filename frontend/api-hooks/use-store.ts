@@ -259,7 +259,7 @@ export function useStorePriceSheets(collectionId?: string, enabled = true) {
     enabled,
     staleTime: 0,
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: false,
     queryKey,
     queryFn: () =>
       GetRequestNormal<ListResponse<StorePriceSheetRecord[]>>(
@@ -324,7 +324,7 @@ export function usePriceSheetGalleries(priceSheetId: string, page: number, searc
     enabled: Boolean(priceSheetId),
     queryKey: ["price-sheet-galleries", priceSheetId, page, search],
     staleTime: 0,
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: false,
     queryFn: () => GetRequestNormal<ListResponse<{ items: PriceSheetGallery[]; page: number; pageSize: number; total: number }>>("/store/catalog/price-sheets/" + encodeURIComponent(priceSheetId) + "/galleries?" + params.toString()),
   });
 }
@@ -361,6 +361,7 @@ export function useStorePriceSheet(priceSheetId?: string) {
   const queryClient = useQueryClient();
   const priceSheetQuery = useQuery({
     enabled: Boolean(priceSheetId),
+    refetchOnWindowFocus: false,
     queryKey: ["store-price-sheet", priceSheetId],
     queryFn: () =>
       GetRequestNormal<
@@ -448,6 +449,7 @@ export function useStorePriceSheetDetails(priceSheetIds: string[]) {
   return useQueries({
     queries: priceSheetIds.map((priceSheetId) => ({
       enabled: Boolean(priceSheetId),
+      refetchOnWindowFocus: false,
       queryKey: ["store-price-sheet", priceSheetId],
       queryFn: () =>
         GetRequestNormal<

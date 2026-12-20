@@ -46,7 +46,7 @@ export function useCollectionStoreAdmin(collectionId: string, enabled = true) {
     queryKey: ["collection-store-catalog", collectionId, savedSheet],
     queryFn: () => getCollectionStoreCatalog(collectionId),
     refetchOnMount: "always",
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: false,
     retry: 1,
   });
 

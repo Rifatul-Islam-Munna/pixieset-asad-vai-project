@@ -1,3 +1,4 @@
+import { productCoverImages } from './store-product-images';
 import { resolveCollectionPriceSheet } from './collection-price-sheet';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -336,7 +337,7 @@ export class StoreCatalogService {
   }
 
   publicProduct(product: any) {
-    const previewImages = product.previewImages?.length ? product.previewImages : product.images ?? [];
+    const previewImages = productCoverImages(product);
     const variants = (product.variants ?? [])
       .filter((variant: any) => !variant.hidden)
       .sort((a: any, b: any) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));

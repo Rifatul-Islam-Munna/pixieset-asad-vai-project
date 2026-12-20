@@ -68,13 +68,21 @@ describe('buyer catalog on an assigned gallery subdomain', () => {
       .mockReturnValueOnce(query({ _id: mainSheetId, name: 'Main Prints' }))
       .mockReturnValueOnce(query({ _id: sheetId, name: 'Wedding Prints' }));
     products.find
-      .mockReturnValueOnce(query([{ _id: 'main-print', name: 'Main Print' }]))
-      .mockReturnValueOnce(query([{ _id: 'secondary-print', name: 'Wedding Print' }]));
+      .mockReturnValueOnce(query([{ _id: 'main-print', name: 'Main Print', price: 12, images: ['/default.jpg'] }]))
+      .mockReturnValueOnce(query([
+        { _id: 'single-download', name: 'Custom Single Download', price: 21, images: ['/custom-logo.png'], previewImages: ['/stale-template.jpg'] },
+        { _id: 'gallery-download', name: 'Custom Gallery Download', price: 56, images: [], previewImages: ['/stale-template.jpg'] },
+        { _id: 'legacy-print', name: 'Legacy Print', price: 10, previewImages: ['/legacy-cover.jpg'] },
+      ]));
     const main = await catalog.getPublicStore('main-gallery', false, 'main-studio');
     const secondary = await catalog.getPublicStore('wedding', false, 'wedding-studio');
     expect(main.store.priceSheetId).toBe(mainSheetId);
     expect(secondary.store.priceSheetId).toBe(sheetId);
-    expect(secondary.products).toMatchObject([{ _id: 'secondary-print', name: 'Wedding Print' }]);
+    expect(secondary.products).toMatchObject([
+      { _id: 'single-download', name: 'Custom Single Download', price: 21, images: ['/custom-logo.png'], previewImages: ['/custom-logo.png'] },
+      { _id: 'gallery-download', name: 'Custom Gallery Download', price: 56, images: [], previewImages: [] },
+      { _id: 'legacy-print', name: 'Legacy Print', price: 10, images: ['/legacy-cover.jpg'], previewImages: ['/legacy-cover.jpg'] },
+    ]);
     expect(products.find).toHaveBeenNthCalledWith(2, {
       userId: owner, priceSheetId: sheetId, active: { $ne: false },
     });

@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { StoreProduct, StoreProductDocument } from './entities/store-product.entity';
+import { productImagePatch } from './store-product-images';
 import { StoreCollectionCatalogService } from './store-collection-catalog.service';
 
 @Injectable()
@@ -44,10 +45,7 @@ export class StoreCollectionProductService {
       price: Math.max(0, Number(body.price ?? 0)),
       extraShipping: Math.max(0, Number(body.extraShipping ?? 0)),
       category,
-      images: Array.isArray(body.images) ? body.images : [],
-      previewImages: Array.isArray(body.previewImages)
-        ? body.previewImages
-        : Array.isArray(body.images) ? body.images : [],
+      ...productImagePatch(body),
       requiresPhoto: body.requiresPhoto !== false,
       allowCrop: body.allowCrop !== false,
       allowBulkPurchase: Boolean(body.allowBulkPurchase),
@@ -81,7 +79,7 @@ export class StoreCollectionProductService {
 
     const allowed = [
       'type', 'active', 'sortOrder', 'description', 'productInfo', 'productionNote',
-      'category', 'images', 'previewImages', 'requiresPhoto', 'allowCrop',
+      'category', 'requiresPhoto', 'allowCrop',
       'allowBulkPurchase', 'noImageRequired', 'exemptFromSalesTax',
       'limitOnePerCheckout', 'downloadType', 'downloadSize', 'options', 'variants',
       'packageItems', 'singleImageRestriction',
@@ -89,6 +87,7 @@ export class StoreCollectionProductService {
     for (const key of allowed) {
       if (body[key] !== undefined) (product as any)[key] = body[key];
     }
+    Object.assign(product, productImagePatch(body));
     if (body.name !== undefined) product.name = String(body.name).trim();
     if (body.slug !== undefined) product.slug = this.slugify(body.slug || product.name);
     if (body.price !== undefined) product.price = Math.max(0, Number(body.price || 0));

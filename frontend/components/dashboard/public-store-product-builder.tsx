@@ -8,6 +8,7 @@ import {
   defaultVariant,
   formatMoney,
   publicImageSrc,
+  storeProductImages,
   stripHtml,
   type PublicStoreCartItem,
   type PublicStoreImage,
@@ -399,7 +400,7 @@ function ProductPreview({
 }) {
   const previews = selectedImage
     ? [selectedImage.url]
-    : product.previewImages?.length ? product.previewImages : product.images ?? [];
+    : storeProductImages(product);
   const [active, setActive] = useState(0);
   useEffect(() => setActive(0), [product._id, selectedImage?._id]);
   return (

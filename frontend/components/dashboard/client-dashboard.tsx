@@ -306,7 +306,7 @@ import { MarketingScheduleDialog } from "@/components/dashboard/marketing-schedu
 import { useCollectionStoreAdmin } from "@/api-hooks/use-collection-store-admin";
 import { useHomepageSettings } from "@/api-hooks/use-homepage";
 import { collectionShareSiteSlug, publicCollectionUrl } from "@/lib/public-site-url";
-import { stripHtml } from "@/lib/public-store";
+import { storeProductImages, stripHtml } from "@/lib/public-store";
 import {
   buildGalleryEmailHtml,
   canInlineEmailAsset,
@@ -11708,7 +11708,7 @@ function ProductEditorDialog({
         extraShipping: String(product.extraShipping ?? 0),
         category: custom ? "Other" : category,
         customCategory: custom && category !== "Other" ? category : "",
-        images: product.images ?? [],
+        images: storeProductImages(product),
         downloadType: product.downloadType ?? "single-photo",
         downloadSize:
           product.downloadSize ?? "High Resolution Original (Full res)",

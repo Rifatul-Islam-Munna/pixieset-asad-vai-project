@@ -329,6 +329,7 @@ export function useCollectionDetail(collectionId?: string, includeFaceReindexSta
   const collectionQuery = useQuery({
     enabled: Boolean(collectionId),
     queryKey: ["collections", collectionId],
+    refetchOnWindowFocus: false,
     queryFn: async () => {
       const response = await GetRequestNormal<ListResponse<CollectionDetailRecord>>(`/collections/${collectionId}?limit=60&offset=0&compact=1`);
       const page = response.data?.imagesPage;

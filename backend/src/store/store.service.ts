@@ -1,3 +1,4 @@
+import { productImagePatch } from './store-product-images';
 import { explicitCollectionSheet } from './collection-price-sheet';
 import { normalizeProductOptions } from './product-options';
 import { normalizeOrderNote } from './order-note';
@@ -655,7 +656,9 @@ export class StoreService {
       category: dto.type === 'digital-download'
         ? 'Digital Downloads'
         : dto.type === 'package' ? 'Packages' : dto.category?.trim() || 'Prints',
-      images: dto.images ?? [],
+      images: [],
+      previewImages: [],
+      ...productImagePatch(dto),
       downloadType: dto.type === 'digital-download' ? dto.downloadType ?? 'single-photo' : undefined,
       downloadSize: dto.type === 'digital-download' ? dto.downloadSize ?? 'High Resolution Original (Full res)' : undefined,
       options: normalizeProductOptions(dto.options ?? [], dto.variants ?? []),
@@ -681,7 +684,8 @@ export class StoreService {
     const options = dto.options !== undefined || dto.variants !== undefined
       ? normalizeProductOptions(dto.options ?? product.options ?? [], dto.variants ?? product.variants ?? [])
       : undefined;
-    Object.assign(product, dto);
+    const { images, previewImages, ...productPatch } = dto;
+    Object.assign(product, productPatch, productImagePatch({ images, previewImages }));
     if (options !== undefined) product.options = options;
     if (dto.name !== undefined) product.name = dto.name.trim();
     if (!product.slug) product.slug = `product-${product._id}`;

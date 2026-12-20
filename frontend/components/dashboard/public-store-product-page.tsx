@@ -14,6 +14,7 @@ import {
   displayPrice,
   formatMoney,
   publicImageSrc,
+  storeProductImages,
   storeCartKey,
   stripHtml,
   visibleVariants,
@@ -57,7 +58,7 @@ export function PublicStoreProductPage({
   const cartKey = storeCartKey(data?.collection?._id);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const previews = useMemo(
-    () => product?.previewImages?.length ? product.previewImages : product?.images ?? [],
+    () => product ? storeProductImages(product) : [],
     [product],
   );
 
@@ -281,7 +282,8 @@ export function PublicStoreProductPage({
             <h3 className="text-2xl font-normal">You Might Also Like</h3>
             <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
               {related.map((item) => {
-                const preview = item.previewImages?.[0] || item.images?.[0];
+                const images = storeProductImages(item);
+                const preview = images[0];
                 return (
                   <Link
                     key={item._id}
@@ -291,7 +293,7 @@ export function PublicStoreProductPage({
                   >
                     <div className="aspect-square overflow-hidden bg-[#f2f2f0]">
                       {preview && (
-                        <FallbackImage src={publicImageSrc(preview)} fallbackSources={[...(item.previewImages ?? []), ...(item.images ?? [])].map(publicImageSrc)} alt={item.name} className="h-full w-full object-cover" />
+                        <FallbackImage src={publicImageSrc(preview)} fallbackSources={images.map(publicImageSrc)} alt={item.name} className="h-full w-full object-cover" />
                       )}
                     </div>
                     <p className="mt-3 text-sm font-medium">{item.name}</p>

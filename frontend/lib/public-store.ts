@@ -182,6 +182,13 @@ export function formatMoney(value: number, currency = "EUR") {
   }
 }
 
+/** The owner-facing product editor saves images. Legacy previews must not
+ * replace an edited or explicitly removed cover. */
+export function storeProductImages(product: Pick<PublicStoreProduct, "images" | "previewImages">) {
+  return (Array.isArray(product.images) ? product.images : product.previewImages ?? [])
+    .filter((image): image is string => typeof image === "string" && Boolean(image.trim()));
+}
+
 export function publicImageSrc(url?: string) {
   if (!url) return "";
   if (url.startsWith("data:") || url.startsWith("http://") || url.startsWith("https://")) return url;

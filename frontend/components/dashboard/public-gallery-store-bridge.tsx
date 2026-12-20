@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { usePathname } from "next/navigation";
 import { createPortal } from "react-dom";
 import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +16,7 @@ import {
   storeCartKey,
   publicImageSrc,
   stripHtml,
+  storeProductImages,
   visibleVariants,
   type GalleryStorePhotoSelection,
   type PublicStoreCartItem,
@@ -57,9 +58,6 @@ export function PublicGalleryStoreBridge({
   } | null;
 }) {
   const pathname = usePathname();
-  const router = useRouter();
-  const lastResumeRefresh = useRef(0);
-  const [catalogRefresh, setCatalogRefresh] = useState(0);
   const storeSettings = collection?.settings?.store ?? {};
   const paidStoreEnabled = Boolean(storeSettings.enabled || storeSettings.storeStatus);
   const printRequestsEnabled = Boolean(storeSettings.printRequestsEnabled);
@@ -127,7 +125,7 @@ export function PublicGalleryStoreBridge({
     const controller = new AbortController();
     setStoreData(undefined);
     fetch(`/api/public-print-store/${encodeURIComponent(identifier)}?siteSlug=${encodeURIComponent(name)}`, {
-      cache: "no-store",
+      // The catalog response controls caching; opening the Store is the trigger.
       signal: controller.signal,
     })
       .then((response) => (response.ok ? response.json() : null))
@@ -142,27 +140,7 @@ export function PublicGalleryStoreBridge({
         if (!controller.signal.aborted) setStoreData(null);
       });
     return () => controller.abort();
-  }, [catalogOpen, catalogRefresh, collection?._id, enabled, identifier, name]);
-
-  useEffect(() => {
-    if (!collection?._id) return;
-    const refreshOnReturn = () => {
-      if (document.visibilityState !== "visible" || Date.now() - lastResumeRefresh.current < 5000) return;
-      // Do not interrupt an open product customization step.
-      if (activeProduct) return;
-      lastResumeRefresh.current = Date.now();
-      if (catalogOpen) setCatalogRefresh((revision) => revision + 1);
-      // The page also carries the Store/Buy Photo visibility settings. Refresh
-      // those so a store activated while this tab was away can appear.
-      router.refresh();
-    };
-    window.addEventListener("focus", refreshOnReturn);
-    document.addEventListener("visibilitychange", refreshOnReturn);
-    return () => {
-      window.removeEventListener("focus", refreshOnReturn);
-      document.removeEventListener("visibilitychange", refreshOnReturn);
-    };
-  }, [activeProduct, catalogOpen, collection?._id, router]);
+  }, [catalogOpen, collection?._id, enabled, identifier, name]);
 
   useEffect(() => {
     if (!paidStoreEnabled) return;
@@ -466,7 +444,8 @@ function ProductChoiceGrid({
   return (
     <div className="mt-5 grid gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3">
       {products.map((product) => {
-        const preview = product.previewImages?.[0] || product.images?.[0];
+        const images = storeProductImages(product);
+        const preview = images[0];
         const description = stripHtml(product.description);
         return (
           <button
@@ -479,7 +458,7 @@ function ProductChoiceGrid({
               {preview && (
                 <FallbackImage
                   src={publicImageSrc(preview)}
-                  fallbackSources={[...(product.previewImages ?? []), ...(product.images ?? [])].map(publicImageSrc)}
+                  fallbackSources={images.map(publicImageSrc)}
                   alt={product.name}
                   className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.025]"
                 />
@@ -515,6 +494,10 @@ function StoreOverlay({
   onOpenCart: () => void;
 }) {
   const products = (data?.products ?? []).filter((product) => product.active !== false);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const categories = categoryNames(products);
+  const activeCategory = selectedCategory && categories.includes(selectedCategory) ? selectedCategory : null;
+  const visibleProducts = activeCategory ? products.filter((product) => productCategory(product) === activeCategory) : products;
   return (
     <div className="fixed inset-0 z-[110] bg-black/55 p-0 md:p-5" role="dialog" aria-modal="true">
       <div className="mx-auto flex h-full max-h-[940px] w-full max-w-[1180px] flex-col overflow-hidden bg-white shadow-2xl">
@@ -532,9 +515,27 @@ function StoreOverlay({
             </button>
           </div>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 md:p-8">
+        {categories.length > 0 && (
+          <nav aria-label="Product categories" className="flex shrink-0 gap-5 overflow-x-auto border-b bg-white px-5 md:px-8">
+            {[null, ...categories].map((category) => (
+              <button
+                key={category ?? "all-products"}
+                type="button"
+                aria-pressed={activeCategory === category}
+                onClick={() => setSelectedCategory(category)}
+                className={cn(
+                  "min-h-12 shrink-0 whitespace-nowrap border-b-2 px-1 text-sm",
+                  activeCategory === category ? "border-black font-semibold" : "border-transparent text-[#666] hover:text-black",
+                )}
+              >
+                {category ?? "All products"}
+              </button>
+            ))}
+          </nav>
+        )}
+        <div className="min-h-0 flex-1 overflow-y-auto p-5 md:p-8" key={activeCategory ?? "all-products"}>
           {catalogMessage ? <p className="py-16 text-center text-sm text-[#777]">{catalogMessage}</p> : <PublicStoreCatalog
-            products={products}
+            products={visibleProducts}
             currency={currency}
             enabled={data?.store?.enabled !== false}
             onOpen={onOpenProduct}

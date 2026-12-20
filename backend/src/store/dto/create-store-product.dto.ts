@@ -24,8 +24,14 @@ export class CreateStoreProductDto {
   category?: string;
 
   @IsArray()
+  @IsString({ each: true })
   @IsOptional()
   images?: string[];
+
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  previewImages?: string[];
 
   @IsIn(['single-photo', 'all-photos'])
   @IsOptional()
