@@ -260,6 +260,7 @@ export default async function CollectionGalleryPage({
         visitorCode={visitorCode}
       />
       <PublicGalleryStoreBridge
+        key={`${name}/${collection._id ?? galary}`}
         name={name}
         galary={galary}
         collection={collection}

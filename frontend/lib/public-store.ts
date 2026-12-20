@@ -56,6 +56,13 @@ export type PublicStoreImage = {
   metadata?: Record<string, unknown>;
 };
 
+export const GALLERY_STORE_PHOTO_EVENT = "gallery-store-photo";
+
+export type GalleryStorePhotoSelection = {
+  image: PublicStoreImage;
+  action: "buy" | "request";
+};
+
 export type PublicStoreData = {
   collection?: {
     _id?: string;

@@ -49,7 +49,7 @@ import {
   normalizeBlockOrder,
 } from "@/lib/gallery-email";
 import { EMAIL_TEMPLATE_LANGUAGES, EMAIL_TEMPLATE_CATEGORIES, type BrandSettings } from "@/lib/home-cms";
-import { publicCollectionUrl } from "@/lib/public-site-url";
+import { collectionShareSiteSlug, publicCollectionUrl } from "@/lib/public-site-url";
 
 const defaultBranding: BrandSettings = {
   logoUrl: "",
@@ -162,10 +162,10 @@ export function CollectionSharePage({
   const [initialised, setInitialised] = useState(false);
 
   const collectionSlug = collection?.slug ?? collectionId;
-  const homepageSlug = homepageQuery.data?.data?.slug;
-  const publicLink = homepageSlug
+  const homepageSlug = collectionShareSiteSlug(homepageQuery.data?.data, collection?.homepageSiteIds);
+  const publicLink = collection && homepageSlug && origin
     ? publicCollectionUrl(homepageSlug, collectionSlug, origin)
-    : `${origin}/collection/${encodeURIComponent(collection?.name ?? collectionId)}/${encodeURIComponent(collectionSlug)}`;
+    : "";
 
   const defaultStudioName = resolveTemplateStudioName(undefined, branding.brandText, senderName);
   const effectiveStudioName = resolveTemplateStudioName({ studioName }, defaultStudioName);
@@ -282,11 +282,17 @@ export function CollectionSharePage({
   };
 
   const copyLink = async () => {
-    await navigator.clipboard.writeText(publicLink);
-    toast.success("Direct link copied");
+    if (!publicLink) return toast.error("No public subdomain is available for this gallery.");
+    try {
+      await navigator.clipboard.writeText(publicLink);
+      toast.success("Direct link copied");
+    } catch {
+      toast.error("Could not copy the gallery link");
+    }
   };
 
   const send = async () => {
+    if (!buttonLink) return toast.error("No public subdomain is available for this gallery.");
     const recipients = recipient
       .split(/[;,\n]/)
       .map((email) => email.trim())

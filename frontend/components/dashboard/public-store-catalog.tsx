@@ -103,7 +103,7 @@ export function categoryNames(products: PublicStoreProduct[]) {
   });
 }
 
-function productCategory(product: PublicStoreProduct) {
+export function productCategory(product: PublicStoreProduct) {
   if (product.type === "digital-download") return "Digital Downloads";
   if (product.type === "package") return "Packages";
   return product.category || "Other";

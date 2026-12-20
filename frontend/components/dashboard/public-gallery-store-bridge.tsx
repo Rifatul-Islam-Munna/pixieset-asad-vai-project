@@ -11,15 +11,18 @@ import { FallbackImage } from "@/components/ui/fallback-image";
 import {
   displayPrice,
   formatMoney,
+  GALLERY_STORE_PHOTO_EVENT,
   storeCartKey,
   publicImageSrc,
+  stripHtml,
   visibleVariants,
+  type GalleryStorePhotoSelection,
   type PublicStoreCartItem,
   type PublicStoreData,
   type PublicStoreImage,
   type PublicStoreProduct,
 } from "@/lib/public-store";
-import { PublicStoreCatalog } from "./public-store-catalog";
+import { categoryNames, productCategory, PublicStoreCatalog } from "./public-store-catalog";
 import { PublicStoreProductBuilder } from "./public-store-product-builder";
 import { StoreCartPanel } from "./store-cart-panel";
 import { FreePrintRequestDialog } from "./free-print-request-dialog";
@@ -33,12 +36,6 @@ type GalleryStoreSettings = {
   showPrintStoreNav?: boolean;
   showBuyPhotoButton?: boolean;
 };
-
-function productCategory(product: PublicStoreProduct) {
-  if (product.type === "digital-download") return "Digital Downloads";
-  if (product.type === "package") return "Packages";
-  return product.category || "Other";
-}
 
 function isVideo(image?: GalleryImage) {
   return image?.mediaType === "video" || String(image?.mimetype || "").startsWith("video/");
@@ -64,9 +61,8 @@ export function PublicGalleryStoreBridge({
   const printRequestsEnabled = Boolean(storeSettings.printRequestsEnabled);
   const enabled = paidStoreEnabled || printRequestsEnabled;
   const showPrintStoreNav = storeSettings.showPrintStoreNav !== false;
-  const showBuyPhotoButton = storeSettings.showBuyPhotoButton !== false;
   const navigationWithText = collection?.design?.navigationStyle === "Icon & Text";
-  const [storeData, setStoreData] = useState<PublicStoreData | null>(null);
+  const [storeData, setStoreData] = useState<PublicStoreData | null | undefined>();
   const [navHost, setNavHost] = useState<HTMLElement | null>(null);
   const [cartHost, setCartHost] = useState<HTMLElement | null>(null);
   const [activeImageId, setActiveImageId] = useState("");
@@ -75,6 +71,7 @@ export function PublicGalleryStoreBridge({
   const [storeOpen, setStoreOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [activeProduct, setActiveProduct] = useState<PublicStoreProduct | null>(null);
+  const [activeVariantId, setActiveVariantId] = useState<string>();
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
   const [extraImages, setExtraImages] = useState<GalleryImage[]>([]);
   const images = useMemo(() => {
@@ -83,8 +80,12 @@ export function PublicGalleryStoreBridge({
     return [...base, ...extraImages.filter((image) => !ids.has(image._id))];
   }, [collection?.images, extraImages]);
   const selectedImage = images.find((image) => image._id === activeImageId);
-  const cartKey = storeCartKey(collection?._id ?? galary);
+  const identifier = collection?._id ?? galary;
+  const cartKey = storeCartKey(identifier);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const catalogMessage = storeData === undefined
+    ? "Loading products…"
+    : storeData === null ? "The store could not be loaded. Please refresh and try again." : "";
   const checkoutHref = pathname.startsWith("/collection/")
     ? `/collection/${encodeURIComponent(name)}/${encodeURIComponent(galary)}/checkout`
     : `/${encodeURIComponent(galary)}/checkout`;
@@ -118,150 +119,60 @@ export function PublicGalleryStoreBridge({
 
   useEffect(() => {
     if (!enabled) return;
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL ?? "http://localhost:4000";
-    fetch(`${baseUrl}/public/collections/${encodeURIComponent(galary)}/store?siteSlug=${encodeURIComponent(name)}`, {
+    const controller = new AbortController();
+    fetch(`/api/public-print-store/${encodeURIComponent(identifier)}?siteSlug=${encodeURIComponent(name)}`, {
       cache: "no-store",
+      signal: controller.signal,
     })
       .then((response) => (response.ok ? response.json() : null))
-      .then((payload) => setStoreData(payload?.data ?? null))
-      .catch(() => setStoreData(null));
-  }, [enabled, galary, name]);
+      .then((payload) => {
+        if (!controller.signal.aborted) setStoreData(payload?.data ?? null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStoreData(null);
+      });
+    return () => controller.abort();
+  }, [enabled, identifier, name]);
 
   useEffect(() => {
     if (!paidStoreEnabled) return;
 
-    let host: HTMLElement | null = null;
-    let cartButtonHost: HTMLElement | null = null;
+    let previousNav: HTMLElement | null | undefined;
+    let previousCart: HTMLElement | null | undefined;
     const attach = () => {
-      const navSlot = document.querySelector<HTMLElement>('[data-print-store-nav-host="true"]');
-      if (navSlot && !host) {
-        host = document.createElement("div");
-        host.dataset.printStoreHost = "true";
-        navSlot.replaceWith(host);
-        setNavHost(host);
+      const nav = document.querySelector<HTMLElement>('[data-print-store-nav-host="true"]');
+      if (nav !== previousNav) {
+        previousNav = nav;
+        setNavHost(nav);
       }
-      const cartSlot = document.querySelector<HTMLElement>('[data-public-store-cart-host="true"]');
-      if (cartSlot && !cartButtonHost) {
-        cartButtonHost = document.createElement("div");
-        cartButtonHost.dataset.publicStoreCartHost = "true";
-        cartSlot.replaceWith(cartButtonHost);
-        setCartHost(cartButtonHost);
+      const cart = document.querySelector<HTMLElement>('[data-public-store-cart-host="true"]');
+      if (cart !== previousCart) {
+        previousCart = cart;
+        setCartHost(cart);
       }
-      if (host && cartButtonHost) observer.disconnect();
     };
 
     const observer = new MutationObserver(attach);
     observer.observe(document.body, { childList: true, subtree: true });
     attach();
 
-    return () => {
-      observer.disconnect();
-      setNavHost(null);
-      setCartHost(null);
-      host?.remove();
-      cartButtonHost?.remove();
-    };
+    return () => observer.disconnect();
   }, [paidStoreEnabled]);
 
   useEffect(() => {
     if (!enabled) return;
-    const openStore = (event: MouseEvent) => {
-      const trigger = (event.target as HTMLElement | null)?.closest("[data-public-store-open]");
-      if (!trigger) return;
-      event.preventDefault();
-      setStoreOpen(true);
+    const openPhotoStore = (event: Event) => {
+      const { image, action } = (event as CustomEvent<GalleryStorePhotoSelection>).detail;
+      setExtraImages((current) => current.some((item) => item._id === image._id)
+        ? current.map((item) => item._id === image._id ? image : item)
+        : [...current, image]);
+      setActiveImageId(image._id);
+      setBuyOpen(action === "buy");
+      setPrintRequestOpen(action === "request");
     };
-    const openBuyPhoto = (event: MouseEvent) => {
-      const trigger = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-buy-photo-open]");
-      const imageId = trigger?.dataset.buyPhotoOpen;
-      if (!imageId) return;
-      event.preventDefault();
-      if (!images.some((image) => image._id === imageId) && trigger.dataset.buyPhotoUrl) {
-        setExtraImages((current) => [
-          ...current,
-          {
-            _id: imageId,
-            url: trigger.dataset.buyPhotoUrl || "",
-            thumbnailUrl: trigger.dataset.buyPhotoThumbnail || undefined,
-            originalName: trigger.dataset.buyPhotoName || undefined,
-            mediaType: trigger.dataset.buyPhotoMediaType as "image" | "video" | undefined,
-          },
-        ]);
-      }
-      setActiveImageId(imageId);
-      setBuyOpen(true);
-    };
-    const openPrintRequest = (event: MouseEvent) => {
-      const trigger = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-print-request-open]");
-      const imageId = trigger?.dataset.printRequestOpen;
-      if (!imageId) return;
-      event.preventDefault();
-      if (!images.some((image) => image._id === imageId) && trigger.dataset.printRequestUrl) {
-        setExtraImages((current) => [
-          ...current,
-          {
-            _id: imageId,
-            url: trigger.dataset.printRequestUrl || "",
-            thumbnailUrl: trigger.dataset.printRequestThumbnail || undefined,
-            originalName: trigger.dataset.printRequestName || undefined,
-            mediaType: "image",
-          },
-        ]);
-      }
-      setActiveImageId(imageId);
-      setPrintRequestOpen(true);
-    };
-    document.addEventListener("click", openStore);
-    document.addEventListener("click", openBuyPhoto);
-    document.addEventListener("click", openPrintRequest);
-    return () => {
-      document.removeEventListener("click", openStore);
-      document.removeEventListener("click", openBuyPhoto);
-      document.removeEventListener("click", openPrintRequest);
-    };
-  }, [enabled, images]);
-
-  useEffect(() => {
-    if (!enabled) return;
-
-    const matchImage = (source: string) =>
-      images.find((image) => {
-        const candidates = [image.url, image.thumbnailUrl].filter(Boolean) as string[];
-        return candidates.some(
-          (candidate) => source === publicImageSrc(candidate) || source.endsWith(candidate),
-        );
-      });
-
-    const syncLightbox = () => {
-      const closeButton = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="Back to gallery"], button[aria-label="Close image"], button[aria-label="Close slideshow"]',
-      );
-      const lightbox = closeButton?.closest<HTMLElement>("div.fixed.inset-0");
-      const preview = lightbox?.querySelector<HTMLImageElement | HTMLVideoElement>("img,video");
-      const image = preview ? matchImage(preview.currentSrc || preview.src) : undefined;
-      setActiveImageId(image?._id ?? "");
-      if (!lightbox) setBuyOpen(false);
-    };
-
-    syncLightbox();
-    let frame = 0;
-    const scheduleSync = () => {
-      if (frame) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = 0;
-        syncLightbox();
-      });
-    };
-    const observer = new MutationObserver(scheduleSync);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-    });
-    return () => {
-      observer.disconnect();
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, [enabled, images]);
+    window.addEventListener(GALLERY_STORE_PHOTO_EVENT, openPhotoStore);
+    return () => window.removeEventListener(GALLERY_STORE_PHOTO_EVENT, openPhotoStore);
+  }, [enabled]);
 
   if (!enabled) return null;
 
@@ -274,7 +185,10 @@ export function PublicGalleryStoreBridge({
               type="button"
               data-print-store-reference="true"
               className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap border border-black/10 px-3 text-xs font-bold uppercase tracking-[0.12em] text-black/70 transition-colors hover:text-black"
-              onClick={() => setStoreOpen(true)}
+              onClick={() => {
+                setActiveImageId("");
+                setStoreOpen(true);
+              }}
               aria-label="Print Store"
             >
               <Store className="size-5" />
@@ -310,14 +224,16 @@ export function PublicGalleryStoreBridge({
         <BuyPhotoDialog
           image={selectedImage}
           products={isVideo(selectedImage) ? (storeData?.products ?? []).filter((product) => product.type === "digital-download") : storeData?.products ?? []}
+          catalogMessage={catalogMessage}
           currency={storeData?.store?.currency ?? "EUR"}
           onOpenStore={() => {
             setBuyOpen(false);
             setStoreOpen(true);
           }}
-          onPickProduct={(product) => {
+          onPickProduct={(product, variantId) => {
             setBuyOpen(false);
             setActiveProduct(product);
+            setActiveVariantId(variantId);
           }}
           onClose={() => setBuyOpen(false)}
         />
@@ -326,13 +242,18 @@ export function PublicGalleryStoreBridge({
       {storeOpen && paidStoreEnabled && (
         <StoreOverlay
           data={storeData}
+          catalogMessage={catalogMessage}
           currency={storeData?.store?.currency ?? "EUR"}
           onClose={() => setStoreOpen(false)}
           onOpenProduct={(product) => {
             setStoreOpen(false);
             setActiveProduct(product);
+            setActiveVariantId(undefined);
           }}
-          onOpenCart={() => setCartOpen(true)}
+          onOpenCart={() => {
+            setStoreOpen(false);
+            setCartOpen(true);
+          }}
           cartCount={cartCount}
         />
       )}
@@ -344,6 +265,7 @@ export function PublicGalleryStoreBridge({
         currency={storeData?.store?.currency ?? "EUR"}
         allowBulkBuy={Boolean(storeData?.store?.allowBulkBuy)}
         initialImageId={activeImageId}
+        initialVariantId={activeVariantId}
         onClose={() => setActiveProduct(null)}
         onAdd={addItems}
       />
@@ -352,7 +274,7 @@ export function PublicGalleryStoreBridge({
         open={cartOpen}
         items={cart}
         data={storeData}
-        identifier={galary}
+        identifier={identifier}
         checkoutHref={checkoutHref}
         onClose={() => setCartOpen(false)}
         onChange={(itemId, patch) =>
@@ -365,7 +287,7 @@ export function PublicGalleryStoreBridge({
       {printRequestOpen && printRequestsEnabled && selectedImage && (
         <FreePrintRequestDialog
           image={selectedImage}
-          identifier={galary}
+          identifier={identifier}
           siteSlug={name}
           sizes={storeData?.store?.freePrintSizes}
           papers={storeData?.store?.freePrintPapers}
@@ -379,6 +301,7 @@ export function PublicGalleryStoreBridge({
 function BuyPhotoDialog({
   image,
   products,
+  catalogMessage,
   currency,
   onOpenStore,
   onPickProduct,
@@ -386,20 +309,20 @@ function BuyPhotoDialog({
 }: {
   image: GalleryImage;
   products: PublicStoreProduct[];
+  catalogMessage: string;
   currency: string;
   onOpenStore: () => void;
-  onPickProduct: (product: PublicStoreProduct) => void;
+  onPickProduct: (product: PublicStoreProduct, variantId?: string) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState(products.every((product) => product.type === "digital-download") ? "Digital Downloads" : "Prints");
-  const activeProducts = products
-    .filter((product) => product.active !== false && productCategory(product) === tab)
+  const [selectedCategory, setSelectedCategory] = useState("");
+  const availableProducts = products.filter((product) => product.active !== false);
+  const categories = categoryNames(availableProducts);
+  const tab = categories.includes(selectedCategory) ? selectedCategory : categories[0];
+  const activeProducts = availableProducts
+    .filter((product) => productCategory(product) === tab)
     .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));
-  const mainPrint = products.find(
-    (product) => product.active !== false && product.slug === "print",
-  ) ?? activeProducts[0];
-  const categories = ["Prints", "Wall Art", "Digital Downloads", ...new Set(products.map(productCategory))]
-    .filter((category, index, list) => list.indexOf(category) === index && products.some((product) => productCategory(product) === category));
+  const mainPrint = activeProducts.find((product) => product.slug === "print") ?? activeProducts[0];
 
   return (
     <div className="fixed inset-0 z-[120] bg-black/55 p-0 md:p-4" role="dialog" aria-modal="true">
@@ -441,7 +364,7 @@ function BuyPhotoDialog({
                       ? "border-black font-semibold text-black"
                       : "border-transparent text-[#888]"
                   }`}
-                  onClick={() => setTab(category)}
+                  onClick={() => setSelectedCategory(category)}
                 >
                   {category}
                 </button>
@@ -455,7 +378,7 @@ function BuyPhotoDialog({
                     <button
                       key={variant.id}
                       type="button"
-                      onClick={() => onPickProduct(mainPrint)}
+                      onClick={() => onPickProduct(mainPrint, variant.id)}
                       className="flex min-h-11 items-center justify-between gap-5 py-3 text-sm"
                     >
                       <span>{variant.label}</span>
@@ -475,7 +398,7 @@ function BuyPhotoDialog({
 
             {!activeProducts.length && (
               <p className="py-16 text-center text-sm text-[#777]">
-                No products are available in this category.
+                {catalogMessage || "No products are available for this photo."}
               </p>
             )}
           </div>
@@ -498,6 +421,7 @@ function ProductChoiceGrid({
     <div className="mt-5 grid gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3">
       {products.map((product) => {
         const preview = product.previewImages?.[0] || product.images?.[0];
+        const description = stripHtml(product.description);
         return (
           <button
             key={product._id}
@@ -516,6 +440,7 @@ function ProductChoiceGrid({
               )}
             </div>
             <p className="mt-3 text-sm font-medium">{product.name}</p>
+            {description && <p className="mt-1 break-words text-sm text-[#666]">{description}</p>}
             <p className="mt-1 text-sm text-[#888]">
               From {formatMoney(displayPrice(product), currency)}
             </p>
@@ -528,13 +453,15 @@ function ProductChoiceGrid({
 
 function StoreOverlay({
   data,
+  catalogMessage,
   currency,
   cartCount,
   onClose,
   onOpenProduct,
   onOpenCart,
 }: {
-  data: PublicStoreData | null;
+  data?: PublicStoreData | null;
+  catalogMessage: string;
   currency: string;
   cartCount: number;
   onClose: () => void;
@@ -560,12 +487,12 @@ function StoreOverlay({
           </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto p-5 md:p-8">
-          <PublicStoreCatalog
+          {catalogMessage ? <p className="py-16 text-center text-sm text-[#777]">{catalogMessage}</p> : <PublicStoreCatalog
             products={products}
             currency={currency}
             enabled={data?.store?.enabled !== false}
             onOpen={onOpenProduct}
-          />
+          />}
         </div>
       </div>
     </div>

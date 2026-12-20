@@ -14,7 +14,10 @@ function fixture() {
   const collections = { countDocuments: jest.fn().mockResolvedValue(2), updateMany: jest.fn().mockResolvedValue({ matchedCount: 2 }), exists: jest.fn().mockResolvedValue(null), find: jest.fn() };
   const sheets = { exists: jest.fn().mockResolvedValue(true), updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }), updateMany: jest.fn().mockResolvedValue({}), find: jest.fn(), create: jest.fn(async row => ({ toObject: () => row, _id: sheetId })), findOne: jest.fn() };
   const users = { findById: jest.fn().mockReturnValue(chain({ planFeatures: { store: true, multipleGalleryStores: true } })) };
-  const products = { insertMany: jest.fn() };
+  const products = {
+    insertMany: jest.fn(),
+    create: jest.fn(async row => ({ toObject: () => row })),
+  };
   const defaults = { listActiveData: jest.fn().mockResolvedValue([]) };
   const service = new StoreService(sheets as any, products as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, collections as any, users as any, defaults as any);
   return { service, collections, sheets, users, products };
@@ -71,5 +74,26 @@ describe('price sheet gallery assignment', () => {
     await expect(service.updatePriceSheet(owner, sheetId, { coverImage: '/assets/cover.png' })).resolves.toEqual({ coverImage: '/assets/cover.png' });
     await expect(service.updatePriceSheet(owner, sheetId, { coverImage: '' })).resolves.toEqual({ coverImage: '' });
     await expect(service.updatePriceSheet(owner, sheetId, { coverImage: 'javascript:alert(1)' })).rejects.toThrow('Invalid cover image');
+  });
+
+  it('stores names, descriptions and custom categories on multiple products in one sheet', async () => {
+    const { service } = fixture();
+    const inputs = {
+      name: 'Photo Keepsake',
+      category: ' Keepsakes ',
+      description: '<p>Handmade keepsake using your selected photo.</p>',
+      price: 25,
+      type: 'self-fulfilled' as const,
+    };
+    const first = await service.createProduct(owner, sheetId, inputs);
+    const second = await service.createProduct(owner, sheetId, inputs);
+    expect(first).toMatchObject({
+      priceSheetId: sheetId,
+      name: inputs.name,
+      category: 'Keepsakes',
+      description: inputs.description,
+    });
+    expect(first.slug).toMatch(/^product-[a-f\d]{24}$/);
+    expect(second.slug).not.toBe(first.slug);
   });
 });

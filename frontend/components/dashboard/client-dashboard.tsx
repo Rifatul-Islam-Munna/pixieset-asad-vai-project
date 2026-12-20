@@ -303,7 +303,8 @@ import { MarketingContactsGrid } from "@/components/dashboard/marketing-contacts
 import { MarketingScheduleDialog } from "@/components/dashboard/marketing-schedule-dialog";
 import { useCollectionStoreAdmin } from "@/api-hooks/use-collection-store-admin";
 import { useHomepageSettings } from "@/api-hooks/use-homepage";
-import { publicCollectionUrl } from "@/lib/public-site-url";
+import { collectionShareSiteSlug, publicCollectionUrl } from "@/lib/public-site-url";
+import { stripHtml } from "@/lib/public-store";
 import {
   buildGalleryEmailHtml,
   canInlineEmailAsset,
@@ -10611,7 +10612,7 @@ function StorePricingPanel() {
       groups[key] = [...(groups[key] ?? []), product];
       return groups;
     },
-    {},
+    Object.create(null),
   );
   const orderedGroups = [
     ...["Prints", "Wall Art", "Packages", "Digital Downloads"].filter(
@@ -11077,7 +11078,7 @@ function StorePriceSheetDetail({ priceSheetId }: { priceSheetId: string }) {
       groups[key] = [...(groups[key] ?? []), product];
       return groups;
     },
-    {},
+    Object.create(null),
   );
 
   const saveSettings = () => {
@@ -11334,10 +11335,12 @@ function StoreProductRouteEditor({
               { productId: editingProduct._id, payload },
               {
                 onSuccess: () => router.push(listPath),
+                onError: (error) => toast.error(error.message),
               },
             )
           : createProduct.mutate(payload, {
               onSuccess: () => router.push(listPath),
+              onError: (error) => toast.error(error.message),
             })
       }
       onHide={
@@ -11418,6 +11421,7 @@ function ProductTile({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const description = stripHtml(product.description);
   return (
     <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
       <div className="relative flex aspect-square items-center justify-center bg-[#f3f3f3]">
@@ -11447,7 +11451,10 @@ function ProductTile({
         onClick={onEdit}
       >
         <div className="min-w-0">
-          <p className="truncate text-sm font-semibold">{product.name}</p>
+          <p className="break-words text-sm font-semibold">{product.name}</p>
+          <p className="mt-1 break-words text-xs leading-5 text-[#666]">
+            {description || "No description added"}
+          </p>
           <p className="mt-1 text-sm text-[#777]">
             From {money(productDisplayPrice(product), currency)}
           </p>
@@ -11475,9 +11482,11 @@ function productDisplayPrice(product: StoreProductRecord) {
 function RichTextEditor({
   value,
   onChange,
+  labelledBy,
 }: {
   value: string;
   onChange: (value: string) => void;
+  labelledBy?: string;
 }) {
   const editor = useEditor({
     extensions: [
@@ -11486,6 +11495,8 @@ function RichTextEditor({
         blockquote: false,
         codeBlock: false,
         horizontalRule: false,
+        link: false,
+        underline: false,
       }),
       UnderlineExtension,
       LinkExtension.configure({
@@ -11500,6 +11511,7 @@ function RichTextEditor({
       attributes: {
         class:
           "min-h-36 px-4 py-3 text-sm leading-6 outline-none [&_a]:text-[#6337d8] [&_a]:underline [&_p]:mb-2",
+        ...(labelledBy ? { role: "textbox", "aria-multiline": "true", "aria-labelledby": labelledBy } : {}),
       },
     },
     onUpdate: ({ editor: currentEditor }) => {
@@ -11655,6 +11667,8 @@ function buildProductVariants(
   });
 }
 
+const productCategoryOptions = ["Prints", "Packages", "Digital", "Wall Art", "Cards", "Albums & Books", "Gifts"];
+
 function ProductEditorDialog({
   open,
   type,
@@ -11682,6 +11696,7 @@ function ProductEditorDialog({
     price: "",
     extraShipping: "0",
     category: "Prints",
+    customCategory: "",
     images: [] as string[],
     downloadType: "single-photo" as "single-photo" | "all-photos",
     downloadSize: "High Resolution Original (Full res)",
@@ -11700,18 +11715,16 @@ function ProductEditorDialog({
   useEffect(() => {
     if (!open) return;
     if (product) {
+      const category = product.category || (type === "digital-download"
+        ? "Digital Downloads" : type === "package" ? "Packages" : "Prints");
+      const custom = type === "self-fulfilled" && !productCategoryOptions.includes(category);
       setForm({
         name: product.name ?? "",
         description: product.description ?? "",
         price: String(product.price ?? 0),
         extraShipping: String(product.extraShipping ?? 0),
-        category:
-          product.category ??
-          (type === "digital-download"
-            ? "Digital Downloads"
-            : type === "package"
-              ? "Packages"
-              : "Prints"),
+        category: custom ? "Other" : category,
+        customCategory: custom && category !== "Other" ? category : "",
         images: product.images ?? [],
         downloadType: product.downloadType ?? "single-photo",
         downloadSize:
@@ -11747,6 +11760,7 @@ function ProductEditorDialog({
           : type === "package"
             ? "Packages"
             : "Prints",
+      customCategory: "",
       images: [],
       downloadType: "single-photo",
       downloadSize: "High Resolution Original (Full res)",
@@ -11778,16 +11792,21 @@ function ProductEditorDialog({
     }));
   }, [form.options, form.price, open, type]);
 
+  const usesCustomCategory = type === "self-fulfilled" && form.category === "Other";
+  const category = usesCustomCategory
+    ? form.customCategory.trim() || (product?.category === "Other" ? "Other" : "")
+    : form.category;
+  const canSave = Boolean(form.name.trim() && category);
   const save = () => {
     const name = form.name.trim();
-    if (!name) return;
+    if (!canSave) return;
     onSave({
       type,
       name,
-      description: form.description,
+      description: stripHtml(form.description) ? form.description.trim() : "",
       price: Number(form.price) || 0,
       extraShipping: Number(form.extraShipping) || 0,
-      category: form.category,
+      category,
       images: form.images,
       downloadType: type === "digital-download" ? form.downloadType : undefined,
       downloadSize: type === "digital-download" ? form.downloadSize : undefined,
@@ -11962,8 +11981,9 @@ function ProductEditorDialog({
           </Field>
 
           <Field>
-            <FieldLabel className="font-bold">Name</FieldLabel>
+            <FieldLabel htmlFor="store-product-name" className="font-bold">Product Name</FieldLabel>
             <Input
+              id="store-product-name"
               value={form.name}
               onChange={(event) =>
                 setForm((current) => ({ ...current, name: event.target.value }))
@@ -11974,13 +11994,15 @@ function ProductEditorDialog({
           </Field>
 
           <Field>
-            <FieldLabel className="font-bold">Description</FieldLabel>
+            <FieldLabel id="store-product-description-label" className="font-bold">Product Description</FieldLabel>
             <RichTextEditor
               value={form.description}
+              labelledBy="store-product-description-label"
               onChange={(description) =>
                 setForm((current) => ({ ...current, description }))
               }
             />
+            <p className="text-xs text-[#666]">Describe what buyers receive. This appears in the gallery store.</p>
           </Field>
 
           <div className="grid gap-5 sm:grid-cols-2">
@@ -11990,12 +12012,20 @@ function ProductEditorDialog({
               </FieldLabel>
               <Input
                 value={form.price}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    price: event.target.value,
-                  }))
-                }
+                onChange={(event) => {
+                  const price = event.target.value;
+                  setForm((current) => {
+                    const previousPrice = Number(current.price) || 0;
+                    const nextPrice = Number(price) || 0;
+                    return {
+                      ...current,
+                      price,
+                      variants: current.variants.map((variant) =>
+                        variant.price === previousPrice ? { ...variant, price: nextPrice } : variant,
+                      ),
+                    };
+                  });
+                }}
                 placeholder="e.g. 0.00"
                 className="h-12 rounded-none"
               />
@@ -12050,8 +12080,9 @@ function ProductEditorDialog({
 
           {type === "self-fulfilled" && (
             <Field>
-              <FieldLabel className="font-bold">Category</FieldLabel>
+              <FieldLabel htmlFor="store-product-category" className="font-bold">Category</FieldLabel>
               <select
+                id="store-product-category"
                 value={form.category}
                 onChange={(event) =>
                   setForm((current) => ({
@@ -12061,15 +12092,22 @@ function ProductEditorDialog({
                 }
                 className="h-12 w-full border bg-white px-3 text-sm outline-none"
               >
-                <option>Prints</option>
-                <option>Packages</option>
-                <option>Digital</option>
-                <option>Wall Art</option>
-                <option>Cards</option>
-                <option>Albums & Books</option>
-                <option>Gifts</option>
+                {productCategoryOptions.map((option) => <option key={option}>{option}</option>)}
                 <option>Other</option>
               </select>
+              {usesCustomCategory && (
+                <Field>
+                  <FieldLabel htmlFor="store-product-custom-category" className="font-bold">Custom Category Name</FieldLabel>
+                  <Input
+                    id="store-product-custom-category"
+                    className="h-12 rounded-none"
+                    maxLength={100}
+                    placeholder="e.g. Keepsakes"
+                    value={form.customCategory}
+                    onChange={(event) => setForm((current) => ({ ...current, customCategory: event.target.value }))}
+                  />
+                </Field>
+              )}
             </Field>
           )}
 
@@ -12407,7 +12445,7 @@ function ProductEditorDialog({
           </Button>
           <Button
             className="rounded-none bg-[#6337d8] text-white"
-            disabled={pending || !form.name.trim()}
+            disabled={pending || !canSave}
             onClick={save}
           >
             {pending ? "Saving..." : "Save"}
@@ -12608,8 +12646,8 @@ function CollectionsPanel({ section }: { section: DashboardSection }) {
       toast.error("Publish this gallery before sharing it.");
       return;
     }
-    const siteSlug = homepage.data?.data?.slug;
-    if (!siteSlug) return toast.error("Homepage address is still loading.");
+    const siteSlug = collectionShareSiteSlug(homepage.data?.data, collection.homepageSiteIds);
+    if (!siteSlug) return toast.error("No public subdomain is available for this gallery.");
     const url = publicCollectionUrl(
       siteSlug,
       collection.slug ?? collection._id,
@@ -14065,11 +14103,12 @@ function CollectionDetailView({
       watermark.name === uploadWatermarkId,
   );
   const collectionSlug = collection?.slug ?? collectionId;
-  const homepageSlug = homepageQuery.data?.data?.slug;
-  const publicLink = homepageSlug
+  const homepageSlug = collectionShareSiteSlug(homepageQuery.data?.data, collection?.homepageSiteIds);
+  const publicLink = collection && homepageSlug && pageOrigin
     ? publicCollectionUrl(homepageSlug, collectionSlug, pageOrigin)
-    : `${pageOrigin}/collection/${encodeURIComponent(collection?.name ?? collectionId)}/${encodeURIComponent(collectionSlug)}`;
-  const ownerPreviewLink = `${pageOrigin}/collection/${encodeURIComponent(homepageSlug ?? collection?.name ?? collectionId)}/${encodeURIComponent(collectionSlug)}?preview=${encodeURIComponent(collectionId)}`;
+    : "";
+  const previewSite = homepageSlug || homepageQuery.data?.data?.slug || collection?.name || collectionId;
+  const ownerPreviewLink = `${pageOrigin}/collection/${encodeURIComponent(previewSite)}/${encodeURIComponent(collectionSlug)}?preview=${encodeURIComponent(collectionId)}`;
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(publicLink)}`;
   const selectedTargetCollection = collections.find(
     (item) => item._id === imageTargetCollectionId,
@@ -14080,7 +14119,7 @@ function CollectionDetailView({
       : selectedTargetCollection?.sets?.length
         ? selectedTargetCollection.sets
         : [{ id: "highlights", name: "Featured" }];
-  const imageQuickShareLink = activeImage
+  const imageQuickShareLink = activeImage && publicLink
     ? `${publicLink}?photo=${encodeURIComponent(activeImage._id)}&download=${imageShareAllowDownload ? "1" : "0"}`
     : publicLink;
   const imageWatermarkFor = (image: CollectionImageRecord) => {
@@ -14177,6 +14216,7 @@ function CollectionDetailView({
     );
   };
   const copyImageQuickShare = async () => {
+    if (!imageQuickShareLink) return toast.error("No public subdomain is available for this gallery.");
     await navigator.clipboard.writeText(imageQuickShareLink);
     toast.success("Quick share link copied");
     setImageShareOpen(false);
@@ -14407,7 +14447,7 @@ function CollectionDetailView({
       },
       download: form.download,
       favorite: form.favorite,
-      store: form.store,
+      store: { ...collection.settings?.store, ...form.store },
       preferences: form.preferences,
       access: collection.settings?.access,
     };
@@ -14665,9 +14705,15 @@ function CollectionDetailView({
     }, 0);
   };
   const copyPublicLink = async () => {
-    await navigator.clipboard.writeText(publicLink);
-    setLinkCopied(true);
-    window.setTimeout(() => setLinkCopied(false), 1600);
+    if (!publicLink) return toast.error("No public subdomain is available for this gallery.");
+    try {
+      await navigator.clipboard.writeText(publicLink);
+      toast.success("Direct link copied");
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 1600);
+    } catch {
+      toast.error("Could not copy the gallery link");
+    }
   };
   const cleanTemplateText = (value?: string) =>
     String(value ?? "")
@@ -14702,6 +14748,7 @@ function CollectionDetailView({
     router.push(`/dashboard/${section}/collections/${collectionId}/share`);
   };
   const sendShareEmail = async () => {
+    if (!publicLink) return toast.error("No public subdomain is available for this gallery.");
     const recipients = shareRecipient
       .split(/[;,\n]/)
       .map((email) => email.trim())
@@ -15710,11 +15757,7 @@ function CollectionDetailView({
             <DropdownMenuContent align="end" className="w-60 rounded-none p-2">
               <DropdownMenuItem
                 className="h-11 rounded-none"
-                onSelect={() =>
-                  void copyPublicLink().then(() =>
-                    toast.success("Direct link copied"),
-                  )
-                }
+                onSelect={() => void copyPublicLink()}
               >
                 <Link2 className="size-4" />
                 Get direct link
@@ -15812,17 +15855,14 @@ function CollectionDetailView({
               </DropdownMenuItem>
               <DropdownMenuItem
                 className="h-11 rounded-none"
-                onSelect={() =>
-                  void copyPublicLink().then(() =>
-                    toast.success("Direct link copied"),
-                  )
-                }
+                onSelect={() => void copyPublicLink()}
               >
                 <Link2 className="size-4" />
                 Get direct link
               </DropdownMenuItem>
               <DropdownMenuItem
                 className="h-11 rounded-none"
+                disabled={!publicLink}
                 onSelect={() => setQrOpen(true)}
               >
                 <QrCode className="size-4" />
@@ -15850,11 +15890,7 @@ function CollectionDetailView({
               <div className="flex items-center gap-8 text-sm font-medium">
                 <button
                   type="button"
-                  onClick={() =>
-                    void copyPublicLink().then(() =>
-                      toast.success("Direct link copied"),
-                    )
-                  }
+                  onClick={() => void copyPublicLink()}
                 >
                   Get direct link
                 </button>
@@ -18566,6 +18602,8 @@ function CollectionDetailView({
                       store: {
                         ...value.store,
                         storeStatus: patch.enabled ?? value.store.storeStatus,
+                        ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
+                        ...(patch.priceSheetId === undefined ? {} : { priceSheetId: patch.priceSheetId }),
                         priceSheet:
                           patch.priceSheetId ?? value.store.priceSheet,
                         productPreview:

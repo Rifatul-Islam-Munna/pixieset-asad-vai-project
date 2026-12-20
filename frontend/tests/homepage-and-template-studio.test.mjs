@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { suggestHomepageSubdomain, homepageSubdomainError, homepagePinError, homepagePinForCreate } from "../lib/homepage-subdomain.ts";
 import { resolveTemplateStudioName } from "../lib/template-studio-name.ts";
+import { collectionShareSiteSlug, publicCollectionUrl } from "../lib/public-site-url.ts";
 
 test("new site names generate valid host labels", () => {
   assert.equal(suggestHomepageSubdomain(" Wedding Photography! "), "wedding-photography");
@@ -33,4 +34,36 @@ test("PIN protection off omits the PIN; on requires a valid PIN including leadin
   assert.equal(homepagePinError(true, "012345"), "");
   assert.equal(homepagePinForCreate(true, "012345"), "012345");
   assert.equal(homepagePinForCreate(true, "12345678"), "12345678");
+});
+
+function setPublicRoot(context, value) {
+  const previous = process.env.NEXT_PUBLIC_ROOT_DOMAIN;
+  process.env.NEXT_PUBLIC_ROOT_DOMAIN = value;
+  context.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_ROOT_DOMAIN;
+    else process.env.NEXT_PUBLIC_ROOT_DOMAIN = previous;
+  });
+}
+
+test("gallery links use the assigned enabled website and keep the main site for older galleries", (context) => {
+  setPublicRoot(context, "https://gallerista.app");
+  const homepage = {
+    enabled: true,
+    slug: "main-studio",
+    sites: [
+      { id: "paused", slug: "paused", enabled: false },
+      { id: "weddings", slug: "wedding-studio", enabled: true },
+    ],
+  };
+  const site = collectionShareSiteSlug(homepage, ["paused", "weddings"]);
+  assert.equal(publicCollectionUrl(site, "spring-wedding", "https://gallerista.app"), "https://wedding-studio.gallerista.app/spring-wedding");
+  assert.equal(collectionShareSiteSlug(homepage), "main-studio");
+  assert.equal(collectionShareSiteSlug(homepage, ["main", "weddings"]), "main-studio");
+  assert.equal(collectionShareSiteSlug(homepage, ["paused", "removed"]), "");
+});
+
+test("deployed gallery links use the Gallerista hostname when only the server knows the routing root", (context) => {
+  setPublicRoot(context, "http://localhost:3000");
+  assert.equal(publicCollectionUrl("studio", "portraits", "https://app.gallerista.app"), "https://studio.gallerista.app/portraits");
+  assert.equal(publicCollectionUrl("studio", "portraits", "http://localhost:3000"), "http://localhost:3000/collection/studio/portraits");
 });

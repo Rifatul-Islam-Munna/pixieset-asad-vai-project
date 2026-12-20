@@ -26,6 +26,7 @@ import { resolveCoverSmallTitle } from "@/lib/cover-small-title";
 import type { BrandSettings } from "@/lib/home-cms";
 import { cn } from "@/lib/utils";
 import { imageDisplayName } from "@/lib/image-display-name";
+import { GALLERY_STORE_PHOTO_EVENT, type GalleryStorePhotoSelection } from "@/lib/public-store";
 import {
   ImageWatermarkOverlay,
   type ImageWatermark,
@@ -1633,6 +1634,11 @@ export function PublicGallery({
     </div>
   ));
 
+  const openPhotoStore = (image: PublicImage, action: GalleryStorePhotoSelection["action"]) => {
+    window.dispatchEvent(new CustomEvent<GalleryStorePhotoSelection>(GALLERY_STORE_PHOTO_EVENT, {
+      detail: { action, image: { ...image, originalName: displayFilename(image) } },
+    }));
+  };
   const photoOptions = (photo: PublicImage, index = 0) => (
     <DropdownMenu key={photo._id}>
       <DropdownMenuTrigger asChild>
@@ -1680,24 +1686,13 @@ export function PublicGallery({
           <DropdownMenuSeparator />
         )}
         {showBuyPhotoButton && isPersistedImageId(photo._id) && (
-          <DropdownMenuItem
-            data-buy-photo-open={photo._id}
-            data-buy-photo-url={photo.url}
-            data-buy-photo-thumbnail={photo.thumbnailUrl}
-            data-buy-photo-name={displayFilename(photo)}
-            data-buy-photo-media-type={photo.mediaType}
-          >
+          <DropdownMenuItem onSelect={() => openPhotoStore(photo, "buy")}>
             <ShoppingBag className="size-4" />
             Print order
           </DropdownMenuItem>
         )}
         {showPrintRequestButton && !isVideo(photo) && isPersistedImageId(photo._id) && (
-          <DropdownMenuItem
-            data-print-request-open={photo._id}
-            data-print-request-url={photo.url}
-            data-print-request-thumbnail={photo.thumbnailUrl}
-            data-print-request-name={displayFilename(photo)}
-          >
+          <DropdownMenuItem onSelect={() => openPhotoStore(photo, "request")}>
             <Printer className="size-4" />
             Request print
           </DropdownMenuItem>
@@ -1868,7 +1863,7 @@ export function PublicGallery({
             ))}
           </div>
           <div className="public-gallery-actions -mx-1 flex min-w-0 flex-wrap items-center justify-start gap-1 px-1 pb-1 sm:gap-2 md:mx-0 md:flex-nowrap md:justify-end md:px-0 md:pb-0">
-            {storeStatus && <span data-print-store-nav-host="true" />}
+            {storeStatus && <div data-print-store-nav-host="true" />}
             <span data-public-store-cart-host="true" />
             <button className={cn("inline-flex h-10 shrink-0 items-center justify-center border-l border-black/10 text-black/70 transition hover:text-[#6337d8]", navigationWithText ? "gap-2 px-3 text-xs font-semibold" : "w-10")} onClick={() => { setFavoritesPanelOpen((value) => !value); }} type="button" title="My Starred" aria-label="My Starred">
               <Star className={cn("size-5", favoritesPanelOpen && "fill-current text-amber-500")} />

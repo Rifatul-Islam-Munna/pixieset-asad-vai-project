@@ -28,6 +28,7 @@ export function PublicStoreProductBuilder({
   currency,
   allowBulkBuy,
   initialImageId,
+  initialVariantId,
   onClose,
   onAdd,
 }: {
@@ -37,6 +38,7 @@ export function PublicStoreProductBuilder({
   currency: string;
   allowBulkBuy: boolean;
   initialImageId?: string;
+  initialVariantId?: string;
   onClose: () => void;
   onAdd: (items: PublicStoreCartItem[]) => void;
 }) {
@@ -53,7 +55,7 @@ export function PublicStoreProductBuilder({
 
   useEffect(() => {
     if (!open || !product) return;
-    const initialVariant = defaultVariant(product);
+    const initialVariant = variants.find((variant) => variant.id === initialVariantId) ?? defaultVariant(product);
     setStep("product");
     setVariantId(initialVariant?.id ?? "");
     setQuantity(1);
@@ -62,7 +64,7 @@ export function PublicStoreProductBuilder({
     setActiveCropImageId(initialImageId ?? "");
     setCrop(defaultCrop(aspectLabel(initialVariant?.label)));
     setCropsByImageId({});
-  }, [initialImageId, open, product]);
+  }, [initialImageId, initialVariantId, open, product, variants]);
 
   if (!open || !product) return null;
 

@@ -62,7 +62,7 @@ export function PriceSheetGalleryDialog({ sheet, onClose }: { sheet: StorePriceS
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Record<string, PriceSheetGallery>>({});
-  const [activateStore, setActivateStore] = useState(false);
+  const [activateStore, setActivateStore] = useState(true);
   const storeAccess = usePlanFeatureAccess("store");
   const multiAccess = usePlanFeatureAccess("multipleGalleryStores");
   const assignment = useAssignPriceSheet();
@@ -76,14 +76,19 @@ export function PriceSheetGalleryDialog({ sheet, onClose }: { sheet: StorePriceS
   const allPageSelected = items.length > 0 && items.every(item => selected[item._id]);
   const replacementCount = selectedRows.filter(row => row.currentSheetId && row.currentSheetId !== sheet._id).length;
   const canActivate = !storeAccess.locked && !storeAccess.loading && (selectedRows.length <= 1 || (!multiAccess.locked && !multiAccess.loading));
+  const turnOnSales = canActivate && activateStore;
   const toggle = (item: PriceSheetGallery) => setSelected(current => { const next = { ...current }; if (next[item._id]) delete next[item._id]; else if (Object.keys(next).length < 1000) next[item._id] = item; return next; });
   const togglePage = () => setSelected(current => { const next = { ...current }; for (const row of items) { if (allPageSelected) delete next[row._id]; else if (Object.keys(next).length < 1000) next[row._id] = row; } return next; });
   const apply = async () => {
-    if (!selectedRows.length || assignment.isPending || (activateStore && !canActivate)) return;
+    if (!selectedRows.length || assignment.isPending || storeAccess.loading) return;
     try {
-      const response = await assignment.mutateAsync({ sheetId: sheet._id, collectionIds: Object.keys(selected), activateStore });
+      const response = await assignment.mutateAsync({ sheetId: sheet._id, collectionIds: Object.keys(selected), activateStore: turnOnSales });
       if (!response?.data) throw new Error("Assignment could not be confirmed");
-      toast.success("Price sheet applied to " + response.data.assigned + (response.data.assigned === 1 ? " gallery" : " galleries"));
+      toast.success("Price sheet applied to " + response.data.assigned + (response.data.assigned === 1 ? " gallery" : " galleries"), {
+        description: !turnOnSales && selectedRows.some(row => !row.storeEnabled)
+          ? "Galleries with paid sales turned off won’t show these products until their store is enabled."
+          : undefined,
+      });
       onClose();
     } catch (error) { toast.error(error instanceof Error ? error.message : "Could not apply price sheet"); }
   };
@@ -105,9 +110,9 @@ export function PriceSheetGalleryDialog({ sheet, onClose }: { sheet: StorePriceS
         </button>)}
       </div>
       <div className="flex items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground"><span>{result?.total ?? 0} galleries ? Page {actualPage} of {totalPages}</span><div className="flex gap-2"><Button type="button" variant="outline" size="sm" disabled={busy || query.isFetching || actualPage <= 1} onClick={() => setPage(actualPage - 1)}><ChevronLeft className="size-4" />Previous</Button><Button type="button" variant="outline" size="sm" disabled={busy || query.isFetching || actualPage >= totalPages} onClick={() => setPage(actualPage + 1)}>Next<ChevronRight className="size-4" /></Button></div></div>
-      <label className="flex items-start gap-2 rounded-lg border bg-[#fafafa] p-3 text-sm"><input type="checkbox" className="mt-1 size-4 accent-[#6337d8]" checked={activateStore} disabled={busy || (!activateStore && !canActivate)} onChange={e => setActivateStore(e.target.checked)} /><span><span className="block font-semibold">Also turn on paid sales in selected galleries</span><span className="mt-1 block text-xs text-muted-foreground">Leave off to assign pricing only and preserve each gallery&apos;s current store status.</span>{!canActivate && <span className="mt-1 block text-xs text-amber-700">Your plan may limit how many gallery stores can be active.</span>}</span></label>
+      <label className="flex items-start gap-2 rounded-lg border bg-[#fafafa] p-3 text-sm"><input type="checkbox" className="mt-1 size-4 accent-[#6337d8]" checked={turnOnSales} disabled={busy || !canActivate} onChange={e => setActivateStore(e.target.checked)} /><span><span className="block font-semibold">Turn on paid sales in selected galleries</span><span className="mt-1 block text-xs text-muted-foreground">Turn this off to assign the sheet without changing which galleries sell products.</span>{!canActivate && <span className="mt-1 block text-xs text-amber-700">Your plan may limit how many gallery stores can be active.</span>}</span></label>
       {replacementCount > 0 && <p className="text-xs text-amber-800">{replacementCount} selected {replacementCount === 1 ? "gallery uses" : "galleries use"} a different price sheet. Applying will replace that assignment only.</p>}
-      <DialogFooter><Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button className="bg-[#6337d8] text-white hover:bg-[#542bc2]" disabled={busy || !selectedRows.length || (activateStore && !canActivate)} onClick={() => void apply()}>{busy && <Loader2 className="size-4 animate-spin" />}Apply to {selectedRows.length} {selectedRows.length === 1 ? "gallery" : "galleries"}</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button className="bg-[#6337d8] text-white hover:bg-[#542bc2]" disabled={busy || !selectedRows.length || storeAccess.loading} onClick={() => void apply()}>{busy && <Loader2 className="size-4 animate-spin" />}Apply to {selectedRows.length} {selectedRows.length === 1 ? "gallery" : "galleries"}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

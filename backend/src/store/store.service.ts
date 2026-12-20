@@ -619,17 +619,20 @@ export class StoreService {
     await this.assertPriceSheet(userId, priceSheetId);
     if (!dto.name?.trim()) throw new BadRequestException('Product name is required');
 
+    const productId = new Types.ObjectId();
     const product = await this.productModel.create({
+      _id: productId,
       userId,
       priceSheetId,
       ...dto,
+      slug: `product-${productId}`,
       name: dto.name.trim(),
       description: dto.description ?? '',
       price: dto.price ?? 0,
       extraShipping: dto.extraShipping ?? 0,
       category: dto.type === 'digital-download'
         ? 'Digital Downloads'
-        : dto.type === 'package' ? 'Packages' : dto.category ?? 'Prints',
+        : dto.type === 'package' ? 'Packages' : dto.category?.trim() || 'Prints',
       images: dto.images ?? [],
       downloadType: dto.type === 'digital-download' ? dto.downloadType ?? 'single-photo' : undefined,
       downloadSize: dto.type === 'digital-download' ? dto.downloadSize ?? 'High Resolution Original (Full res)' : undefined,
@@ -652,13 +655,16 @@ export class StoreService {
     await this.assertPriceSheet(userId, priceSheetId);
     const product = await this.productModel.findOne({ _id: productId, userId, priceSheetId });
     if (!product) throw new NotFoundException('Product not found');
+    if (dto.name !== undefined && !dto.name?.trim()) throw new BadRequestException('Product name is required');
     Object.assign(product, dto);
     if (dto.name !== undefined) product.name = dto.name.trim();
+    if (!product.slug) product.slug = `product-${product._id}`;
     if (dto.type === 'digital-download' && !product.downloadSize) {
       product.downloadSize = 'High Resolution Original (Full res)';
     }
     if (dto.type === 'digital-download') product.category = 'Digital Downloads';
     if (dto.type === 'package') product.category = 'Packages';
+    if (product.type === 'self-fulfilled' && dto.category !== undefined) product.category = dto.category?.trim() || 'Prints';
     await product.save();
     return product.toObject();
   }
