@@ -5,10 +5,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChevronRight, ShoppingBag, Sparkles } from "lucide-react";
 import { StoreCartPanel } from "./store-cart-panel";
+import { PublicStoreProductBuilder } from "./public-store-product-builder";
+import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
+import { toast } from "sonner";
 import { PublicStoreCatalog, StoreMegaMenu, categoryNames } from "./public-store-catalog";
 import {
   storeCartKey,
   reconcileStoreCart,
+  mergeStoreCart,
+  readyDigitalCartItem,
+  saveStoreCart,
+  visibleVariants,
+  type PublicStoreProduct,
   type PublicStoreCartItem,
   type PublicStoreData,
 } from "@/lib/public-store";
@@ -17,10 +25,14 @@ export function PublicStore({
   data,
   identifier,
   backHref,
+  siteSlug,
+  gallerySlug,
 }: {
   data?: PublicStoreData | null;
   identifier: string;
   backHref: string;
+  siteSlug: string;
+  gallerySlug: string;
 }) {
   const router = useRouter();
   const products = useMemo(
@@ -32,12 +44,14 @@ export function PublicStore({
   const categories = useMemo(() => categoryNames(products), [products]);
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [digitalProduct, setDigitalProduct] = useState<PublicStoreProduct | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [hydratedKey, setHydratedKey] = useState("");
   const currency = data?.store?.currency ?? "EUR";
   const cartStorageKey = storeCartKey(data?.collection?._id ?? identifier);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const collectionSets = data?.collection?.sets ?? [];
+  const photoPage = useStoreGalleryImages(identifier, siteSlug, gallerySlug, Boolean(digitalProduct && digitalProduct.requiresPhoto !== false && !digitalProduct.noImageRequired));
 
   useEffect(() => {
     try {
@@ -57,6 +71,34 @@ export function PublicStore({
 
   const updateCartItem = (itemId: string, patch: Partial<PublicStoreCartItem>) => {
     setCart((items) => items.map((item) => item.id === itemId ? { ...item, ...patch } : item));
+  };
+
+  const checkoutDigital = (incoming: PublicStoreCartItem[]) => {
+    if (!data?.store?.enabled || hydratedKey !== cartStorageKey) return false;
+    const next = mergeStoreCart(reconcileStoreCart(cart, products), incoming);
+    if (!saveStoreCart(cartStorageKey, next)) {
+      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+      return false;
+    }
+    setCart(next);
+    incoming.forEach((item) => {
+      void fetch("/api/public-print-store/" + encodeURIComponent(identifier) + "/activity?siteSlug=" + encodeURIComponent(siteSlug), {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "add_to_cart", metadata: { productId: item.product._id, productName: item.product.name, imageId: item.image?._id, source: "public-store", amount: Number(item.variant?.price ?? item.product.price ?? 0) * item.quantity, currency } }),
+      }).catch(() => null);
+    });
+    router.push(backHref + "/checkout");
+    return true;
+  };
+
+  const openProduct = (product: PublicStoreProduct) => {
+    if (product.type !== "digital-download") {
+      router.push(backHref + "/store/" + encodeURIComponent(product._id));
+      return;
+    }
+    const ready = readyDigitalCartItem(product);
+    if (ready) checkoutDigital([ready]);
+    else setDigitalProduct(product);
   };
 
   if (!data) {
@@ -112,7 +154,7 @@ export function PublicStore({
                   products={products}
                   currency={currency}
                   onOpen={(product) => {
-                    router.push(backHref + "/store/" + encodeURIComponent(product._id));
+                    openProduct(product);
                     setMenuOpen(false);
                   }}
                 />
@@ -172,10 +214,23 @@ export function PublicStore({
           products={products}
           currency={currency}
           enabled={data.store?.enabled !== false}
-          onOpen={(product) => router.push(backHref + "/store/" + encodeURIComponent(product._id))}
+          onOpen={openProduct}
         />
       </section>
 
+      {digitalProduct && <PublicStoreProductBuilder
+        open
+        product={digitalProduct}
+        images={photoPage.images}
+        currency={currency}
+        allowBulkBuy={data.store?.allowBulkBuy !== false}
+        initialStep={digitalProduct.requiresPhoto !== false && !digitalProduct.noImageRequired && visibleVariants(digitalProduct).length <= 1 ? "photos" : "product"}
+        hasMoreImages={photoPage.hasMore}
+        loadingImages={photoPage.loading}
+        onLoadMoreImages={photoPage.loadMore}
+        onClose={() => setDigitalProduct(null)}
+        onAdd={checkoutDigital}
+      />}
       <StoreCartPanel
         open={cartOpen}
         items={cart}

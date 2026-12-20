@@ -6,5 +6,5 @@ export default async function CollectionStorePage({ params }: {
 }) {
   const { name, galary } = await params;
   const { data, backHref } = await loadPublicStorePage(name, galary);
-  return <PublicStore data={data} identifier={data?.collection?._id ?? galary} backHref={backHref} />;
+  return <PublicStore data={data} identifier={data?.collection?._id ?? galary} backHref={backHref} siteSlug={name} gallerySlug={galary} />;
 }

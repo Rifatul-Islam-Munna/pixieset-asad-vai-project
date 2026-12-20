@@ -179,6 +179,50 @@ export function createCartItemId(
   return [product._id, variant?.id ?? "base", image?._id ?? "gallery"].join(":");
 }
 
+/** For a digital purchase, skip configuration only when the exact product,
+ * variation and (when required) collection photo are known. */
+export function readyDigitalCartItem(
+  product: PublicStoreProduct,
+  image?: PublicStoreImage,
+  chosenVariantId?: string,
+): PublicStoreCartItem | undefined {
+  if (product.type !== "digital-download" || product.active === false) return undefined;
+  const requiresPhoto = product.requiresPhoto !== false && !product.noImageRequired;
+  if (requiresPhoto && !image?._id) return undefined;
+  const variants = visibleVariants(product);
+  const variant = chosenVariantId
+    ? variants.find((entry) => entry.id === chosenVariantId)
+    : variants.length === 1 ? variants[0] : undefined;
+  if ((product.variants?.length || chosenVariantId) && !variant) return undefined;
+  const selectedPhoto = requiresPhoto ? image : undefined;
+  return { id: createCartItemId(product, variant, selectedPhoto), product, variant, image: selectedPhoto, quantity: 1 };
+}
+
+/** Preserve the selected photo and variant, and avoid duplicating digital licenses. */
+export function mergeStoreCart(current: PublicStoreCartItem[], incoming: PublicStoreCartItem[]): PublicStoreCartItem[] {
+  const result = [...current];
+  for (const entry of incoming) {
+    const index = result.findIndex((item) => item.id === entry.id);
+    const quantity = entry.product.limitOnePerCheckout || entry.product.type === "digital-download"
+      ? 1
+      : Math.min(99, Math.max(1, Math.floor(Number(entry.quantity) || 1)) + (index >= 0 ? result[index].quantity : 0));
+    const next = { ...entry, quantity };
+    if (index >= 0) result[index] = next;
+    else result.push(next);
+  }
+  return result;
+}
+
+/** Save before navigation: React effects may not run when checkout opens immediately. */
+export function saveStoreCart(key: string, items: PublicStoreCartItem[]) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(items));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function storeCartKey(collectionId?: string) {
   return `pixieset-store-cart:${collectionId || "unknown"}`;
 }

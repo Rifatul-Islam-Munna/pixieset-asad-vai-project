@@ -7,6 +7,8 @@ import {
   cartItemPrice,
   formatMoney,
   publicImageSrc,
+  saveStoreCart,
+  storeCartKey,
   type PublicStoreCartItem,
   type PublicStoreData,
 } from "@/lib/public-store";
@@ -104,11 +106,11 @@ export function StoreCartPanel({
                       <button className="text-[#888] hover:text-red-600" onClick={() => onRemove(item.id)} aria-label="Remove item"><Trash2 className="size-4" /></button>
                     </div>
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="inline-flex h-9 items-center border">
+                      {item.product.type === "digital-download" || item.product.limitOnePerCheckout ? <span className="text-xs text-[#777]">Qty {item.quantity}</span> : <div className="inline-flex h-9 items-center border">
                         <button className="flex size-9 items-center justify-center" onClick={() => onChange(item.id, { quantity: Math.max(1, item.quantity - 1) })}><Minus className="size-3" /></button>
                         <span className="w-8 text-center text-xs">{item.quantity}</span>
                         <button className="flex size-9 items-center justify-center" onClick={() => onChange(item.id, { quantity: Math.min(99, item.quantity + 1) })}><Plus className="size-3" /></button>
-                      </div>
+                      </div>}
                       <span className="text-sm font-medium">{printRequestMode ? "Free" : formatMoney(cartItemPrice(item) * item.quantity, currency)}</span>
                     </div>
                     {item.crop && (
@@ -123,8 +125,13 @@ export function StoreCartPanel({
               <button
                 className="mt-4 h-12 w-full bg-[#303030] text-sm font-semibold text-white"
                 onClick={() => {
-                  if (checkoutHref) window.location.href = checkoutHref;
-                  else setOrderOpen(true);
+                  if (checkoutHref) {
+                    if (!saveStoreCart(storeCartKey(data?.collection?._id ?? identifier), items)) {
+                      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+                      return;
+                    }
+                    window.location.href = checkoutHref;
+                  } else setOrderOpen(true);
                 }}
               >
                 {printRequestMode ? "Continue to print request" : "Checkout"}

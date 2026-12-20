@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { imageDisplayName } from "@/lib/image-display-name";
 import { ChevronDown, ImageIcon, ShoppingBag } from "lucide-react";
 import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
 import { toast } from "sonner";
@@ -18,6 +20,9 @@ import {
   storeProductImages,
   storeCartKey,
   reconcileStoreCart,
+  mergeStoreCart,
+  readyDigitalCartItem,
+  saveStoreCart,
   stripHtml,
   visibleVariants,
   type PublicStoreCartItem,
@@ -43,6 +48,7 @@ export function PublicStoreProductPage({
   siteSlug: string;
   gallerySlug: string;
 }) {
+  const router = useRouter();
   const products = data?.products ?? [];
   const product = products.find(
     (item) => item.active !== false && (item.slug === productSlug || item._id === productSlug),
@@ -92,23 +98,16 @@ export function PublicStoreProductPage({
 
   useEffect(() => setActivePreview(0), [product?._id]);
 
-  const addItems = (incoming: PublicStoreCartItem[]) => {
-    setCart((current) => {
-      const next = [...current];
-      incoming.forEach((entry) => {
-        const index = next.findIndex((item) => item.id === entry.id);
-        if (index >= 0) {
-          next[index] = {
-            ...next[index],
-            quantity: next[index].quantity + entry.quantity,
-          };
-        } else {
-          next.push(entry);
-        }
-      });
-      return next;
-    });
-    setCartOpen(true);
+  const addItems = (incoming: PublicStoreCartItem[], checkoutNow = product?.type === "digital-download") => {
+    if (hydratedKey !== cartKey || !incoming.length) return false;
+    const next = mergeStoreCart(reconcileStoreCart(cart, products), incoming);
+    if (!saveStoreCart(cartKey, next)) {
+      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+      return false;
+    }
+    setCart(next);
+    if (checkoutNow) router.push(backHref + "/checkout");
+    else setCartOpen(true);
     incoming.forEach((item) => {
       void fetch("/api/public-print-store/" + encodeURIComponent(identifier) + "/activity?siteSlug=" + encodeURIComponent(siteSlug), {
         method: "POST",
@@ -117,6 +116,7 @@ export function PublicStoreProductPage({
       }).catch(() => null);
     });
     toast.success(incoming.length > 1 ? `${incoming.length} products added` : "Product added");
+    return true;
   };
 
   if (!data || data.store?.enabled === false || !product) {
@@ -138,6 +138,8 @@ export function PublicStoreProductPage({
     (variantChoice?.productId === product._id && variants.find((variant) => variant.id === variantChoice.variantId)) ||
     variants.find((variant) => variant.id === initialVariantId) || defaultVariant(product);
   const chooseVariant = (variantId: string) => setVariantChoice({ productId: product._id, variantId });
+  const selectedPhoto = photos.find((image) => image._id === initialImageId);
+  const readyDownload = readyDigitalCartItem(product, selectedPhoto, chosenVariant?.id);
   const productType =
     product.type === "digital-download" ? "Digital download" :
     product.type === "package" ? "Package" :
@@ -193,6 +195,12 @@ export function PublicStoreProductPage({
                 />
               ) : <ImageIcon className="size-14 text-[#aaa]" aria-label="No product image" />}
             </div>
+            {selectedPhoto && requiresPhoto && (
+              <div className="flex items-center gap-3 border-t bg-white p-4">
+                <FallbackImage src={publicImageSrc(selectedPhoto.thumbnailUrl || selectedPhoto.url)} fallbackSrc={publicImageSrc(selectedPhoto.url)} alt="Selected collection photo" className="size-16 shrink-0 rounded object-cover" />
+                <div className="min-w-0"><p className="text-sm font-medium">Selected photo</p><p className="truncate text-xs text-[#777]">{imageDisplayName(selectedPhoto, "Collection photo")}</p></div>
+              </div>
+            )}
             {previews.length > 1 && (
               <div className="flex gap-2 overflow-x-auto border-t bg-white p-3">
                 {previews.map((preview, index) => (
@@ -226,7 +234,7 @@ export function PublicStoreProductPage({
               <div className="flex items-center justify-between gap-4">
                 <span>Made for</span>
                 <span className="font-medium text-[#222]">
-                  {initialImageId ? "Selected photo" : "Collection photos"}
+                  {product.downloadType === "all-photos" ? "Entire gallery" : selectedPhoto ? "Selected photo" : requiresPhoto ? "Collection photos" : "No photo selection needed"}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4">
@@ -276,10 +284,14 @@ export function PublicStoreProductPage({
             )}
             <button
               className="mt-8 h-12 w-full max-w-[340px] rounded-[7px] bg-gradient-to-r from-[#5527c9] to-[#7436db] text-sm font-semibold text-white disabled:opacity-50"
-              disabled={requiresPhoto && !photos.length && !photoPage.hasMore}
-              onClick={() => { setBuilderInitialImage(photos.some((image) => image._id === initialImageId) ? initialImageId : undefined); setBuilderOpen(true); }}
+              disabled={hydratedKey !== cartKey || (requiresPhoto && !photos.length && !photoPage.hasMore) || Boolean(product.variants?.length && !chosenVariant)}
+              onClick={() => {
+                if (readyDownload) { addItems([readyDownload], true); return; }
+                setBuilderInitialImage(selectedPhoto?._id);
+                setBuilderOpen(true);
+              }}
             >
-              {requiresPhoto ? photoPage.loading && !photos.length ? "Loading photos..." : "Choose photos" : "Continue"}
+              {readyDownload ? "Go to checkout" : requiresPhoto ? photoPage.loading && !photos.length ? "Loading photos..." : selectedPhoto ? "Customize selected photo" : "Choose photos" : "Add to cart"}
             </button>
 
             <div className="mt-10 border-y">
@@ -337,7 +349,7 @@ export function PublicStoreProductPage({
         open={builderOpen}
         product={product}
         images={photos}
-        initialStep={requiresPhoto ? "photos" : "product"}
+        initialStep={requiresPhoto && !builderInitialImage ? "photos" : "product"}
         hasMoreImages={photoPage.hasMore}
         loadingImages={photoPage.loading}
         onLoadMoreImages={photoPage.loadMore}

@@ -4,6 +4,7 @@ import { ImageIcon } from "lucide-react";
 import {
   STORE_CATEGORY_ORDER,
   displayPrice,
+  visibleVariants,
   formatMoney,
   publicImageSrc,
   stripHtml,
@@ -127,8 +128,11 @@ function ProductCard({ product, currency, onOpen }: { product: PublicStoreProduc
         )}
       </div>
       <h4 className="mt-4 text-base font-medium">{product.name}</h4>
-      <p className="mt-1 text-sm text-[#777]">From {formatMoney(displayPrice(product), currency)}</p>
       {product.description && <p className="mt-2 line-clamp-2 text-xs leading-5 text-[#888]">{stripHtml(product.description)}</p>}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold">{visibleVariants(product).length > 1 ? "From " : ""}{formatMoney(displayPrice(product), currency)}</p>
+        <span className="rounded-md border border-[#e6e0f0] px-3 py-1.5 text-xs font-semibold text-[#6337d8]">{product.type === "digital-download" ? "Buy download" : "View product"}</span>
+      </div>
     </button>
   );
 }

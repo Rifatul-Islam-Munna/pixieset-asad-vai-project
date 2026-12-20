@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
+import { toast } from "sonner";
+import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
+import { PublicStoreProductBuilder } from "./public-store-product-builder";
 import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { groupedProductOptions } from "@/lib/store-product-options";
@@ -14,6 +17,9 @@ import {
   GALLERY_STORE_PHOTO_EVENT,
   storeCartKey,
   reconcileStoreCart,
+  mergeStoreCart,
+  readyDigitalCartItem,
+  saveStoreCart,
   publicImageSrc,
   stripHtml,
   storeProductImages,
@@ -71,7 +77,8 @@ export function PublicGalleryStoreBridge({
   const [buyOpen, setBuyOpen] = useState(false);
   const [printRequestOpen, setPrintRequestOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const catalogOpen = buyOpen || printRequestOpen || cartOpen;
+  const [builder, setBuilder] = useState<{ product: PublicStoreProduct; variantId?: string }>();
+  const catalogOpen = buyOpen || printRequestOpen || cartOpen || Boolean(builder);
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
   const [hydratedKey, setHydratedKey] = useState("");
   const [extraImages, setExtraImages] = useState<GalleryImage[]>([]);
@@ -92,6 +99,36 @@ export function PublicGalleryStoreBridge({
     : '/' + encodeURIComponent(galary);
   const storeHref = galleryHref + "/store";
   const checkoutHref = galleryHref + "/checkout";
+  const photoPage = useStoreGalleryImages(identifier, name, galary, Boolean(builder && builder.product.requiresPhoto !== false && !builder.product.noImageRequired));
+  const builderImages = useMemo(() => {
+    const byId = new Map([...photoPage.images, ...images].map((image) => [image._id, image]));
+    return Array.from(byId.values()).filter((image) => builder?.product.type === "digital-download" || !isVideo(image));
+  }, [photoPage.images, images, builder?.product.type]);
+
+  const addItems = (incoming: PublicStoreCartItem[], checkoutNow: boolean) => {
+    if (!storeData?.store?.enabled || !incoming.length || hydratedKey !== cartKey) return false;
+    // Reconcile with the exact gallery price sheet before merging the selection.
+    const existing = reconcileStoreCart(cart, storeData.products ?? []);
+    const next = mergeStoreCart(existing, incoming);
+    if (!saveStoreCart(cartKey, next)) {
+      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+      return false;
+    }
+    setCart(next);
+    incoming.forEach((item) => {
+      void fetch("/api/public-print-store/" + encodeURIComponent(identifier) + "/activity?siteSlug=" + encodeURIComponent(name), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "add_to_cart", metadata: { productId: item.product._id, productName: item.product.name, imageId: item.image?._id, source: "buy-photo", amount: Number(item.variant?.price ?? item.product.price ?? 0) * item.quantity, currency: storeData.store?.currency ?? "EUR" } }),
+      }).catch(() => null);
+    });
+    setBuyOpen(false);
+    setBuilder(undefined);
+    if (checkoutNow) router.push(checkoutHref);
+    else { setCartOpen(true); toast.success("Added to cart"); }
+    return true;
+  };
+
   useEffect(() => {
     try {
       const stored = window.localStorage.getItem(cartKey);
@@ -224,11 +261,32 @@ export function PublicGalleryStoreBridge({
           currency={storeData?.store?.currency ?? "EUR"}
           onOpenStore={() => router.push(storeHref)}
           onPickProduct={(product, variantId) => {
-            const query = new URLSearchParams({ imageId: selectedImage._id });
-            if (variantId) query.set("variantId", variantId);
-            router.push(storeHref + "/" + encodeURIComponent(product._id) + "?" + query.toString());
+            const ready = readyDigitalCartItem(product, selectedImage, variantId);
+            if (ready) {
+              addItems([ready], true);
+              return;
+            }
+            setBuilder({ product, variantId });
+            setBuyOpen(false);
           }}
           onClose={() => setBuyOpen(false)}
+        />
+      )}
+
+      {builder && (
+        <PublicStoreProductBuilder
+          open
+          product={builder.product}
+          images={builderImages}
+          currency={storeData?.store?.currency ?? "EUR"}
+          allowBulkBuy={storeData?.store?.allowBulkBuy !== false}
+          initialImageId={selectedImage?._id}
+          initialVariantId={builder.variantId}
+          hasMoreImages={photoPage.hasMore}
+          loadingImages={photoPage.loading}
+          onLoadMoreImages={photoPage.loadMore}
+          onClose={() => setBuilder(undefined)}
+          onAdd={(items) => addItems(items, builder.product.type === "digital-download")}
         />
       )}
 
@@ -290,9 +348,9 @@ function BuyPhotoDialog({
 
   return (
     <div className="fixed inset-0 z-[120] bg-black/55 p-0 md:p-4" role="dialog" aria-modal="true">
-      <div className="mx-auto grid h-full max-h-[930px] w-full max-w-[1200px] overflow-hidden bg-white shadow-2xl lg:grid-cols-[400px_1fr]">
-        <div className="relative hidden items-center justify-center overflow-hidden bg-[#a95a54] p-10 lg:flex">
-          <div className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-black/20" />
+      <div className="mx-auto grid h-full max-h-[930px] w-full max-w-[1200px] overflow-hidden bg-white shadow-2xl lg:grid-cols-[minmax(300px,0.8fr)_minmax(0,1.45fr)]">
+        <div className="relative hidden items-center justify-center overflow-hidden bg-[#f3f1ee] p-10 lg:flex">
+          <div className="absolute inset-0 bg-gradient-to-b from-[#e8e5e0]/50 via-transparent to-[#e1ddd6]/40" />
           {isVideo(image) ? (
             <video src={publicImageSrc(image.url)} className="relative z-10 max-h-[72%] w-full object-contain shadow-xl" preload="metadata" muted />
           ) : (
@@ -307,7 +365,7 @@ function BuyPhotoDialog({
 
         <div className="min-h-0 overflow-y-auto bg-white">
           <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b bg-white px-4 py-4 md:px-10 md:py-5">
-            <h2 className="min-w-0 text-lg font-medium">Print Order</h2>
+            <h2 className="min-w-0 text-lg font-medium">Order this photo</h2>
             <div className="flex shrink-0 items-center gap-3 sm:gap-5">
               <button type="button" onClick={onOpenStore} className="whitespace-nowrap text-sm text-[#777] hover:text-black">
                 Visit Store <ChevronRight className="ml-1 inline size-4" />
@@ -319,6 +377,10 @@ function BuyPhotoDialog({
           </header>
 
           <div className="px-4 pb-10 pt-5 md:px-10">
+            <div className="mb-5 flex items-center gap-3 rounded-lg border p-3 lg:hidden">
+              {isVideo(image) ? <video src={publicImageSrc(image.url)} muted preload="metadata" className="size-12 rounded object-cover" /> : <FallbackImage src={publicImageSrc(image.thumbnailUrl || image.url)} fallbackSrc={publicImageSrc(image.url)} alt="" className="size-12 rounded object-cover" />}
+              <div className="min-w-0"><p className="text-xs font-medium">Selected photo</p><p className="truncate text-xs text-[#777]">{imageDisplayName(image, "Collection photo")}</p></div>
+            </div>
             <div className="flex gap-5 overflow-x-auto border-b md:gap-7">
               {categories.map((category) => (
                 <button
@@ -418,9 +480,10 @@ function ProductChoiceGrid({
             </div>
             <p className="mt-3 text-sm font-medium">{product.name}</p>
             {description && <p className="mt-1 line-clamp-2 break-words text-sm text-[#666]">{description}</p>}
-            <p className="mt-1 text-sm text-[#888]">
-              From {formatMoney(displayPrice(product), currency)}
-            </p>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <p className="text-sm font-semibold">{visibleVariants(product).length > 1 ? "From " : ""}{formatMoney(displayPrice(product), currency)}</p>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#6337d8]">{product.type === "digital-download" ? "Buy" : "Choose"} <ChevronRight className="size-3.5" /></span>
+            </div>
           </button>
         );
       })}

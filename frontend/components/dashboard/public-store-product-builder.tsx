@@ -52,7 +52,7 @@ export function PublicStoreProductBuilder({
   loadingImages?: boolean;
   onLoadMoreImages?: () => void;
   onClose: () => void;
-  onAdd: (items: PublicStoreCartItem[]) => void;
+  onAdd: (items: PublicStoreCartItem[]) => boolean | void;
 }) {
   const variants = useMemo(() => product ? visibleVariants(product) : [], [product]);
   const [step, setStep] = useState<BuilderStep>("product");
@@ -85,6 +85,8 @@ export function PublicStoreProductBuilder({
   const selectedVariants = multiVariantMode ? variants.filter((variant) => (variantQuantities[variant.id] ?? 0) > 0) : [];
   const selectedVariant = multiVariantMode ? (selectedVariants[0] ?? variants[0]) : (variants.find((variant) => variant.id === variantId) ?? variants[0]);
   const requiresPhoto = product.requiresPhoto !== false && !product.noImageRequired;
+  const digital = product.type === "digital-download";
+  const canCrop = !digital && product.allowCrop !== false;
   const canBulkSelect = Boolean(allowBulkBuy && product.allowBulkPurchase);
   const selectedImages = selectedImageIds
     .map((id) => images.find((image) => image._id === id))
@@ -113,7 +115,7 @@ export function PublicStoreProductBuilder({
       toast.error("Choose at least one size");
       return;
     }
-    if (variants.length && !selectedVariant) {
+    if (product.variants?.length && !selectedVariant) {
       toast.error("Choose a product size or variation");
       return;
     }
@@ -122,7 +124,7 @@ export function PublicStoreProductBuilder({
       return;
     }
     if (selectedImages.length) {
-      if (product.allowCrop !== false) {
+      if (canCrop) {
         setActiveCropImageId(selectedImages[0]._id);
         setCrop(cropsByImageId[selectedImages[0]._id] ?? defaultCrop(variantAspect(product, selectedVariant)));
         setStep("crop");
@@ -143,7 +145,7 @@ export function PublicStoreProductBuilder({
       toast.error("Choose at least one photo");
       return;
     }
-    if (product.allowCrop !== false) {
+    if (canCrop) {
       setActiveCropImageId(selectedImages[0]._id);
       setCrop(cropsByImageId[selectedImages[0]._id] ?? defaultCrop(variantAspect(product, selectedVariant)));
       setStep("crop");
@@ -153,12 +155,16 @@ export function PublicStoreProductBuilder({
   };
 
   const completeAdd = (chosen: PublicStoreImage[], customCrop?: StoreCrop, customCropsByImageId?: Record<string, StoreCrop>) => {
+    if (product.variants?.length && !selectedVariant) {
+      toast.error("This product has no available variation");
+      return;
+    }
     const targets = requiresPhoto ? chosen : [undefined];
     const selections = multiVariantMode
       ? selectedVariants.map((variant) => ({ variant, quantity: variantQuantities[variant.id] ?? 1 }))
-      : [{ variant: selectedVariant, quantity: product.limitOnePerCheckout ? 1 : Math.max(1, quantity) }];
+      : [{ variant: selectedVariant, quantity: (digital || product.limitOnePerCheckout) ? 1 : Math.max(1, quantity) }];
     const items = targets.flatMap((image) => selections.map((selection) => {
-      const baseCrop = image && product.allowCrop !== false
+      const baseCrop = image && canCrop
         ? customCropsByImageId?.[image._id] ?? customCrop ?? defaultCrop(variantAspect(product, selection.variant))
         : undefined;
       return {
@@ -170,9 +176,9 @@ export function PublicStoreProductBuilder({
         quantity: Math.max(1, selection.quantity),
       };
     }));
-    onAdd(items);
-    onClose();
-  };  const saveActiveCrop = () => {
+    if (onAdd(items) !== false) onClose();
+  };
+  const saveActiveCrop = () => {
     if (!activeCropImage) return cropsByImageId;
     const next = { ...cropsByImageId, [activeCropImage._id]: crop };
     setCropsByImageId(next);
@@ -268,7 +274,7 @@ export function PublicStoreProductBuilder({
                   </div>
                 </div>
               )}
-              {!product.limitOnePerCheckout && !multiVariantMode && (
+              {!digital && !product.limitOnePerCheckout && !multiVariantMode && (
                 <div className="mt-8">
                   <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-[#777]">Quantity</p>
                   <div className="inline-flex h-12 items-center rounded-[7px] border border-[#ded8eb] bg-white">
@@ -285,12 +291,13 @@ export function PublicStoreProductBuilder({
 
               <button
                 className="mt-9 h-12 w-full rounded-[7px] bg-gradient-to-r from-[#5527c9] to-[#7436db] px-6 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(99,55,216,.2)] transition hover:opacity-95 disabled:opacity-45"
-                disabled={variants.length > 0 && !selectedVariant}
+                disabled={Boolean(product.variants?.length && !selectedVariant)}
                 onClick={startAdd}
               >
-                {buyPhotoMode
-                  ? product.allowCrop !== false ? "Adjust Photo" : "Add to Cart"
-                  : product.type === "package" && requiresPhoto ? "Choose Photo for Package" : requiresPhoto ? "Choose Photo" : "Add to Cart"}
+                {digital
+                  ? !requiresPhoto || selectedImages.length ? "Go to checkout" : "Choose photos"
+                  : buyPhotoMode ? canCrop ? "Adjust photo" : "Add to cart"
+                  : requiresPhoto ? "Choose photos" : "Add to cart"}
               </button>
 
               <div className="mt-9 border-t">
@@ -314,20 +321,34 @@ export function PublicStoreProductBuilder({
         )}
 
         {step === "photos" && (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[minmax(260px,0.75fr)_minmax(0,1.7fr)] lg:grid-rows-1">
+            <aside className="flex items-center gap-3 border-b bg-[#f6f4f1] p-4 lg:flex-col lg:items-stretch lg:justify-start lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-6">
+              <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-white lg:aspect-square lg:h-auto lg:w-full">
+                {storeProductImages(product)[0] ? <FallbackImage src={publicImageSrc(storeProductImages(product)[0])} fallbackSources={storeProductImages(product).map(publicImageSrc)} alt={product.name} className="h-full w-full object-contain" /> : <ImageIcon className="size-8 text-[#999]" />}
+              </div>
+              <div className="min-w-0 lg:mt-2">
+                <p className="text-base font-semibold">{product.name}</p>
+                {selectedVariant?.label && <p className="mt-1 text-xs text-[#666]">{selectedVariant.label}</p>}
+                <p className="mt-1 text-sm font-semibold">{formatMoney(price, currency)} each</p>
+                {digital && product.downloadSize && <p className="mt-1 text-xs text-[#666]">{product.downloadSize}</p>}
+                <p className="mt-2 text-xs text-[#666]">{selectedImages.length} selected</p>
+              </div>
+              {selectedImages.length > 0 && <div className="hidden flex-wrap gap-2 lg:flex">{selectedImages.slice(0, 12).map((image) => <FallbackImage key={image._id} src={publicImageSrc(image.thumbnailUrl || image.url)} fallbackSrc={publicImageSrc(image.url)} alt={imageDisplayName(image)} className="size-11 rounded object-cover" />)}</div>}
+            </aside>
+            <div className="flex min-h-0 min-w-0 flex-col">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b px-5 py-4 md:px-8">
               <div>
                 <p className="text-sm font-medium">Select {canBulkSelect ? "one or more photos" : "one photo"}</p>
                 <p className="mt-1 text-xs text-[#777]">{selectedImageIds.length} selected</p>
               </div>
               <div className="flex shrink-0 gap-2 sm:gap-3">
-                <button className="h-10 border px-4 text-sm sm:px-5" onClick={() => setStep("product")}>Back</button>
+                {visibleVariants(product).length > 1 && <button className="h-10 border px-4 text-sm sm:px-5" onClick={() => setStep("product")}>Options</button>}
                 <button className="h-10 rounded-[6px] bg-gradient-to-r from-[#5527c9] to-[#7436db] px-4 text-sm font-semibold text-white shadow-[0_8px_20px_rgba(99,55,216,.18)] disabled:opacity-40 sm:px-6" disabled={!selectedImages.length} onClick={continueFromPhotos}>
-                  Continue
+                  {digital ? "Go to checkout" : canCrop ? "Adjust selected photos" : "Add to cart"}
                 </button>
               </div>
             </div>
-            <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-2 gap-2 overflow-y-auto p-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+            <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-2 gap-2 overflow-y-auto p-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4">
               {images.map((image) => {
                 const selected = selectedImageIds.includes(image._id);
                 return (
@@ -345,6 +366,7 @@ export function PublicStoreProductBuilder({
                 );
               })}
               {(hasMoreImages || loadingImages) && <button type="button" className="col-span-full my-2 h-11 border text-sm font-medium disabled:opacity-50" disabled={loadingImages} onClick={onLoadMoreImages}>{loadingImages ? "Loading more photos..." : "Load more photos"}</button>}
+            </div>
             </div>
           </div>
         )}
@@ -407,20 +429,25 @@ function ProductPreview({
   product: PublicStoreProduct;
   selectedImage?: PublicStoreImage;
 }) {
-  const previews = selectedImage
-    ? [selectedImage.url]
-    : storeProductImages(product);
+  const covers = storeProductImages(product);
+  const previews = covers.length ? covers : selectedImage ? [selectedImage.url] : [];
   const [active, setActive] = useState(0);
   useEffect(() => setActive(0), [product._id, selectedImage?._id]);
   return (
     <div className="flex min-h-[320px] flex-col bg-[#f3f3f2] p-5 sm:min-h-[420px] sm:p-6 md:p-10">
       <div className="flex min-h-[260px] flex-1 items-center justify-center sm:min-h-[380px]">
         {previews[active] ? (
-          <FallbackImage src={publicImageSrc(previews[active])} fallbackSources={selectedImage ? [publicImageSrc(selectedImage.thumbnailUrl)] : previews.map(publicImageSrc)} alt={selectedImage ? imageDisplayName(selectedImage, product.name) : product.name} className="max-h-[680px] w-full object-contain" />
+          <FallbackImage src={publicImageSrc(previews[active])} fallbackSources={covers.length ? previews.map(publicImageSrc) : [publicImageSrc(selectedImage?.thumbnailUrl)]} alt={covers.length ? product.name : imageDisplayName(selectedImage, product.name)} className="max-h-[680px] w-full object-contain" />
         ) : (
           <div className="flex flex-col items-center text-[#8b8b8b]"><ImageIcon className="size-10" /><span className="mt-3 text-sm">Product preview</span></div>
         )}
       </div>
+      {selectedImage && (
+        <div className="mt-5 flex items-center gap-3 rounded-lg border bg-white p-3">
+          <FallbackImage src={publicImageSrc(selectedImage.thumbnailUrl || selectedImage.url)} fallbackSrc={publicImageSrc(selectedImage.url)} alt="Selected photo" className="size-14 shrink-0 rounded object-cover" />
+          <div className="min-w-0"><p className="text-xs font-semibold">Selected photo</p><p className="mt-1 truncate text-xs text-[#777]">{imageDisplayName(selectedImage, "Collection photo")}</p></div>
+        </div>
+      )}
       {previews.length > 1 && (
         <div className="mt-5 flex justify-center gap-2 overflow-x-auto">
           {previews.map((image, index) => (
