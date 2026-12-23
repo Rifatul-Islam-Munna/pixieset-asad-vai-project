@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { browserStorageReady } from "@/lib/browser-storage.mjs";
 import { usePathname, useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
@@ -20,6 +21,7 @@ import {
   mergeStoreCart,
   readyDigitalCartItem,
   saveStoreCart,
+  loadStoreCart,
   publicImageSrc,
   stripHtml,
   storeProductImages,
@@ -111,7 +113,7 @@ export function PublicGalleryStoreBridge({
     const existing = reconcileStoreCart(cart, storeData.products ?? []);
     const next = mergeStoreCart(existing, incoming);
     if (!saveStoreCart(cartKey, next)) {
-      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+      toast.error("Your cart could not be saved. Please try again.");
       return false;
     }
     setCart(next);
@@ -130,18 +132,23 @@ export function PublicGalleryStoreBridge({
   };
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(cartKey);
-      setCart(stored ? JSON.parse(stored) as PublicStoreCartItem[] : []);
-    } catch {
-      setCart([]);
-    }
-    setHydratedKey(cartKey);
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      setCart(loadStoreCart(cartKey));
+      setHydratedKey(cartKey);
+    });
+    return () => { active = false; };
   }, [cartKey]);
 
   useEffect(() => {
-    if (hydratedKey === cartKey) window.localStorage.setItem(cartKey, JSON.stringify(cart));
+    if (hydratedKey === cartKey) saveStoreCart(cartKey, cart);
   }, [cart, cartKey, hydratedKey]);
+
+  useEffect(() => {
+    if (hydratedKey !== cartKey || !storeData?.store?.enabled || !storeData.products) return;
+    setCart((items) => reconcileStoreCart(items, storeData.products ?? []));
+  }, [cartKey, hydratedKey, storeData]);
 
   useEffect(() => {
     if (!enabled || !catalogOpen) return;
@@ -159,9 +166,6 @@ export function PublicGalleryStoreBridge({
         // have identical slugs on other sites.
         const ownCatalog = catalog && (!collection?._id || catalog.collection?._id === collection._id) ? catalog : null;
         setStoreData(ownCatalog);
-        if (ownCatalog?.store?.enabled && ownCatalog.products) {
-          setCart((items) => reconcileStoreCart(items, ownCatalog.products ?? []));
-        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setStoreData(null);

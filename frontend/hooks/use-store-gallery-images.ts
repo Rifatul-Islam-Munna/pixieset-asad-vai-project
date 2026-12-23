@@ -1,3 +1,4 @@
+import { browserStorageReady, localStore, sessionStore } from "@/lib/browser-storage.mjs";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PublicStoreImage } from "@/lib/public-store";
 
@@ -17,8 +18,11 @@ export function useStoreGalleryImages(identifier: string, siteSlug: string, gall
     setLoading(true);
     setError("");
     try {
-      const pin = sessionStorage.getItem("collection-access-pin:" + gallerySlug) || "";
-      const email = localStorage.getItem("collection-access-email:" + gallerySlug) || "";
+      await browserStorageReady();
+      let pin = "";
+      let email = "";
+      try { pin = sessionStore.getItem("collection-access-pin:" + gallerySlug) || ""; } catch { /* Public galleries need no stored PIN. */ }
+      try { email = localStore.getItem("collection-access-email:" + gallerySlug) || ""; } catch { /* The endpoint still enforces gallery access. */ }
       let more = true;
       let found = !initialImageId;
       let pages = 0;

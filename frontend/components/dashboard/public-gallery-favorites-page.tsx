@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, localStore, sessionStore } from "@/lib/browser-storage.mjs";
+
 import { promptAction } from "@/lib/app-dialog";
 import { startGalleryDownload, startSinglePhotoDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
 import Link from "next/link";
@@ -85,22 +87,24 @@ export function PublicGalleryFavoritesPage({
   const submissionStorageKey = `pixieset-print-shop-submission:${collection._id || collection.slug || galary}`;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setEmail(window.localStorage.getItem("pixieset-favorite-email") || "");
-      setSubmittedSignature(window.localStorage.getItem(submissionStorageKey) || "");
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      setEmail(localStore.getItem("pixieset-favorite-email") || "");
+      setSubmittedSignature(localStore.getItem(submissionStorageKey) || "");
       try {
-        const stored = JSON.parse(window.localStorage.getItem(storageKey) || "null") as StoredFavorites | null;
-        const ids = new Set(Array.isArray(stored?.imageIds) ? stored.imageIds : []);
+        const stored = JSON.parse(localStore.getItem(storageKey) || "null") as StoredFavorites | null;
+        const ids = new Set(Array.isArray(stored?.imageIds) ? stored.imageIds.filter((id) => typeof id === "string") : []);
         setCollectionFavorited(Boolean(stored?.collectionFavorited));
         setFavoriteIds(ids);
         setSelectedIds(new Set());
       } catch {
-        window.localStorage.removeItem(storageKey);
+        localStore.removeItem(storageKey);
       } finally {
         setLoaded(true);
       }
-    }, 0);
-    return () => window.clearTimeout(timer);
+    });
+    return () => { active = false; };
   }, [storageKey, submissionStorageKey]);
 
   useEffect(() => {
@@ -110,7 +114,7 @@ export function PublicGalleryFavoritesPage({
   }, [notice]);
 
   const persist = (collectionValue: boolean, ids: Set<string>) => {
-    window.localStorage.setItem(storageKey, JSON.stringify({
+    localStore.setItem(storageKey, JSON.stringify({
       collectionFavorited: collectionValue,
       imageIds: Array.from(ids),
     } satisfies StoredFavorites));
@@ -146,7 +150,7 @@ export function PublicGalleryFavoritesPage({
   const clearSelection = () => setSelectedIds(new Set());
 
   const ensureDownloadEmail = async () => {
-    let clientEmail = (window.localStorage.getItem("pixieset-download-email") || email || "").trim().toLowerCase();
+    let clientEmail = (localStore.getItem("pixieset-download-email") || email || "").trim().toLowerCase();
     if (!/^\S+@\S+\.\S+$/.test(clientEmail)) {
       clientEmail = (await promptAction("Where should we email your secure download link?", clientEmail))?.trim().toLowerCase() || "";
     }
@@ -155,8 +159,8 @@ export function PublicGalleryFavoritesPage({
       return "";
     }
     setEmail(clientEmail);
-    window.localStorage.setItem("pixieset-download-email", clientEmail);
-    window.localStorage.setItem("pixieset-favorite-email", clientEmail);
+    localStore.setItem("pixieset-download-email", clientEmail);
+    localStore.setItem("pixieset-favorite-email", clientEmail);
     return clientEmail;
   };
 
@@ -167,7 +171,7 @@ export function PublicGalleryFavoritesPage({
       (!settings?.access?.pinRequired && enabled(settings?.general?.emailRegistration)) ||
       enabled(settings?.download?.restrictDownloads) ||
       (enabled(settings?.download?.limitDownloads) && Number(settings?.download?.limitPinUsage) > 0);
-    const accessEmail = settings?.access?.email || window.localStorage.getItem("collection-access-email:" + galary) || "";
+    const accessEmail = settings?.access?.email || localStore.getItem("collection-access-email:" + galary) || "";
     const clientEmail = requiresEmail
       ? accessEmail || await ensureDownloadEmail()
       : enabled(settings?.download?.singlePhotoDownloadEmailTracking) ? email : "";
@@ -178,7 +182,7 @@ export function PublicGalleryFavoritesPage({
       if (!downloadPin) return null;
     }
     const apiBase = process.env.NEXT_PUBLIC_BASE_URL || "https://ai-photo-book-moment-backend.wrtsxa.easypanel.host";
-    const pin = window.sessionStorage.getItem(`collection-access-pin:${galary}`) || "";
+    const pin = sessionStore.getItem(`collection-access-pin:${galary}`) || "";
     const response = await fetch(`${apiBase}/public/collections/${encodeURIComponent(collection.slug || galary)}/download-request?siteSlug=${encodeURIComponent(name)}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -247,7 +251,7 @@ export function PublicGalleryFavoritesPage({
     }
     if (clientEmail !== email) {
       setEmail(clientEmail);
-      window.localStorage.setItem("pixieset-favorite-email", clientEmail);
+      localStore.setItem("pixieset-favorite-email", clientEmail);
     }
     setPrintShopBusy(true);
     try {
@@ -265,7 +269,7 @@ export function PublicGalleryFavoritesPage({
       if (!payload?.data?.sent) {
         throw new Error(payload?.data?.reason === "SMTP_NOT_CONFIGURED" ? "Print shop email delivery is not configured yet" : "Print shop email could not be sent");
       }
-      window.localStorage.setItem(submissionStorageKey, favoriteSignature);
+      localStore.setItem(submissionStorageKey, favoriteSignature);
       setSubmittedSignature(favoriteSignature);
       setNotice(`Sent ${payload.data.requestedCount ?? favoriteIds.size} favorite photo${(payload.data.requestedCount ?? favoriteIds.size) === 1 ? "" : "s"} to the print shop`);
     } catch (error) {

@@ -1,3 +1,5 @@
+import { localStore, sessionStore } from "./browser-storage.mjs";
+
 export type PublicStoreVariant = {
   id: string;
   label: string;
@@ -213,13 +215,127 @@ export function mergeStoreCart(current: PublicStoreCartItem[], incoming: PublicS
   return result;
 }
 
-/** Save before navigation: React effects may not run when checkout opens immediately. */
+function* storedCartValues(key: string) {
+  const current = localStore.getItem(key);
+  if (current !== null) yield current;
+  // Migrate the fallback used by earlier storefront versions.
+  const legacy = sessionStore.getItem(key);
+  if (legacy !== null) yield legacy;
+}
+
+function saveCartValue(key: string, value: string) {
+  if (typeof window === "undefined") return false;
+  localStore.setItem(key, value);
+  if (sessionStore.getItem(key) !== null) sessionStore.removeItem(key);
+  return true;
+}
+
+function storedImageUrl(value?: string) {
+  return value && !/^(data|blob):/i.test(value) ? value : undefined;
+}
+
+/** Persist checkout details, not entire catalogs, image metadata or inline media. */
+function compactCartItem(item: PublicStoreCartItem): PublicStoreCartItem {
+  const { product, variant, image, crop } = item;
+  return {
+    id: item.id,
+    quantity: item.quantity,
+    product: {
+      _id: product._id,
+      slug: product.slug,
+      name: product.name,
+      type: product.type,
+      price: product.price,
+      extraShipping: product.extraShipping,
+      category: product.category,
+      images: storeProductImages(product).map(storedImageUrl).filter((url): url is string => Boolean(url)).slice(0, 1),
+      limitOnePerCheckout: product.limitOnePerCheckout,
+      downloadType: product.downloadType,
+      downloadSize: product.downloadSize,
+    },
+    variant: variant ? { id: variant.id, label: variant.label, options: variant.options, price: variant.price, extraShipping: variant.extraShipping } : undefined,
+    image: image ? {
+      _id: image._id,
+      url: storedImageUrl(image.url) ?? storedImageUrl(image.thumbnailUrl) ?? "",
+      thumbnailUrl: storedImageUrl(image.thumbnailUrl),
+      originalName: image.originalName,
+      mediaType: image.mediaType,
+      mimetype: image.mimetype,
+      metadata: image.metadata ? Object.fromEntries(
+        ["fileTitle", "title", "filename"].flatMap((key) => typeof image.metadata?.[key] === "string" ? [[key, image.metadata[key]]] : []),
+      ) : undefined,
+    } : undefined,
+    crop: crop ? { x: crop.x, y: crop.y, width: crop.width, height: crop.height, zoom: crop.zoom, rotation: crop.rotation, aspectRatio: crop.aspectRatio, fit: crop.fit } : undefined,
+  };
+}
+
+function isCartItem(value: unknown): value is PublicStoreCartItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as PublicStoreCartItem;
+  return typeof item.id === "string" && Boolean(item.id)
+    && Boolean(item.product) && typeof item.product._id === "string"
+    && typeof item.product.name === "string"
+    && ["digital-download", "self-fulfilled", "package"].includes(item.product.type)
+    && Number.isFinite(item.product.price) && item.product.price >= 0
+    && Number.isFinite(item.quantity) && item.quantity > 0
+    && (!item.variant || (typeof item.variant.id === "string" && Number.isFinite(item.variant.price) && (item.variant.label === undefined || typeof item.variant.label === "string")))
+    && (!item.image || (typeof item.image._id === "string" && typeof item.image.url === "string"
+      && (item.image.mimetype === undefined || typeof item.image.mimetype === "string")
+      && (item.image.thumbnailUrl === undefined || typeof item.image.thumbnailUrl === "string")));
+}
+
+/** Accept legacy carts, discard corrupt entries, and isolate each collection. */
+export function loadStoreCart(key: string): PublicStoreCartItem[] {
+  for (const raw of storedCartValues(key)) {
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (!Array.isArray(value)) continue;
+      const items = value.filter(isCartItem).map((item) => ({
+        ...item,
+        quantity: item.product.limitOnePerCheckout || item.product.type === "digital-download"
+          ? 1 : Math.min(99, Math.max(1, Math.floor(item.quantity))),
+      }));
+      if (!value.length || items.length) return items;
+    } catch { /* Try another copy before treating the cart as empty. */ }
+  }
+  return [];
+}
+
+/** Save synchronously before navigation; persistence restrictions must not block buying. */
 export function saveStoreCart(key: string, items: PublicStoreCartItem[]) {
   try {
-    window.localStorage.setItem(key, JSON.stringify(items));
-    return true;
+    return saveCartValue(key, JSON.stringify(items.map(compactCartItem)));
   } catch {
     return false;
+  }
+}
+
+export function savePendingStoreCheckout(orderId: string, cartKey: string, items: PublicStoreCartItem[]) {
+  return saveCartValue("pixieset-store-pending:" + orderId, JSON.stringify({
+    cartKey,
+    items: items.map((item) => ({ id: item.id, quantity: item.quantity })),
+  }));
+}
+
+/** Call only after the provider confirms payment. Cancellation keeps the cart. */
+export function completeStoreCheckout(orderId: string) {
+  const key = "pixieset-store-pending:" + orderId;
+  for (const raw of storedCartValues(key)) {
+    try {
+      const pending = JSON.parse(raw) as { cartKey?: string; items?: { id: string; quantity: number }[] } | null;
+      if (pending === null) return;
+      if (typeof pending.cartKey !== "string" || !pending.cartKey.startsWith("pixieset-store-cart:") || !Array.isArray(pending.items)) continue;
+      if (!pending.items.every((item) => item && typeof item.id === "string" && Number.isFinite(item.quantity) && item.quantity > 0)) continue;
+      const purchased = new Map(pending.items.map((item) => [item.id, item.quantity]));
+      const remaining = loadStoreCart(pending.cartKey)
+        .map((item) => ({ ...item, quantity: item.quantity - (purchased.get(item.id) ?? 0) }))
+        .filter((item) => item.quantity > 0);
+      if (saveStoreCart(pending.cartKey, remaining)) {
+        // A tombstone prevents stale pending copies from subtracting twice.
+        saveCartValue(key, "null");
+      }
+      return;
+    } catch { /* Malformed pending data must not affect payment verification. */ }
   }
 }
 
@@ -242,7 +358,7 @@ export function formatMoney(value: number, currency = "EUR") {
 /** The owner-facing product editor saves images. Legacy previews must not
  * replace an edited or explicitly removed cover. */
 export function storeProductImages(product: Pick<PublicStoreProduct, "images" | "previewImages">) {
-  return (Array.isArray(product.images) ? product.images : product.previewImages ?? [])
+  return (Array.isArray(product.images) ? product.images : Array.isArray(product.previewImages) ? product.previewImages : [])
     .filter((image): image is string => typeof image === "string" && Boolean(image.trim()));
 }
 

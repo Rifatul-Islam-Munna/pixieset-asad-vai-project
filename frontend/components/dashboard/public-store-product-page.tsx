@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { browserStorageReady } from "@/lib/browser-storage.mjs";
 import Link from "next/link";
 import { imageDisplayName } from "@/lib/image-display-name";
 import { ChevronDown, ImageIcon, ShoppingBag } from "lucide-react";
@@ -22,6 +23,7 @@ import {
   mergeStoreCart,
   readyDigitalCartItem,
   saveStoreCart,
+  loadStoreCart,
   stripHtml,
   visibleVariants,
   type PublicStoreCartItem,
@@ -79,19 +81,19 @@ export function PublicStoreProductPage({
   );
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(cartKey);
-      const saved = stored ? JSON.parse(stored) as PublicStoreCartItem[] : [];
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      const saved = loadStoreCart(cartKey);
       setCart(data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved);
-    } catch {
-      window.localStorage.removeItem(cartKey);
-    }
-    setHydratedKey(cartKey);
+      setHydratedKey(cartKey);
+    });
+    return () => { active = false; };
   }, [cartKey, data]);
 
   useEffect(() => {
     if (hydratedKey !== cartKey || !data?.store?.enabled) return;
-    window.localStorage.setItem(cartKey, JSON.stringify(cart));
+    saveStoreCart(cartKey, cart);
   }, [cart, cartKey, hydratedKey, data?.store?.enabled]);
 
   useEffect(() => setActivePreview(0), [product?._id]);
@@ -100,7 +102,7 @@ export function PublicStoreProductPage({
     if (hydratedKey !== cartKey || !incoming.length) return false;
     const next = mergeStoreCart(reconcileStoreCart(cart, products), incoming);
     if (!saveStoreCart(cartKey, next)) {
-      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+      toast.error("Your cart could not be saved. Please try again.");
       return false;
     }
     setCart(next);

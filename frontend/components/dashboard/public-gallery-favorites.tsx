@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, localStore } from "@/lib/browser-storage.mjs";
+
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Mail, X } from "lucide-react";
@@ -61,16 +63,21 @@ export function usePublicGalleryFavorites({
   );
 
   useEffect(() => {
-    const savedEmail = window.localStorage.getItem(emailStorageKey) || "";
-    setFavoriteEmail(savedEmail);
-    setEmailDraft(savedEmail);
-    try {
-      const stored = JSON.parse(window.localStorage.getItem(storageKey) || "null") as StoredFavorites | null;
-      setCollectionFavorited(Boolean(stored?.collectionFavorited));
-      setFavoriteImageIds(new Set(Array.isArray(stored?.imageIds) ? stored.imageIds : []));
-    } catch {
-      window.localStorage.removeItem(storageKey);
-    }
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      const savedEmail = localStore.getItem(emailStorageKey) || "";
+      setFavoriteEmail(savedEmail);
+      setEmailDraft(savedEmail);
+      try {
+        const stored = JSON.parse(localStore.getItem(storageKey) || "null") as StoredFavorites | null;
+        setCollectionFavorited(Boolean(stored?.collectionFavorited));
+        setFavoriteImageIds(new Set(Array.isArray(stored?.imageIds) ? stored.imageIds.filter((id) => typeof id === "string") : []));
+      } catch {
+        localStore.removeItem(storageKey);
+      }
+    });
+    return () => { active = false; };
   }, [storageKey]);
 
   useEffect(() => {
@@ -84,7 +91,7 @@ export function usePublicGalleryFavorites({
       collectionFavorited: collectionValue,
       imageIds: Array.from(ids),
     };
-    window.localStorage.setItem(storageKey, JSON.stringify(payload));
+    localStore.setItem(storageKey, JSON.stringify(payload));
   }
 
   function requireEmail(action: PendingFavorite) {
@@ -161,7 +168,7 @@ export function usePublicGalleryFavorites({
       setNotice("Enter a valid email address");
       return;
     }
-    window.localStorage.setItem(emailStorageKey, email);
+    localStore.setItem(emailStorageKey, email);
     setFavoriteEmail(email);
     if (marketingOptIn && marketingAccepted) {
       void fetch(

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { completeStoreCheckout } from "@/lib/public-store";
+import { browserStorageReady, flushBrowserStorage } from "@/lib/browser-storage.mjs";
 
 type VerifyState = {
   loading: boolean;
@@ -34,22 +36,15 @@ export function PublicCheckoutSuccess({
       : `/api/public-print-store/checkout-session/${encodeURIComponent(paymentId)}`;
     fetch(url, paypal ? { method: "POST" } : undefined)
       .then((response) => response.json().then((payload) => ({ ok: response.ok, payload })))
-      .then(({ ok, payload }) => {
+      .then(async ({ ok, payload }) => {
         if (!ok) {
           setState({ loading: false, success: false, message: payload?.message ?? "Payment verification failed." });
           return;
         }
         if (payload?.data?.success && payload.data.orderId) {
-          try {
-            const key = "pixieset-store-pending:" + payload.data.orderId;
-            const pending = JSON.parse(window.localStorage.getItem(key) || "null") as { cartKey: string; items: { id: string; quantity: number }[] } | null;
-            if (pending?.cartKey.startsWith("pixieset-store-cart:")) {
-              const cart = JSON.parse(window.localStorage.getItem(pending.cartKey) || "[]") as { id: string; quantity: number }[];
-              const remaining = cart.map((item) => ({ ...item, quantity: item.quantity - (pending.items.find((p) => p.id === item.id)?.quantity ?? 0) })).filter((item) => item.quantity > 0);
-              window.localStorage.setItem(pending.cartKey, JSON.stringify(remaining));
-              window.localStorage.removeItem(key);
-            }
-          } catch { /* the verified payment result does not depend on local storage */ }
+          await browserStorageReady({ refresh: true });
+          completeStoreCheckout(payload.data.orderId);
+          await flushBrowserStorage();
         }
         setState({
           loading: false,

@@ -1,7 +1,9 @@
 "use client";
+
 import { useStudioLanguage } from "./studio-language-provider";
 
 import { confirmAction } from "@/lib/app-dialog";
+import { browserStorageReady } from "@/lib/browser-storage.mjs";
 import {useEffect,useState} from "react";
 import {ArrowLeft,Loader2,ShieldAlert} from "lucide-react";
 import {studioCreate,studioDetail,studioUpdate} from "@/actions/studio";
@@ -26,7 +28,7 @@ export function StudioPreviewTab(){
 
   useEffect(()=>{
     let active=true;
-    queueMicrotask(()=>{
+    void browserStorageReady().then(()=>{
       if(!active)return;
       const nextId=previewId();
       setId(nextId);

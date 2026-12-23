@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, sessionStore } from "@/lib/browser-storage.mjs";
+
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Bell, Copy, ExternalLink, MailCheck, MonitorDown, Send } from "lucide-react";
 
@@ -18,8 +20,16 @@ export default function MailPreviewPage() {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const raw = window.sessionStorage.getItem("gallerista-mail-preview");
-    setPayload(raw ? JSON.parse(raw) as PreviewPayload : null);
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      try {
+        const raw = sessionStore.getItem("gallerista-mail-preview");
+        const saved = raw ? JSON.parse(raw) as PreviewPayload : null;
+        setPayload(saved && typeof saved.to === "string" && saved.template && typeof saved.template === "object" ? saved : null);
+      } catch { setPayload(null); }
+    });
+    return () => { active = false; };
   }, []);
 
   const template = payload?.template;

@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { flushBrowserStorage } from "@/lib/browser-storage.mjs";
 import { ArrowRight, ImageIcon, Minus, Plus, ShoppingBag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -41,6 +43,7 @@ export function StoreCartPanel({
   onRemove: (itemId: string) => void;
   onClear: () => void;
 }) {
+  const router = useRouter();
   const [orderOpen, setOrderOpen] = useState(false);
   const [cropItemId, setCropItemId] = useState("");
   const currency = data?.store?.currency ?? "EUR";
@@ -143,13 +146,14 @@ export function StoreCartPanel({
               <div className="flex items-center justify-between text-base font-semibold"><span>{printRequestMode ? "Print request" : "Subtotal"}</span><span>{printRequestMode ? "Free" : formatMoney(subtotal, currency)}</span></div>
               <button
                 className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[#252525] text-sm font-semibold text-white transition hover:bg-black"
-                onClick={() => {
+                onClick={async () => {
                   if (checkoutHref) {
                     if (!saveStoreCart(storeCartKey(data?.collection?._id ?? identifier), items)) {
-                      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+                      toast.error("Your cart could not be saved. Please try again.");
                       return;
                     }
-                    window.location.href = checkoutHref;
+                    await flushBrowserStorage();
+                    router.push(checkoutHref);
                   } else setOrderOpen(true);
                 }}
               >

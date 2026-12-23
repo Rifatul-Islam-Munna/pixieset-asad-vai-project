@@ -1,5 +1,7 @@
 "use client";
 
+import { BROWSER_STORAGE_EVENT, browserStorageReady, flushBrowserStorage, localStore, readBrowserCookie, writeBrowserCookie } from "@/lib/browser-storage.mjs";
+
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { GoogleAnalytics, GoogleTagManager } from "@next/third-parties/google";
@@ -27,27 +29,31 @@ const purposes = ["analytics", "support", "translation"] as const;
 const readServer = () => undefined;
 
 function readBrowser() {
-  try { return window.localStorage.getItem(COOKIE_PREFERENCES_KEY) ?? inMemoryChoice; }
+  try { return localStore.getItem(COOKIE_PREFERENCES_KEY) ?? inMemoryChoice; }
   catch { return inMemoryChoice; }
 }
 
 function clearOptionalCookies(choices: CookieChoices, rootDomain: string) {
-  const names = document.cookie.split(";").map((item) => item.split("=")[0]?.trim()).filter((name) => name && shouldClearOptionalCookie(name, choices));
+  const names = readBrowserCookie().split(";").map((item) => item.split("=")[0]?.trim()).filter((name) => name && shouldClearOptionalCookie(name, choices));
   const host = window.location.hostname.toLowerCase();
   const domains = new Set([host, ...(rootDomain && (host === rootDomain || host.endsWith(`.${rootDomain}`)) ? [rootDomain] : [])]);
   for (const name of names) {
-    document.cookie = `${name}=; Path=/; Max-Age=0; SameSite=Lax`;
-    for (const domain of domains) document.cookie = `${name}=; Domain=${domain}; Path=/; Max-Age=0; SameSite=Lax`;
+    writeBrowserCookie(`${name}=; Path=/; Max-Age=0; SameSite=Lax`);
+    for (const domain of domains) writeBrowserCookie(`${name}=; Domain=${domain}; Path=/; Max-Age=0; SameSite=Lax`);
   }
 }
 
 function subscribe(listener: () => void) {
   window.addEventListener(preferenceEvent, listener);
+  const onState = (event: Event) => {
+    if ((event as CustomEvent<{ key: string }>).detail?.key === COOKIE_PREFERENCES_KEY) listener();
+  };
+  window.addEventListener(BROWSER_STORAGE_EVENT, onState);
   const onStorage = (event: StorageEvent) => {
     if (event.key !== COOKIE_PREFERENCES_KEY && event.key !== null) return;
     inMemoryChoice = null;
     if (optionalVendorMounted && withdrewCookieChoices(parseCookieChoices(event.oldValue), parseCookieChoices(event.newValue) ?? NO_OPTIONAL_COOKIES)) {
-      window.location.reload();
+      void flushBrowserStorage().finally(() => window.location.reload());
       return;
     }
     listener();
@@ -55,6 +61,7 @@ function subscribe(listener: () => void) {
   window.addEventListener("storage", onStorage);
   return () => {
     window.removeEventListener(preferenceEvent, listener);
+    window.removeEventListener(BROWSER_STORAGE_EVENT, onState);
     window.removeEventListener("storage", onStorage);
   };
 }
@@ -95,8 +102,14 @@ export function CookieConsent({
 }) {
   const pathname = usePathname();
   const raw = useSyncExternalStore(subscribe, readBrowser, readServer);
-  const loaded = raw !== undefined;
-  const choices = parseCookieChoices(raw ?? null);
+  const [storageLoaded, setStorageLoaded] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void browserStorageReady().then(() => { if (active) setStorageLoaded(true); });
+    return () => { active = false; };
+  }, []);
+  const loaded = raw !== undefined && storageLoaded;
+  const choices = loaded ? parseCookieChoices(raw ?? null) : null;
   const [open, setOpen] = useState(false);
   const [customizing, setCustomizing] = useState(false);
   const [draft, setDraft] = useState<CookieChoices>(NO_OPTIONAL_COOKIES);
@@ -110,11 +123,11 @@ export function CookieConsent({
   function save(next: CookieChoices) {
     const updated = serializeCookieChoices(next);
     inMemoryChoice = updated;
-    try { window.localStorage.setItem(COOKIE_PREFERENCES_KEY, updated); } catch { /* Keep the selection for this document. */ }
+    try { localStore.setItem(COOKIE_PREFERENCES_KEY, updated); } catch { /* Keep the selection for this document. */ }
     clearOptionalCookies(next, rootDomain);
     if (optionalVendorMounted && withdrewCookieChoices(choices, next)) {
       // Previously executed scripts cannot be safely unloaded by React.
-      window.location.reload();
+      void flushBrowserStorage().finally(() => window.location.reload());
       return;
     }
     window.dispatchEvent(new Event(preferenceEvent));

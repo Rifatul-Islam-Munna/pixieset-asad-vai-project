@@ -12,3 +12,8 @@ test("a removed cover is not replaced, but a truly legacy preview-only product s
   assert.deepEqual(storeProductImages({ images: [], previewImages: ["/starter-wedding.jpg"] }), []);
   assert.deepEqual(storeProductImages({ previewImages: ["/legacy-only.jpg"] }), ["/legacy-only.jpg"]);
 });
+
+test("malformed legacy image lists cannot crash cart rendering", () => {
+  assert.deepEqual(storeProductImages({ images: "invalid", previewImages: {} }), []);
+  assert.deepEqual(storeProductImages({ images: [null, "/cover.jpg", 42] }), ["/cover.jpg"]);
+});

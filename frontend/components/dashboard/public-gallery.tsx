@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, localStore, sessionStore } from "@/lib/browser-storage.mjs";
+
 import { promptAction } from "@/lib/app-dialog";
 import { startGalleryDownload, startSinglePhotoDownload, galleryDownloadNotice, openGalleryDownloadTab, closeGalleryDownloadTab } from "@/lib/gallery-download";
 import { downloadClientZip, reserveClientZipDestination } from "@/lib/client-zip-download";
@@ -300,21 +302,27 @@ export function PublicGallery({
     if (!design.logoRevealEnabled || ownerPreview) return;
     const storageKey = `gallery-logo-reveal:${collection?._id || galary}`;
     const oncePerSession = design.logoRevealOncePerSession !== false;
-    if (oncePerSession && window.sessionStorage.getItem(storageKey) === "1") return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const duration = reducedMotion ? 450 : Math.min(6000, Math.max(900, Number(design.logoRevealDurationMs) || 1800));
-    const showFrame = window.requestAnimationFrame(() => {
-      setLogoRevealLeaving(false);
-      setLogoRevealVisible(true);
-      if (oncePerSession) window.sessionStorage.setItem(storageKey, "1");
+    let active = true;
+    let cleanup = () => {};
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      if (oncePerSession && sessionStore.getItem(storageKey) === "1") return;
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const duration = reducedMotion ? 450 : Math.min(6000, Math.max(900, Number(design.logoRevealDurationMs) || 1800));
+      const showFrame = window.requestAnimationFrame(() => {
+        setLogoRevealLeaving(false);
+        setLogoRevealVisible(true);
+        if (oncePerSession) sessionStore.setItem(storageKey, "1");
+      });
+      const leaveTimer = window.setTimeout(() => setLogoRevealLeaving(true), Math.max(150, duration - (reducedMotion ? 150 : 420)));
+      const hideTimer = window.setTimeout(() => setLogoRevealVisible(false), duration);
+      cleanup = () => {
+        window.cancelAnimationFrame(showFrame);
+        window.clearTimeout(leaveTimer);
+        window.clearTimeout(hideTimer);
+      };
     });
-    const leaveTimer = window.setTimeout(() => setLogoRevealLeaving(true), Math.max(150, duration - (reducedMotion ? 150 : 420)));
-    const hideTimer = window.setTimeout(() => setLogoRevealVisible(false), duration);
-    return () => {
-      window.cancelAnimationFrame(showFrame);
-      window.clearTimeout(leaveTimer);
-      window.clearTimeout(hideTimer);
-    };
+    return () => { active = false; cleanup(); };
   }, [collection?._id, design.logoRevealDurationMs, design.logoRevealEnabled, design.logoRevealOncePerSession, galary, ownerPreview]);
   const navigationWithText = design.navigationStyle === "Icon & Text";
   const studioName = decodeRouteText(name);
@@ -693,7 +701,7 @@ export function PublicGallery({
     return payload?.data;
   };
 
-  const savedDownloadEmail = () => downloadEmail || window.localStorage.getItem("pixieset-download-email") || "";
+  const savedDownloadEmail = () => downloadEmail || localStore.getItem("pixieset-download-email") || "";
   const openDownloadEmail = (pending: typeof pendingDownload) => {
     setDownloadEmailDraft(savedDownloadEmail());
     setPendingDownload(pending);
@@ -703,7 +711,7 @@ export function PublicGallery({
     const email = value.trim().toLowerCase();
     if (!email.includes("@")) return "";
     setDownloadEmail(email);
-    window.localStorage.setItem("pixieset-download-email", email);
+    localStore.setItem("pixieset-download-email", email);
     return email;
   };
   const submitDownloadEmail = () => {
@@ -1060,7 +1068,7 @@ export function PublicGallery({
       setSetHasMoreById({
         [pageSetId]: Boolean(payload.data?.imagesPage?.hasMore),
       });
-      window.sessionStorage.setItem(`collection-access-pin:${galary}`, pin);
+      sessionStore.setItem(`collection-access-pin:${galary}`, pin);
     } finally { setAccessBusy(false); }
   };
 
@@ -1097,7 +1105,7 @@ export function PublicGallery({
       setVisitorEmail(email);
       setVisitorEmailSaved(true);
       setDownloadEmail(email);
-      window.localStorage.setItem(`collection-access-email:${galary}`, email);
+      localStore.setItem(`collection-access-email:${galary}`, email);
       setAccessNotice("");
     } catch (error) {
       setAccessNotice(error instanceof Error ? error.message : "Email access failed");
@@ -1180,7 +1188,7 @@ export function PublicGallery({
       visitorEmail ||
       favoriteTools.favoriteEmail ||
       downloadEmail ||
-      window.localStorage.getItem(`collection-access-email:${galary}`) ||
+      localStore.getItem(`collection-access-email:${galary}`) ||
       "";
     if (!email.includes("@")) {
       email = (await promptAction("Enter your email to request hiding this photo", ""))?.trim().toLowerCase() || "";
@@ -1206,7 +1214,7 @@ export function PublicGallery({
         if (payload?.data?.requested) next.add(photo._id);
         else next.delete(photo._id);
         if (collection?._id) {
-          window.localStorage.setItem(
+          localStore.setItem(
             `collection-private-photos:${collection._id}`,
             JSON.stringify(Array.from(next)),
           );
@@ -1545,14 +1553,19 @@ export function PublicGallery({
 
   useEffect(() => {
     if (!collection?._id) return;
-    try {
-      const saved = JSON.parse(
-        window.localStorage.getItem(`collection-private-photos:${collection._id}`) || "[]",
-      );
-      setPrivateImageIds(new Set(Array.isArray(saved) ? saved : []));
-    } catch {
-      setPrivateImageIds(new Set());
-    }
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      try {
+        const saved = JSON.parse(
+          localStore.getItem(`collection-private-photos:${collection._id}`) || "[]",
+        );
+        setPrivateImageIds(new Set(Array.isArray(saved) ? saved : []));
+      } catch {
+        setPrivateImageIds(new Set());
+      }
+    });
+    return () => { active = false; };
   }, [collection?._id]);
 
   useEffect(() => {
@@ -1603,7 +1616,7 @@ export function PublicGallery({
     if (!/^\S+@\S+\.\S+$/.test(email)) return;
     try {
       await recordEmailRegistration(email, true, "popup");
-      window.localStorage.setItem("gallery-marketing-email", email);
+      localStore.setItem("gallery-marketing-email", email);
       closeMarketingPopup();
     } catch (error) {
       setShareNotice(error instanceof Error ? error.message : "Subscription failed");

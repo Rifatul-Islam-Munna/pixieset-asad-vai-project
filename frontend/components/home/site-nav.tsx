@@ -1,4 +1,6 @@
-﻿"use client";
+"use client";
+
+import { browserStorageReady, flushBrowserStorage, localStore, readBrowserCookie, writeBrowserCookie } from "@/lib/browser-storage.mjs";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -77,45 +79,54 @@ export function SiteNav({
   }, []);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("home_selected_language");
-    if (saved === "en" || saved === "gr" || saved === "fr" || saved === "de" || saved === "ar") {
-      setActiveLanguage(saved);
-      return;
-    }
+    let active = true;
+    void browserStorageReady().then(async () => {
+      if (!active) return;
+      const saved = localStore.getItem("home_selected_language");
+      if (saved === "en" || saved === "gr" || saved === "fr" || saved === "de" || saved === "ar") {
+        setActiveLanguage(saved);
+        return;
+      }
 
-    const detected = document.cookie
-      .split("; ")
-      .find((cookie) => cookie.startsWith("home_geo_language="))
-      ?.split("=")[1];
-    const initial =
-      detected === "gr" || detected === "fr" || detected === "de" || detected === "ar"
-        ? detected
-        : "en";
+      const detected = readBrowserCookie()
+        .split("; ")
+        .find((cookie) => cookie.startsWith("home_geo_language="))
+        ?.split("=")[1];
+      const initial =
+        detected === "gr" || detected === "fr" || detected === "de" || detected === "ar"
+          ? detected
+          : "en";
 
-    setActiveLanguage(initial);
-    window.localStorage.setItem("home_selected_language", initial);
-    if (initial !== "en") {
-      window.location.assign(initial === "gr" ? "/?lang=gr" : "/?lang=en");
-    }
+      setActiveLanguage(initial);
+      localStore.setItem("home_selected_language", initial);
+      if (initial !== "en") {
+        await flushBrowserStorage();
+        if (!active) return;
+        window.location.assign(initial === "gr" ? "/?lang=gr" : "/?lang=en");
+      }
+    });
+    return () => { active = false; };
   }, [lang]);
 
   const clearGoogleTranslation = () => {
-    document.cookie = "googtrans=; Path=/; Max-Age=0; SameSite=Lax";
-    document.cookie = `googtrans=; Domain=.${window.location.hostname}; Path=/; Max-Age=0; SameSite=Lax`;
+    writeBrowserCookie("googtrans=; Path=/; Max-Age=0; SameSite=Lax");
+    writeBrowserCookie(`googtrans=; Domain=.${window.location.hostname}; Path=/; Max-Age=0; SameSite=Lax`);
   };
 
-  const switchLanguage = (value: "en" | "gr") => {
+  const switchLanguage = async (value: "en" | "gr") => {
     clearGoogleTranslation();
-    window.localStorage.setItem("home_selected_language", value);
+    localStore.setItem("home_selected_language", value);
     setActiveLanguage(value);
-    document.cookie = `home_language=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    writeBrowserCookie(`home_language=${value}; Path=/; Max-Age=31536000; SameSite=Lax`);
+    await flushBrowserStorage();
     window.location.assign(`/?lang=${value}`);
   };
 
-  const switchAutomaticLanguage = (value: "fr" | "de" | "ar") => {
-    window.localStorage.setItem("home_selected_language", value);
+  const switchAutomaticLanguage = async (value: "fr" | "de" | "ar") => {
+    localStore.setItem("home_selected_language", value);
     setActiveLanguage(value);
-    document.cookie = "home_language=en; Path=/; Max-Age=31536000; SameSite=Lax";
+    writeBrowserCookie("home_language=en; Path=/; Max-Age=31536000; SameSite=Lax");
+    await flushBrowserStorage();
     window.location.assign("/?lang=en");
   };
 

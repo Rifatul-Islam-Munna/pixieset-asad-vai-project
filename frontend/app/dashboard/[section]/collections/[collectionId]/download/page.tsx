@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, sessionStore } from "@/lib/browser-storage.mjs";
+
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, Download, ImageDown, Loader2, PackageCheck, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,21 +23,27 @@ export default function FavoriteDownloadPage() {
   const imageCount = payload?.images.length ?? 0;
 
   useEffect(() => {
-    try {
-      const raw = window.sessionStorage.getItem("gallerista-favorite-download");
-      const parsed = raw ? JSON.parse(raw) as DownloadPayload : null;
-      setPayload(parsed);
-      if (!parsed?.images?.length) {
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      try {
+        const raw = sessionStore.getItem("gallerista-favorite-download");
+        const value = raw ? JSON.parse(raw) as DownloadPayload : null;
+        const parsed = value && Array.isArray(value.images) ? { ...value, images: value.images.filter((image) => image && typeof image.url === "string" && typeof image.name === "string") } : null;
+        setPayload(parsed);
+        if (!parsed?.images?.length) {
+          setStatus("error");
+          setMessage("No collection images found");
+        } else {
+          setStatus("ready");
+          setMessage("Your photo archive is ready to create on this device");
+        }
+      } catch {
         setStatus("error");
-        setMessage("No collection images found");
-      } else {
-        setStatus("ready");
-        setMessage("Your photo archive is ready to create on this device");
+        setMessage("The saved download request could not be read");
       }
-    } catch {
-      setStatus("error");
-      setMessage("The saved download request could not be read");
-    }
+    });
+    return () => { active = false; };
   }, []);
 
   const downloadZip = async () => {

@@ -1,4 +1,4 @@
-﻿import { Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { StorageModule } from './lib/storage.module';
 import { AppController } from './app.controller';
@@ -23,6 +23,7 @@ import { MarketingScheduleModule } from './marketing-schedule/marketing-schedule
 import { BookingsModule } from './bookings/bookings.module';
 import { StudioModule } from './studio/studio.module';
 import { DynamicPageModule } from './dynamic-pages/dynamic-page.module';
+import { BrowserStateModule } from './browser-state/browser-state.module';
 
 @Module({
   imports: [
@@ -58,6 +59,7 @@ import { DynamicPageModule } from './dynamic-pages/dynamic-page.module';
     BookingsModule,
     StudioModule,
     DynamicPageModule,
+    BrowserStateModule,
   ],
   controllers: [AppController],
   providers: [AppService],

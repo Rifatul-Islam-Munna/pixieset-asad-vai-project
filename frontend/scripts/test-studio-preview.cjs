@@ -21,14 +21,20 @@ function setup(){
   const opened=[];
   const handlers=new Map();
   const window={
+    localStorage,sessionStorage,
     open:(url,target)=>{
-      opened.push({url,target});
-      return {opener:{},focus(){}};
+      const entry={url,target};
+      opened.push(entry);
+      return {opener:{},closed:false,location:{replace(next){entry.url=next;}},focus(){}};
     },
     addEventListener:(kind,handler)=>handlers.set(kind,handler),
     removeEventListener:(kind)=>handlers.delete(kind),
   };
   const crypto={randomUUID:()=> "11111111-2222-4333-8444-555555555555"};
+  const storageSource=fs.readFileSync(path.join(__dirname,"../lib/browser-storage.mjs"),"utf8");
+  const storageCompiled=ts.transpileModule(storageSource,{fileName:"browser-storage.js",compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.CommonJS}}).outputText;
+  const storageModule={exports:{}};
+  vm.runInNewContext(storageCompiled,{module:storageModule,exports:storageModule.exports,window,Date,JSON,Error,setTimeout,clearTimeout});
   const source=fs.readFileSync(
     path.join(__dirname,"../components/studio/studio-client-preview.ts"),"utf8",
   );
@@ -37,23 +43,24 @@ function setup(){
   }}).outputText;
   const module={exports:{}};
   vm.runInNewContext(compiled,{
-    module,exports:module.exports,require,window,crypto,localStorage,sessionStorage,
-    Date,JSON,Error,
+    module,exports:module.exports,require:(name)=>name==="@/lib/browser-storage.mjs"?storageModule.exports:require(name),window,crypto,
+    Date,JSON,Error,setTimeout,clearTimeout,
   });
   return {api:module.exports,localStorage,sessionStorage,window,opened,handlers};
 }
 
-test("clicking Preview opens a separate tab with a private opaque key",()=>{
+test("clicking Preview opens a separate tab with a private opaque key",async()=>{
   const {api,opened,localStorage}=setup();
   const data={title:"A confidential client contract",description:"Client e-mail: private@example.com"};
   const id=api.openStudioClientPreview("contract",data);
+  await new Promise(setImmediate);
   assert.equal(id,"11111111222243338444555555555555");
   assert.equal(opened.length,1);
   assert.equal(opened[0].target,"_blank");
   assert.ok(opened[0].url.startsWith("/dashboard/studio-management/preview#"));
   assert.ok(!opened[0].url.includes("private@example.com"));
   assert.ok(!opened[0].url.includes("confidential"));
-  assert.equal(localStorage.length,1);
+  assert.equal(localStorage.length,0,"private drafts must not be written to unscoped browser storage");
 });
 
 test("recipient-facing preview loads the latest unsaved values in the new tab",()=>{
@@ -64,7 +71,7 @@ test("recipient-facing preview loads the latest unsaved values in the new tab",(
   assert.equal(loaded.kind,"invoice");
   assert.deepEqual(JSON.parse(JSON.stringify(loaded.data)),data);
   assert.equal(localStorage.length,0);
-  assert.equal(sessionStorage.length,1);
+  assert.equal(sessionStorage.length,0);
   assert.equal(api.readStudioClientPreview(id).data.title,"Unsaved invoice");
 });
 

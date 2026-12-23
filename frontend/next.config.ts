@@ -17,6 +17,10 @@ const withPWA = withPWAInit({
     cleanupOutdatedCaches: true,
     runtimeCaching: [
       {
+        urlPattern: ({ url, sameOrigin }: { url: URL; sameOrigin: boolean }) => sameOrigin && url.pathname === "/api/browser-state",
+        handler: "NetworkOnly",
+      },
+      {
         urlPattern: ({ request, sameOrigin }: { request: Request; sameOrigin: boolean }) =>
           sameOrigin &&
           (request.mode === "navigate" || request.headers.get("RSC") === "1"),

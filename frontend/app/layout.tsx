@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Alegreya, EB_Garamond, Inter, GFS_Didot, GFS_Neohellenic, Fira_Sans, Roboto, Noto_Serif_Display, Geist_Mono, Manrope, Noto_Naskh_Arabic, Noto_Sans, Noto_Sans_Arabic, Noto_Serif } from "next/font/google";
 import { cookies } from "next/headers";
 import { CookieConsent } from "@/components/cookie-consent";
+import { BrowserStorageSync } from "@/components/browser-storage-sync";
 import "./globals.css";
 import { cn } from "@/lib/utils";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -133,6 +134,7 @@ export default async function RootLayout({
         {customJsonLd && <JsonLdScript data={customJsonLd} id="site-custom-json-ld" />}
       </head>
       <body suppressHydrationWarning className="min-h-full flex flex-col">
+        <BrowserStorageSync />
         <CookieConsent gtmId={gtmId} rootDomain={rootDomain} language={language} banner={{ title: policy.bannerTitle, message: policy.bannerMessage }}>
           <QueryClint>
             <TooltipProvider>{children}</TooltipProvider>

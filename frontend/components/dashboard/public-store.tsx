@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { browserStorageReady } from "@/lib/browser-storage.mjs";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChevronRight, ShoppingBag, Sparkles } from "lucide-react";
@@ -15,6 +16,7 @@ import {
   mergeStoreCart,
   readyDigitalCartItem,
   saveStoreCart,
+  loadStoreCart,
   visibleVariants,
   type PublicStoreProduct,
   type PublicStoreCartItem,
@@ -54,19 +56,19 @@ export function PublicStore({
   const photoPage = useStoreGalleryImages(identifier, siteSlug, gallerySlug, Boolean(digitalProduct && digitalProduct.requiresPhoto !== false && !digitalProduct.noImageRequired));
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(cartStorageKey);
-      const saved = stored ? JSON.parse(stored) as PublicStoreCartItem[] : [];
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      const saved = loadStoreCart(cartStorageKey);
       setCart(data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved);
-    } catch {
-      window.localStorage.removeItem(cartStorageKey);
-    }
-    setHydratedKey(cartStorageKey);
+      setHydratedKey(cartStorageKey);
+    });
+    return () => { active = false; };
   }, [cartStorageKey, data]);
 
   useEffect(() => {
     if (hydratedKey !== cartStorageKey || !data?.store?.enabled) return;
-    window.localStorage.setItem(cartStorageKey, JSON.stringify(cart));
+    saveStoreCart(cartStorageKey, cart);
   }, [cart, cartStorageKey, hydratedKey, data?.store?.enabled]);
 
   const updateCartItem = (itemId: string, patch: Partial<PublicStoreCartItem>) => {
@@ -77,7 +79,7 @@ export function PublicStore({
     if (!data?.store?.enabled || hydratedKey !== cartStorageKey || !incoming.length) return false;
     const next = mergeStoreCart(reconcileStoreCart(cart, products), incoming);
     if (!saveStoreCart(cartStorageKey, next)) {
-      toast.error("Your cart could not be saved. Please allow browser storage and try again.");
+      toast.error("Your cart could not be saved. Please try again.");
       return false;
     }
     setCart(next);

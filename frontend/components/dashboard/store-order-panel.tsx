@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushBrowserStorage } from "@/lib/browser-storage.mjs";
 import { ArrowLeft, CheckCircle2, ChevronDown, CreditCard, Download, ImageIcon, Loader2, LockKeyhole, Trash2 } from "lucide-react";
 import {
   cartItemPrice,
   publicImageSrc,
   storeCartKey,
+  savePendingStoreCheckout,
   storeProductImages,
   formatMoney,
   type PublicStoreCartItem,
@@ -209,13 +211,9 @@ export function StoreOrderPanel({
     }
     // Preserve the cart on cancellation. Only remove purchased items after the
     // payment provider confirms this exact order on the success page.
-    try {
-      const orderId = payload.data.order?._id || payload.data.order?.id;
-      if (orderId) window.localStorage.setItem("pixieset-store-pending:" + orderId, JSON.stringify({
-        cartKey: storeCartKey(data?.collection?._id ?? identifier),
-        items: items.map((item) => ({ id: item.id, quantity: item.quantity })),
-      }));
-    } catch { /* payment must remain available if local storage is restricted */ }
+    const orderId = payload.data.order?._id || payload.data.order?.id;
+    if (orderId) savePendingStoreCheckout(orderId, storeCartKey(data?.collection?._id ?? identifier), items);
+    await flushBrowserStorage();
     window.location.href = payload.data.checkoutUrl;
   };
 

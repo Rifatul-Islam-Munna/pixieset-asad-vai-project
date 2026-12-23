@@ -1,4 +1,6 @@
-﻿"use client";
+"use client";
+
+import { writeBrowserCookie } from "@/lib/browser-storage.mjs";
 
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { studioGetLanguageOverrides } from "@/actions/studio";
@@ -21,7 +23,7 @@ export function StudioLanguageProvider({initialLanguage,initialOverrides,childre
   const refresh=useCallback(async()=>{setOverrides(new Map((await studioGetLanguageOverrides()).map(item=>[item.key,item.value])));},[]);
   const setLanguage=useCallback((next:Language)=>{
     setCurrentLanguage(next);
-    document.cookie="studio_ui_language="+next+"; path=/dashboard/studio-management; max-age=31536000; SameSite=Lax"+(location.protocol==="https:"?"; Secure":"");
+    writeBrowserCookie("studio_ui_language="+next+"; path=/dashboard/studio-management; max-age=31536000; SameSite=Lax"+(location.protocol==="https:"?"; Secure":""));
     if(next==="el")void refresh().catch(()=>{});
   },[refresh]);
   const t=useCallback<Translate>((value,params)=>translateStudioText(language,overrides,value,params),[language,overrides]);

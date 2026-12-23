@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, flushBrowserStorage, localStore, sessionStore, readBrowserCookie } from "@/lib/browser-storage.mjs";
+
 import { buildProductVariants, parseProductOptionValues, productOptionError } from "@/lib/store-product-options";
 
 import { confirmAction, promptAction } from "@/lib/app-dialog";
@@ -597,7 +599,7 @@ export function ClientDashboard({
   });
   const billingUser = profileQuery.data?.data ?? null;
   useEffect(() => {
-    setAdminImpersonating(document.cookie.split(";").some((item) => item.trim() === "admin_impersonating=1"));
+    setAdminImpersonating(readBrowserCookie().split(";").some((item) => item.trim() === "admin_impersonating=1"));
   }, []);
   const hasPaidPlan = Boolean(
     billingUser?.planName && !/free|starter/i.test(billingUser.planName),
@@ -2025,16 +2027,21 @@ function DashboardNotifications({ mobile = false }: { mobile?: boolean }) {
   const [readIds, setReadIds] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    const saved = window.localStorage.getItem(
-      "dashboard-notification-read-ids",
-    );
-    if (!saved) return;
-    try {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed)) setReadIds(parsed);
-    } catch {
-      window.localStorage.removeItem("dashboard-notification-read-ids");
-    }
+    let active = true;
+    void browserStorageReady({ refresh: true }).then(() => {
+      if (!active) return;
+      const saved = localStore.getItem(
+        "dashboard-notification-read-ids",
+      );
+      if (!saved) return;
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) setReadIds(parsed);
+      } catch {
+        localStore.removeItem("dashboard-notification-read-ids");
+      }
+    });
+    return () => { active = false; };
   }, []);
 
   const unreadCount = recentItems.filter(
@@ -2047,7 +2054,7 @@ function DashboardNotifications({ mobile = false }: { mobile?: boolean }) {
       const next = [
         ...new Set([...current, ...recentItems.map((item) => item.id)]),
       ].slice(-80);
-      window.localStorage.setItem(
+      localStore.setItem(
         "dashboard-notification-read-ids",
         JSON.stringify(next),
       );
@@ -18872,6 +18879,7 @@ function CollectionActivityPanel({
     name?: string;
   }) => Promise<unknown>;
 }) {
+  const activityRouter = useRouter();
   const [editingList, setEditingList] =
     useState<CollectionFavoriteActivityRecord | null>(null);
   const [mailList, setMailList] =
@@ -18963,7 +18971,7 @@ function CollectionActivityPanel({
       }
     }, 180);
   };
-  const openDownloadPage = (list?: CollectionFavoriteActivityRecord) => {
+  const openDownloadPage = async (list?: CollectionFavoriteActivityRecord) => {
     const imageById = new Map(
       collectionImages.map((image) => [image._id, image] as const),
     );
@@ -19008,7 +19016,7 @@ function CollectionActivityPanel({
       );
       return;
     }
-    window.sessionStorage.setItem(
+    sessionStore.setItem(
       "gallerista-favorite-download",
       JSON.stringify({
         collectionName,
@@ -19017,7 +19025,8 @@ function CollectionActivityPanel({
         images,
       }),
     );
-    window.location.href = `${window.location.pathname}/download`;
+    await flushBrowserStorage();
+    activityRouter.push(`${window.location.pathname}/download`);
   };
   const copyFilenames = async (list: CollectionFavoriteActivityRecord) => {
     const lines = (
@@ -19088,7 +19097,7 @@ function CollectionActivityPanel({
       ),
     }).catch(() => null);
     if (result?.sent) toast.success("Email sent by universal SMTP");
-    window.sessionStorage.setItem(
+    sessionStore.setItem(
       "gallerista-mail-preview",
       JSON.stringify({
         to: mailList.email,
@@ -19097,7 +19106,8 @@ function CollectionActivityPanel({
         template: { ...template, buttonLink: publicLink },
       }),
     );
-    window.location.href = `${window.location.pathname}/mail-preview`;
+    await flushBrowserStorage();
+    activityRouter.push(`${window.location.pathname}/mail-preview`);
     setMailList(null);
   };
   useEffect(() => {

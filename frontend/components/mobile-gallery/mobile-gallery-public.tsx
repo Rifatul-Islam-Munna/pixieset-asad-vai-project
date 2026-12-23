@@ -1,5 +1,7 @@
 "use client";
 
+import { browserStorageReady, localStore } from "@/lib/browser-storage.mjs";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Masonry, { ResponsiveMasonry } from "react-responsive-masonry";
 import {
@@ -99,15 +101,16 @@ export function MobileGalleryPublic({
   }, [assetCacheName, embedded, galleryAssetUrls]);
 
   useEffect(() => {
-    try {
-      setFavorites(JSON.parse(localStorage.getItem(storageKey) || "[]"));
-      if (!embedded && !isStandalone) {
-        const timer = window.setTimeout(() => setInstallOpen(true), 700);
-        return () => window.clearTimeout(timer);
-      }
-    } catch {
-      setFavorites([]);
-    }
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      try {
+        const saved: unknown = JSON.parse(localStore.getItem(storageKey) || "[]");
+        setFavorites(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
+      } catch { setFavorites([]); }
+    });
+    const timer = !embedded && !isStandalone ? window.setTimeout(() => setInstallOpen(true), 700) : undefined;
+    return () => { active = false; window.clearTimeout(timer); };
   }, [embedded, isStandalone, storageKey]);
 
   useEffect(() => {
@@ -194,7 +197,7 @@ export function MobileGalleryPublic({
       ? favorites.filter((id) => id !== imageId)
       : [...favorites, imageId];
     setFavorites(next);
-    localStorage.setItem(storageKey, JSON.stringify(next));
+    localStore.setItem(storageKey, JSON.stringify(next));
   };
 
   const toggleSelected = (imageId: string) => {

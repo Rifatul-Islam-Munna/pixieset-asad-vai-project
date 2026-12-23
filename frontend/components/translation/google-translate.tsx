@@ -1,5 +1,7 @@
 "use client";
 
+import { localStore, writeBrowserCookie } from "@/lib/browser-storage.mjs";
+
 import Script from "next/script";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -34,8 +36,8 @@ export function GoogleTranslate() {
   useEffect(() => {
     const isCollection = pathname.startsWith("/collection/");
     const clearTranslationCookie = () => {
-      document.cookie = "googtrans=; Path=/; Max-Age=0; SameSite=Lax";
-      document.cookie = `googtrans=; Domain=.${window.location.hostname}; Path=/; Max-Age=0; SameSite=Lax`;
+      writeBrowserCookie("googtrans=; Path=/; Max-Age=0; SameSite=Lax");
+      writeBrowserCookie(`googtrans=; Domain=.${window.location.hostname}; Path=/; Max-Age=0; SameSite=Lax`);
     };
 
     const selectedLanguage = () => {
@@ -44,7 +46,7 @@ export function GoogleTranslate() {
           .querySelector<HTMLElement>("[data-gallery-language]")
           ?.dataset.galleryLanguage;
       }
-      return window.localStorage.getItem("home_selected_language");
+      return localStore.getItem("home_selected_language");
     };
 
     if (!routeEnabled) {
@@ -75,7 +77,7 @@ export function GoogleTranslate() {
       if (language === "en") {
         clearTranslationCookie();
       } else {
-        document.cookie = `googtrans=/en/${language}; Path=/; Max-Age=31536000; SameSite=Lax`;
+        writeBrowserCookie(`googtrans=/en/${language}; Path=/; Max-Age=31536000; SameSite=Lax`);
       }
 
       if (combo && combo.value !== language) {
@@ -87,9 +89,9 @@ export function GoogleTranslate() {
     window.applyGoogleTranslation = applyTranslation;
 
     if (pathname === "/") {
-      const saved = window.localStorage.getItem("home_selected_language");
+      const saved = localStore.getItem("home_selected_language");
       if (saved === "fr" || saved === "de" || saved === "ar") {
-        document.cookie = `googtrans=/en/${saved}; Path=/; Max-Age=31536000; SameSite=Lax`;
+        writeBrowserCookie(`googtrans=/en/${saved}; Path=/; Max-Age=31536000; SameSite=Lax`);
       }
     } else {
       applyTranslation();

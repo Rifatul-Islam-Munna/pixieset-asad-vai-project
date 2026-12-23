@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { browserStorageReady } from "@/lib/browser-storage.mjs";
 import Link from "next/link";
 import { ShoppingBag, LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { StoreOrderPanel } from "./store-order-panel";
-import { reconcileStoreCart, saveStoreCart, storeCartKey, type PublicStoreCartItem, type PublicStoreData } from "@/lib/public-store";
+import { loadStoreCart, reconcileStoreCart, saveStoreCart, storeCartKey, type PublicStoreCartItem, type PublicStoreData } from "@/lib/public-store";
 
 export function PublicStoreCheckoutPage({
   data,
@@ -27,25 +28,22 @@ export function PublicStoreCheckoutPage({
   const count = useMemo(() => items.reduce((sum, item) => sum + item.quantity, 0), [items]);
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(cartKey);
-      const saved = stored ? JSON.parse(stored) as PublicStoreCartItem[] : [];
+    let active = true;
+    void browserStorageReady().then(() => {
+      if (!active) return;
+      const saved = loadStoreCart(cartKey);
       const valid = data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved;
       setItems(valid);
-      if (valid.length !== saved.length) {
-        setCatalogChanged(true);
-        saveStoreCart(cartKey, valid);
-      }
-    } catch {
-      setItems([]);
-    } finally {
+      setCatalogChanged(valid.length !== saved.length);
+      saveStoreCart(cartKey, valid);
       setLoaded(true);
-    }
+    });
+    return () => { active = false; };
   }, [cartKey, data]);
 
   const updateItems = (next: PublicStoreCartItem[]) => {
     if (!saveStoreCart(cartKey, next)) {
-      toast.error("Your cart could not be updated. Please allow browser storage and try again.");
+      toast.error("Your cart could not be updated. Please try again.");
       return;
     }
     setItems(next);
