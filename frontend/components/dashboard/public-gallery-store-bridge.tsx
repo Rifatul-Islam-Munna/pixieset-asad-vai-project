@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
+import { useStoreCartSync } from "@/hooks/use-store-cart-sync";
 import { PublicStoreProductBuilder } from "./public-store-product-builder";
 import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -92,6 +93,7 @@ export function PublicGalleryStoreBridge({
   const selectedImage = images.find((image) => image._id === activeImageId);
   const identifier = collection?._id ?? galary;
   const cartKey = storeCartKey(identifier);
+  useStoreCartSync(cartKey, hydratedKey === cartKey, setCart, storeData?.products);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const catalogMessage = storeData === undefined
     ? "Loading products…"
@@ -133,7 +135,7 @@ export function PublicGalleryStoreBridge({
 
   useEffect(() => {
     let active = true;
-    void browserStorageReady().then(() => {
+    void browserStorageReady({ refresh: true }).then(() => {
       if (!active) return;
       setCart(loadStoreCart(cartKey));
       setHydratedKey(cartKey);

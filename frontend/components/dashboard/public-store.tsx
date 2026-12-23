@@ -8,6 +8,7 @@ import { ChevronRight, ShoppingBag, Sparkles } from "lucide-react";
 import { StoreCartPanel } from "./store-cart-panel";
 import { PublicStoreProductBuilder } from "./public-store-product-builder";
 import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
+import { useStoreCartSync } from "@/hooks/use-store-cart-sync";
 import { toast } from "sonner";
 import { PublicStoreCatalog, StoreMegaMenu, categoryNames } from "./public-store-catalog";
 import {
@@ -51,13 +52,14 @@ export function PublicStore({
   const [hydratedKey, setHydratedKey] = useState("");
   const currency = data?.store?.currency ?? "EUR";
   const cartStorageKey = storeCartKey(data?.collection?._id ?? identifier);
+  useStoreCartSync(cartStorageKey, hydratedKey === cartStorageKey, setCart, data?.products);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const collectionSets = data?.collection?.sets ?? [];
   const photoPage = useStoreGalleryImages(identifier, siteSlug, gallerySlug, Boolean(digitalProduct && digitalProduct.requiresPhoto !== false && !digitalProduct.noImageRequired));
 
   useEffect(() => {
     let active = true;
-    void browserStorageReady().then(() => {
+    void browserStorageReady({ refresh: true }).then(() => {
       if (!active) return;
       const saved = loadStoreCart(cartStorageKey);
       setCart(data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved);

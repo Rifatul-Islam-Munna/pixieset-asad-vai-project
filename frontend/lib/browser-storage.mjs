@@ -34,7 +34,7 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
     if (!win) return null;
     let current = sessions.get(win);
     if (!current) {
-      current = { win, values: new Map(), dirty: new Map(), ready: null, sending: null, timer: null, authenticated: false, account: undefined, remote: false, hydrated: false };
+      current = { win, values: new Map(), dirty: new Map(), changedAt: new Map(), version: 0, ready: null, refreshing: null, sending: null, timer: null, authenticated: false, account: undefined, remote: false, hydrated: false };
       sessions.set(win, current);
     }
     return current;
@@ -101,12 +101,15 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
     if (current.timer !== null || typeof current.win.fetch !== "function") return;
     current.timer = setTimeout(() => { current.timer = null; void flush(); }, 150);
   }
-  function applyRemote(current, payload) {
+  function applyRemote(current, payload, startedAt) {
     if (!Array.isArray(payload?.entries)) return;
     if (current.account !== undefined && current.account !== payload.account) {
       for (const id of current.values.keys()) {
         const key = id.slice(id.indexOf(":") + 1);
         if (privateStorageKey(key)) {
+          // A draft created after signing in from an anonymous page has no old
+          // account owner. Keep that pending write when the server confirms login.
+          if (current.account === null && payload.authenticated && current.dirty.has(id)) continue;
           current.values.delete(id);
           current.dirty.delete(id);
           diskWrite(current.win, id.startsWith("local:") ? "local" : "session", key, null);
@@ -118,7 +121,8 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
     for (const entry of payload.entries) {
       if (!entry || !["local", "session"].includes(entry.area) || !knownKey(entry.key) || (entry.value !== null && typeof entry.value !== "string") || !Number.isFinite(Date.parse(entry.expiresAt)) || Date.parse(entry.expiresAt) <= Date.now()) continue;
       const id = slot(entry.area, entry.key);
-      if (current.dirty.has(id)) continue;
+      if (current.dirty.has(id) || (current.changedAt.get(id) ?? 0) > startedAt) continue;
+      if (current.values.has(id) && current.values.get(id) === entry.value) continue;
       current.values.set(id, entry.value);
       diskWrite(current.win, entry.area, entry.key, entry.value);
       emit(current, entry.area, entry.key);
@@ -127,14 +131,17 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
   async function ready(options = {}) {
     const current = state();
     if (!current || typeof current.win.fetch !== "function") return;
+    if (current.refreshing) return current.refreshing;
     if (current.ready && !options.refresh) return current.ready;
-    if (options.refresh && current.ready) await current.ready;
-    current.ready = (async () => {
+    const previous = current.ready;
+    const pending = (async () => {
+      if (previous) await previous;
+      const startedAt = current.version;
       try {
         const response = await request(current, "/api/browser-state");
         if (!response.ok) return;
         const payload = (await response.json()).data;
-        applyRemote(current, payload);
+        applyRemote(current, payload, startedAt);
         current.remote = true;
         // Migrate existing browser values only when no server value/tombstone exists.
         const remoteKeys = new Set((payload?.entries ?? []).map((entry) => slot(entry.area, entry.key)));
@@ -147,7 +154,9 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
       } catch { /* Offline pages keep using the guarded cache and memory. */ }
       finally { current.hydrated = true; }
     })();
-    await current.ready;
+    current.ready = pending;
+    if (options.refresh) current.refreshing = pending;
+    try { await pending; } finally { if (current.refreshing === pending) current.refreshing = null; }
     if (current.dirty.size && !current.sending) schedule(current);
   }
   async function flush() {
@@ -162,8 +171,14 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
       await ready();
       if (!current.remote) await ready({ refresh: true });
       if (!current.remote) return false;
+      // Auth cookies can change in another tab or after an in-app login. Never
+      // decide whether owner drafts may be saved using cached startup metadata.
+      if ([...current.dirty.values()].some((change) => privateStorageKey(change.key))) await ready({ refresh: true });
       while (current.dirty.size) {
-        const changes = [...current.dirty.values()].filter((change) => (!privateStorageKey(change.key) || current.authenticated) && fitsServerValue(change.key, change.value)).slice(0, 40);
+        const eligible = [...current.dirty.values()].filter((change) => (!privateStorageKey(change.key) || current.authenticated) && fitsServerValue(change.key, change.value));
+        // A failed/expired owner login must never block the anonymous cart batch.
+        const publicChanges = eligible.filter((change) => !privateStorageKey(change.key));
+        const changes = (publicChanges.length ? publicChanges : eligible).slice(0, 40);
         if (!changes.length) return false;
         // Keep every HTTP body bounded, including temporary document previews.
         while (changes.length > 1 && JSON.stringify({ changes }).length > 700_000) changes.pop();
@@ -197,19 +212,23 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
         if (!current) return;
         const value = String(input);
         const id = slot(area, key);
+        const changed = !current.values.has(id) || current.values.get(id) !== value;
+        current.changedAt.set(id, ++current.version);
         current.values.set(id, value);
         diskWrite(current.win, area, key, value);
         if (knownKey(key)) { current.dirty.set(id, { area, key, value }); schedule(current); }
-        emit(current, area, key);
+        if (changed) emit(current, area, key);
       },
       removeItem(key) {
         const current = state();
         if (!current) return;
         const id = slot(area, key);
+        const changed = !current.values.has(id) || current.values.get(id) !== null;
+        current.changedAt.set(id, ++current.version);
         current.values.set(id, null);
         diskWrite(current.win, area, key, null);
         if (knownKey(key)) { current.dirty.set(id, { area, key, value: null }); schedule(current); }
-        emit(current, area, key);
+        if (changed) emit(current, area, key);
       },
       clear() { const current = state(); if (current) for (const key of keys(current, area)) this.removeItem(key); },
     };
@@ -218,9 +237,10 @@ export function createBrowserStorageClient(getWindow = () => typeof window === "
     const current = state();
     if (!current) return null;
     await ready();
+    const startedAt = current.version;
     if (typeof current.win.fetch === "function") try {
       const response = await request(current, "/api/browser-state?" + new URLSearchParams({ area, key }));
-      if (response.ok) applyRemote(current, (await response.json()).data);
+      if (response.ok) applyRemote(current, (await response.json()).data, startedAt);
     } catch { /* Keep the last known value offline. */ }
     return (area === "local" ? local : session).getItem(key);
   }

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { browserStorageReady } from "@/lib/browser-storage.mjs";
+import { useStoreCartSync } from "@/hooks/use-store-cart-sync";
 import Link from "next/link";
 import { ShoppingBag, LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -24,12 +25,13 @@ export function PublicStoreCheckoutPage({
   const cartKey = storeCartKey(data?.collection?._id ?? identifier);
   const [items, setItems] = useState<PublicStoreCartItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  useStoreCartSync(cartKey, loaded, setItems, data?.products);
   const [catalogChanged, setCatalogChanged] = useState(false);
   const count = useMemo(() => items.reduce((sum, item) => sum + item.quantity, 0), [items]);
 
   useEffect(() => {
     let active = true;
-    void browserStorageReady().then(() => {
+    void browserStorageReady({ refresh: true }).then(() => {
       if (!active) return;
       const saved = loadStoreCart(cartKey);
       const valid = data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved;

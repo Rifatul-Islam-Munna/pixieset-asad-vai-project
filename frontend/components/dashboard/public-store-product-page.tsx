@@ -6,6 +6,7 @@ import Link from "next/link";
 import { imageDisplayName } from "@/lib/image-display-name";
 import { ChevronDown, ImageIcon, ShoppingBag } from "lucide-react";
 import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
+import { useStoreCartSync } from "@/hooks/use-store-cart-sync";
 import { toast } from "sonner";
 import { groupedProductOptions } from "@/lib/store-product-options";
 import { PublicProductOptionControls } from "./public-product-option-controls";
@@ -71,6 +72,7 @@ export function PublicStoreProductPage({
   const [activePreview, setActivePreview] = useState(0);
   const [infoOpen, setInfoOpen] = useState(true);
   const cartKey = storeCartKey(data?.collection?._id ?? identifier);
+  useStoreCartSync(cartKey, hydratedKey === cartKey, setCart, data?.products);
   const requiresPhoto = product?.requiresPhoto !== false && !product?.noImageRequired;
   const photoPage = useStoreGalleryImages(identifier, siteSlug, gallerySlug, Boolean(product && data?.store?.enabled && requiresPhoto), initialImageId);
   const photos = photoPage.images.filter((image) => product?.type === "digital-download" || (image.mediaType !== "video" && !image.mimetype?.startsWith("video/")));
@@ -82,7 +84,7 @@ export function PublicStoreProductPage({
 
   useEffect(() => {
     let active = true;
-    void browserStorageReady().then(() => {
+    void browserStorageReady({ refresh: true }).then(() => {
       if (!active) return;
       const saved = loadStoreCart(cartKey);
       setCart(data?.store?.enabled && data.products ? reconcileStoreCart(saved, data.products) : saved);
