@@ -3,6 +3,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
 import { mergeHomeCms, type HomeCmsData } from "@/lib/home-cms";
 import { apiBaseUrl } from "@/lib/api-base-url";
 import { BackendRequestError, fetchBackendJson } from "@/lib/backend-request";
@@ -412,6 +413,7 @@ export type AdminPurchaseLineItem = {
 };
 
 export type AdminPurchaseDetails = {
+  billingCustomer?: PlanCheckoutCustomer;
   productType?: string;
   planId?: string;
   planName?: string;

@@ -187,11 +187,11 @@ export function AdminPurchaseHistoryPage({ initialData }: { initialData: AdminPu
                     </div>
                   </td>
                   <td className="px-5 py-4">
-                    <p className="font-semibold text-[#393340]">{item.user?.name || item.details.customer?.name || "Unknown user"}</p>
+                    <p className="font-semibold text-[#393340]">{item.details.billingCustomer?.name || item.user?.name || item.details.customer?.name || "Unknown user"}</p>
                     <p className="mt-1 text-xs text-[#817b89]">
                       {item.recordType === "store-order" && item.details.customer?.name
                         ? `Buyer: ${item.details.customer.name} · ${item.details.customer.email || "No buyer email"}`
-                        : item.user?.email || item.details.customer?.email || item.user?.phoneNumber || "No contact details"}
+                        : item.details.billingCustomer?.email || item.user?.email || item.details.customer?.email || item.user?.phoneNumber || "No contact details"}
                     </p>
                   </td>
                   <td className="px-5 py-4 font-semibold tabular-nums text-[#292431]">{money(item.amount, item.currency)}</td>
@@ -269,6 +269,7 @@ function DetailLine({ label, value }: { label: string; value: ReactNode }) {
 function PurchaseDetails({ item, onClose }: { item: AdminPurchaseRecord; onClose: () => void }) {
   const details = item.details ?? {};
   const address = details.customer?.address;
+  const billing = details.billingCustomer;
   return (
     <div className="fixed inset-0 z-[70] flex items-end justify-center bg-[#17121f]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section role="dialog" aria-modal="true" aria-label="Purchase details" className="max-h-[92dvh] w-full max-w-3xl overflow-y-auto rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
@@ -314,6 +315,21 @@ function PurchaseDetails({ item, onClose }: { item: AdminPurchaseRecord; onClose
             </DetailCard>
           </div>
           <div className="space-y-4">
+            {item.recordType === "plan" && (
+              <DetailCard title="Checkout contact & billing" icon={UserRound}>
+                {billing ? <>
+                  <DetailLine label="Full name" value={billing.name} />
+                  <DetailLine label="Email" value={billing.email} />
+                  <DetailLine label="Phone" value={billing.phone} />
+                  <DetailLine label="Country" value={billing.address.country} />
+                  <DetailLine label="Street address" value={billing.address.street} />
+                  <DetailLine label="Apartment / suite" value={billing.address.apartment} />
+                  <DetailLine label="City" value={billing.address.city} />
+                  <DetailLine label="State / region" value={billing.address.state} />
+                  <DetailLine label="Postal code" value={billing.address.postalCode} />
+                </> : <p className="py-2 text-sm text-[#817b89]">No checkout billing details were recorded for this purchase.</p>}
+              </DetailCard>
+            )}
             {item.recordType === "plan" ? (
               <DetailCard title="Subscription details" icon={BadgeCheck}>
                 <DetailLine label="Product" value={labelize(details.productType)} />

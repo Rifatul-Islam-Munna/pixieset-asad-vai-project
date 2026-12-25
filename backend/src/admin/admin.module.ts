@@ -17,6 +17,7 @@ import { StoreOrder, StoreOrderSchema } from 'src/store/entities/store-order.ent
 import { FaceSearchModule } from 'src/face-search/face-search.module';
 import { StoreModule } from 'src/store/store.module';
 import { PlanPurchase, PlanPurchaseSchema } from './entities/plan-purchase.entity';
+import { PlanCheckout, PlanCheckoutSchema } from './entities/plan-checkout.entity';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { PlanPurchase, PlanPurchaseSchema } from './entities/plan-purchase.entit
       { name: AdminPayPalSetting.name, schema: AdminPayPalSettingSchema },
       { name: StoreOrder.name, schema: StoreOrderSchema },
       { name: PlanPurchase.name, schema: PlanPurchaseSchema },
+      { name: PlanCheckout.name, schema: PlanCheckoutSchema },
     ]),
     FaceSearchModule,
     StoreModule,

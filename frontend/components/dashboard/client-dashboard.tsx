@@ -19,6 +19,8 @@ import {
 } from "react";
 import Link from "next/link";
 import { FaceIndexProgressBar } from "@/components/dashboard/face-index-progress";
+import { PlanCheckoutDialog } from "@/components/dashboard/plan-checkout-dialog";
+import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
 import { resolveCollectionSetSelection, type CollectionSetSelection } from "@/lib/collection-set-selection";
 import { PageHelp } from "@/components/dashboard/dashboard-help";
 import { collectionMarketingHelp, dashboardHelpForPath } from "@/lib/dashboard-help";
@@ -1711,6 +1713,7 @@ function StoragePlanPanel() {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [checkoutSelection, setCheckoutSelection] = useState<AdminPlan | null>(null);
   const [billingInterval, setBillingInterval] = useState<"month" | "year">(
     "month",
   );
@@ -1774,11 +1777,16 @@ function StoragePlanPanel() {
   const emailPercent =
     emailLimit > 0 ? Math.min(100, (emailsUsed / emailLimit) * 100) : 0;
 
-  const buyPlan = (planId: string) => {
+  const buyPlan = (plan: AdminPlan, customer?: PlanCheckoutCustomer) => {
+    if (!customer) {
+      setError("");
+      setCheckoutSelection(plan);
+      return;
+    }
     startTransition(async () => {
       setError("");
       try {
-        const result = await checkoutPlan(planId, billingInterval, paymentProvider);
+        const result = await checkoutPlan(plan._id, billingInterval, paymentProvider, "client-gallery", customer);
         if (result.checkoutUrl) window.location.href = result.checkoutUrl;
         else if (result.activated) {
           setData(await getBillingOverview());
@@ -1951,11 +1959,12 @@ function StoragePlanPanel() {
                 className="mt-6 h-11 w-full rounded-none bg-[#111] text-white"
                 disabled={
                   pending ||
+                  (!data?.paymentMethods.stripe && !data?.paymentMethods.paypal) ||
                   (billingInterval === "year"
                     ? !yearlyAvailable
                     : !Number(plan.priceMonthly ?? 0))
                 }
-                onClick={() => buyPlan(plan._id)}
+                onClick={() => buyPlan(plan)}
               >
                 {pending ? (
                   <Loader2 className="size-4 animate-spin" />
@@ -1967,6 +1976,7 @@ function StoragePlanPanel() {
           );
         })}
       </div>
+      {checkoutSelection && <PlanCheckoutDialog plan={checkoutSelection} billingInterval={billingInterval} paymentProvider={paymentProvider} pending={pending} error={error} initialContact={user} onClose={() => { setCheckoutSelection(null); setError(""); }} onSubmit={(customer) => buyPlan(checkoutSelection, customer)} />}
     </div>
   );
 }

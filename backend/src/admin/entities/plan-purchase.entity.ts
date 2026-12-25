@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
+import type { PlanCheckoutCustomer } from '../plan-checkout-customer';
 
 export type PlanPurchaseDocument = HydratedDocument<PlanPurchase>;
 
@@ -10,6 +11,7 @@ export class PlanPurchase {
   @Prop({ required: true, index: true }) userId: string;
   @Prop({ required: true }) planId: string;
   @Prop({ required: true }) planName: string;
+  @Prop({ type: Object }) customer?: PlanCheckoutCustomer;
   @Prop({ required: true, default: 0 }) amount: number;
   @Prop({ required: true, enum: ['month', 'year'], default: 'month' }) billingInterval: 'month' | 'year';
   @Prop({ required: true, enum: ['admin', 'checkout', 'free'] }) source: 'admin' | 'checkout' | 'free';

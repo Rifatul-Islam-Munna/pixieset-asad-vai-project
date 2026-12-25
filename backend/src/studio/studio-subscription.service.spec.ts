@@ -78,7 +78,7 @@ describe('independent Studio Manager subscriptions',()=>{
     const plan={_id:'studio-1',productType:'studio-manager',name:'Studio Pro',priceMonthly:20,priceYearly:200};
     const updateOne=jest.fn().mockResolvedValue({});
     const purchases={exists:jest.fn().mockResolvedValue(false),updateOne:jest.fn().mockResolvedValue({})};
-    Object.assign(admin,{planModel:{findById:jest.fn().mockReturnValue({lean:jest.fn().mockResolvedValue(plan)})},userModel:{updateOne},planPurchaseModel:purchases});
+    Object.assign(admin,{planModel:{findById:jest.fn().mockReturnValue({lean:jest.fn().mockResolvedValue(plan)})},userModel:{updateOne},planPurchaseModel:purchases,planCheckoutModel:{findOne:jest.fn().mockReturnValue({lean:jest.fn().mockResolvedValue(null)})}});
     await admin.assignPlanToUser('user-1','studio-1','checkout','stripe-session','month');
     const update=updateOne.mock.calls[0][1];
     expect(update.$set).toMatchObject({studioPlanId:'studio-1',studioPlanName:'Studio Pro',studioPlanExpiresAt:expect.any(Date)});

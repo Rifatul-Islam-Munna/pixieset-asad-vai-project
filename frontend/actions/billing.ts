@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { apiBaseUrl } from "@/lib/api-base-url";
 import { BackendRequestError, fetchBackendJson } from "@/lib/backend-request";
 import type { AdminPlan, AdminFreePlanSetting } from "./admin";
+import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
 
 const baseUrl = apiBaseUrl();
 
@@ -26,6 +27,8 @@ export type BillingUser = {
   studioPlanBillingInterval?: "month"|"year";
   _id: string;
   name?: string;
+  email?: string;
+  phoneNumber?: string;
   avatar?: string;
   planId?: string;
   planName?: string;
@@ -147,7 +150,7 @@ export async function getPublicPaymentMethods(): Promise<BillingPaymentMethods> 
   }
 }
 
-export async function checkoutPlan(planId: string, billingInterval: "month" | "year" = "month", paymentProvider?: "stripe" | "paypal", productType: "client-gallery" | "studio-manager" = "client-gallery") {
+export async function checkoutPlan(planId: string, billingInterval: "month" | "year" = "month", paymentProvider?: "stripe" | "paypal", productType: "client-gallery" | "studio-manager" = "client-gallery", customer?: PlanCheckoutCustomer) {
   const origin = await requestOrigin();
   const destination = productType === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
   const successUrl = paymentProvider === "paypal"
@@ -160,6 +163,7 @@ export async function checkoutPlan(planId: string, billingInterval: "month" | "y
       cancelUrl: `${origin}${destination}?plan=cancel`,
       billingInterval,
       paymentProvider,
+      customer,
     }),
   });
   return data;

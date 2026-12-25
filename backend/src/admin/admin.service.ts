@@ -25,6 +25,8 @@ import { StoreDefaultProductService } from 'src/store/store-default-product.serv
 import { FreePlanSettingDto } from './dto/free-plan-setting.dto';
 import { FreePlanSettingService } from './free-plan-setting.service';
 import { PlanPurchase, PlanPurchaseDocument } from './entities/plan-purchase.entity';
+import { PlanCheckout, PlanCheckoutDocument } from './entities/plan-checkout.entity';
+import { normalizePlanCheckoutCustomer } from './plan-checkout-customer';
 import { capturePayPalOrder, createPayPalOrder, getPayPalOrder, paypalAccessToken, paypalCaptureCompleted, verifyPayPalWebhookSignature, type PayPalConfig, type PayPalWebhookHeaders } from '../lib/paypal';
 
 @Injectable()
@@ -46,6 +48,7 @@ export class AdminService implements OnModuleInit {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly mailService: MailService,
+    @InjectModel(PlanCheckout.name) private readonly planCheckoutModel: Model<PlanCheckoutDocument>,
   ) {}
 
   async onModuleInit() {
@@ -513,12 +516,11 @@ export class AdminService implements OnModuleInit {
     return { success: true, environment: config.environment, message: `PayPal ${config.environment} credentials are valid` };
   }
 
-  async createPlanCheckout(userId: string, planId: string, requestedInterval?: string, successUrl?: string, cancelUrl?: string, paymentProvider?: string) {
-    const [plan, stripeSettings, paypalSettings, user] = await Promise.all([
+  async createPlanCheckout(userId: string, planId: string, requestedInterval?: string, successUrl?: string, cancelUrl?: string, paymentProvider?: string, customerInput?: unknown) {
+    const [plan, stripeSettings, paypalSettings] = await Promise.all([
       this.planModel.findOne({ _id: planId, active: true }).lean(),
       this.getRawStripeSettings(),
       this.getRawPayPalSettings(),
-      this.userModel.findById(userId).lean(),
     ]);
     if (!plan) throw new NotFoundException('Plan not found');
     const billingInterval: 'month' | 'year' = requestedInterval === 'year' ? 'year' : 'month';
@@ -527,11 +529,12 @@ export class AdminService implements OnModuleInit {
     if (billingInterval === 'year' && (!plan.yearlyEnabled || Number(plan.priceYearly ?? 0) <= 0)) {
       throw new BadRequestException('Yearly billing is not available for this plan');
     }
-    const amount = billingInterval === 'year' ? Number(plan.priceYearly ?? 0) : Number(plan.priceMonthly ?? 0);
+    const amount = Number(Number(billingInterval === 'year' ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0).toFixed(2));
     if (amount <= 0) {
       const activatedPlan = await this.assignPlanToUser(userId, plan._id.toString(), 'free', undefined, billingInterval);
       return { activated: true, checkoutUrl: null, sessionId: null, plan: activatedPlan };
     }
+    const customer = normalizePlanCheckoutCustomer(customerInput);
     const stripeReady = Boolean(stripeSettings.enabled && stripeSettings.secretKey && stripeSettings.publishableKey);
     const paypalConfig = this.paypalConfig(paypalSettings);
     const paypalReady = Boolean(paypalConfig.enabled && paypalConfig.clientId && paypalConfig.clientSecret);
@@ -555,6 +558,10 @@ export class AdminService implements OnModuleInit {
         returnUrl: successUrl || `${frontendUrl}${checkoutDestination}?plan=success&provider=paypal`,
         cancelUrl: cancelUrl || `${frontendUrl}${checkoutDestination}?plan=cancel`,
       });
+      await this.planCheckoutModel.create({
+        userId, planId: plan._id.toString(), paypalOrderId: result.order.id, amount, customer,
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      });
       return { checkoutUrl: result.approveUrl, paypalOrderId: result.order.id, paymentProvider: 'paypal' };
     }
 
@@ -574,7 +581,7 @@ export class AdminService implements OnModuleInit {
           },
         },
       }],
-      customer_email: user?.email || undefined,
+      customer_email: customer.email,
       success_url: successUrl || `${process.env.FRONTEND_URL ?? 'https://gallerista.app'}${checkoutDestination}?plan=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: cancelUrl || `${process.env.FRONTEND_URL ?? 'https://gallerista.app'}${checkoutDestination}?plan=cancel`,
       metadata: {
@@ -584,7 +591,10 @@ export class AdminService implements OnModuleInit {
         billingInterval,
       },
     });
-
+    await this.planCheckoutModel.create({
+      userId, planId: plan._id.toString(), stripeSessionId: session.id, amount, customer,
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    });
     return { checkoutUrl: session.url, sessionId: session.id, paymentProvider: 'stripe' };
   }
 
@@ -615,7 +625,8 @@ export class AdminService implements OnModuleInit {
     const plan = await this.planModel.findById(planId).lean();
     if (!plan) throw new NotFoundException('Plan not found');
     const billingInterval: 'month' | 'year' = interval === 'year' ? 'year' : 'month';
-    const expectedAmount = Number((billingInterval === 'year' ? plan.priceYearly : plan.priceMonthly) ?? 0).toFixed(2);
+    const checkout = await this.planCheckoutModel.findOne({ userId, planId, paypalOrderId: orderId }).lean();
+    const expectedAmount = Number(checkout?.amount ?? (billingInterval === 'year' ? plan.priceYearly : plan.priceMonthly) ?? 0).toFixed(2);
     const unitAmount = order?.purchase_units?.[0]?.amount;
     if (String(unitAmount?.currency_code ?? '').toUpperCase() !== 'EUR' || Number(unitAmount?.value) !== Number(expectedAmount)) {
       throw new BadRequestException('PayPal payment amount does not match the selected plan');
@@ -635,21 +646,15 @@ export class AdminService implements OnModuleInit {
   async handleStripeWebhook(signature: string | undefined, rawBody: Buffer) {
     const settings = await this.getRawStripeSettings();
     if (!settings.secretKey) throw new BadRequestException('Stripe secret key is missing');
+    if (!settings.webhookSecret) throw new BadRequestException('Stripe webhook secret is missing');
+    if (!signature) throw new BadRequestException('Stripe signature is missing');
     const stripe = new Stripe(settings.secretKey);
-    let event: any;
-
-    if (settings.webhookSecret) {
-      if (!signature) throw new BadRequestException('Stripe signature is missing');
-      event = stripe.webhooks.constructEvent(rawBody, signature, settings.webhookSecret);
-    } else {
-      event = JSON.parse(rawBody.toString()) as any;
-    }
+    const event = stripe.webhooks.constructEvent(rawBody, signature, settings.webhookSecret);
 
     if (event.type === 'checkout.session.completed') {
-      const webhookSession = event.data.object as any;
-      const session = webhookSession?.id
-        ? await stripe.checkout.sessions.retrieve(webhookSession.id)
-        : webhookSession;
+      const sessionId = event.data.object?.id;
+      if (!sessionId) throw new BadRequestException('Stripe checkout session ID is missing');
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
       if (session.metadata?.type === 'plan' && session.payment_status === 'paid' && session.metadata.userId && session.metadata.planId) {
         const billingInterval = session.metadata.billingInterval === 'year' ? 'year' : 'month';
         await this.assignPlanToUser(session.metadata.userId, session.metadata.planId, 'checkout', session.id, billingInterval);
@@ -691,6 +696,12 @@ export class AdminService implements OnModuleInit {
     if (!plan) throw new NotFoundException('Plan not found');
     if (stripeSessionId && await this.planPurchaseModel.exists({ stripeSessionId })) return plan;
     if (paypalOrderId && await this.planPurchaseModel.exists({ paypalOrderId })) return plan;
+    const checkout = stripeSessionId || paypalOrderId
+      ? await this.planCheckoutModel.findOne({
+          userId, planId: plan._id.toString(),
+          ...(stripeSessionId ? { stripeSessionId } : { paypalOrderId }),
+        }).lean()
+      : null;
     const expiresAt = new Date();
     expiresAt.setUTCDate(expiresAt.getUTCDate() + (billingInterval === 'year' ? 365 : 30));
     if (plan.productType === 'studio-manager') {
@@ -720,9 +731,9 @@ export class AdminService implements OnModuleInit {
         ...(source !== 'checkout' ? { $unset: { planExpiresAt: '' } } : {}),
       },
     );
-    const amount = billingInterval === 'year' ? Number(plan.priceYearly ?? 0) : Number(plan.priceMonthly ?? 0);
+    const amount = checkout?.amount ?? (billingInterval === 'year' ? Number(plan.priceYearly ?? 0) : Number(plan.priceMonthly ?? 0));
     const paymentProvider = paypalOrderId ? 'paypal' : stripeSessionId ? 'stripe' : source === 'free' ? 'free' : 'admin';
-    const purchase = { productType: plan.productType ?? 'client-gallery', ...(source === 'checkout' ? {expiresAt} : {}), userId, planId: plan._id.toString(), planName: plan.name, amount, billingInterval, source, stripeSessionId, paypalOrderId, paymentProvider, status: source === 'checkout' ? 'paid' : 'active' } as const;
+    const purchase = { productType: plan.productType ?? 'client-gallery', ...(source === 'checkout' ? {expiresAt} : {}), ...(checkout?.customer ? { customer: checkout.customer } : {}), userId, planId: plan._id.toString(), planName: plan.name, amount, billingInterval, source, stripeSessionId, paypalOrderId, paymentProvider, status: source === 'checkout' ? 'paid' : 'active' } as const;
     if (stripeSessionId) await this.planPurchaseModel.updateOne({ stripeSessionId }, { $setOnInsert: purchase }, { upsert: true });
     else if (paypalOrderId) await this.planPurchaseModel.updateOne({ paypalOrderId }, { $setOnInsert: purchase }, { upsert: true });
     else await this.planPurchaseModel.create(purchase);
@@ -805,6 +816,12 @@ export class AdminService implements OnModuleInit {
       planFilter.$or = [
         ...userClause,
         { planName: regex },
+        { 'customer.name': regex },
+        { 'customer.email': regex },
+        { 'customer.phone': regex },
+        { 'customer.address.country': regex },
+        { 'customer.address.city': regex },
+        { 'customer.address.postalCode': regex },
         { planId: regex },
         { stripeSessionId: regex },
         { paypalOrderId: regex },
@@ -867,6 +884,7 @@ export class AdminService implements OnModuleInit {
           productType: purchase.productType ?? 'client-gallery',
           planId: purchase.planId,
           planName: purchase.planName,
+          billingCustomer: purchase.customer,
           billingInterval: purchase.billingInterval,
           expiresAt: purchase.expiresAt,
           stripeSessionId: purchase.stripeSessionId,
