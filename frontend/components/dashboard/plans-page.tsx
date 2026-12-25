@@ -2,12 +2,12 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowLeft, BriefcaseBusiness, Check, Images, Loader2, Search } from "lucide-react";
 import { checkoutPlan, getPublicPaymentMethods, type BillingPaymentMethods } from "@/actions/billing";
 import type { AdminPlan, AdminFreePlanSetting } from "@/actions/admin";
 import { cn } from "@/lib/utils";
-import { PlanCheckoutDialog } from "@/components/dashboard/plan-checkout-dialog";
-import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
+import { planCheckoutHref } from "@/lib/plan-checkout";
 
 type Product = "client-gallery" | "studio-manager";
 type ComparisonRow = {label:string;value:(plan:AdminPlan)=>string|boolean};
@@ -38,6 +38,7 @@ function freeStudio(free:AdminFreePlanSetting):AdminPlan{
 }
 
 export function PlansPage({plans,freePlan,loadError=""}:{plans:AdminPlan[];freePlan?:AdminFreePlanSetting|null;loadError?:string}){
+  const router=useRouter();
   const [product,setProduct]=useState<Product>("client-gallery");
   const [interval,setInterval]=useState<"month"|"year">("month");
   const [query,setQuery]=useState("");
@@ -46,14 +47,16 @@ export function PlansPage({plans,freePlan,loadError=""}:{plans:AdminPlan[];freeP
   const [pending,startTransition]=useTransition();
   const [pendingId,setPendingId]=useState("");
   const [error,setError]=useState("");
-  const [checkoutSelection,setCheckoutSelection]=useState<AdminPlan|null>(null);
   useEffect(()=>{
-    if(new URLSearchParams(window.location.search).get("product")==="studio-manager"){
+    const params=new URLSearchParams(window.location.search);
+    if(params.get("product")==="studio-manager"){
       // Read the initial tab from the URL without requiring a server-side searchParams boundary.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setProduct("studio-manager");
     }
-    void getPublicPaymentMethods().then(m=>{setMethods(m);if(m.paypal&&!m.stripe)setProvider("paypal");});
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if(params.get("interval")==="year")setInterval("year");
+    void getPublicPaymentMethods().then(m=>{setMethods(m);if(m.paypal&&(!m.stripe||params.get("provider")==="paypal"))setProvider("paypal");});
   },[]);
   const filtered=useMemo(()=>{
     const selected=plans.filter(p=>p.active&&(p.productType??"client-gallery")===product);
@@ -65,13 +68,13 @@ export function PlansPage({plans,freePlan,loadError=""}:{plans:AdminPlan[];freeP
   const isFree=(p:AdminPlan)=>Number(p.priceMonthly??0)===0&&!p.yearlyEnabled;
   const available=(p:AdminPlan)=>isFree(p)||interval==="month"||Boolean(p.yearlyEnabled&&Number(p.priceYearly??0)>0);
   const price=(p:AdminPlan)=>isFree(p)?0:interval==="year"?Number(p.priceYearly??0)/12:Number(p.priceMonthly??0);
-  const buy=(plan:AdminPlan,customer?:PlanCheckoutCustomer)=>{
+  const buy=(plan:AdminPlan)=>{
     setPendingId(plan._id);setError("");
     if(plan._id==="studio-free"||plan._id==="gallery-free"){window.location.href=plan._id==='studio-free'?'/dashboard/studio-management/subscription':'/dashboard/client-gallery/storage';return;}
-    if(!isFree(plan)&&!customer){setCheckoutSelection(plan);return;}
+    if(!isFree(plan)){router.push(planCheckoutHref(plan._id,interval,provider,window.location.pathname==="/pricing"?"pricing":"plans"));return;}
     startTransition(async()=>{
       try{
-        const result=await checkoutPlan(plan._id,isFree(plan)?"month":interval,provider,product,customer);
+        const result=await checkoutPlan(plan._id,"month",provider,product);
         if(result.checkoutUrl)window.location.href=result.checkoutUrl;
         else if(result.activated)window.location.href=product==="studio-manager"?"/dashboard/studio-management/subscription":"/dashboard/client-gallery/storage";
         else setError("Checkout URL missing.");
@@ -112,6 +115,5 @@ export function PlansPage({plans,freePlan,loadError=""}:{plans:AdminPlan[];freeP
         </div></div>
       </>}
     </div>
-    {checkoutSelection&&<PlanCheckoutDialog plan={checkoutSelection} billingInterval={interval} paymentProvider={provider} pending={pending} error={error} onClose={()=>{setCheckoutSelection(null);setError("");}} onSubmit={customer=>buy(checkoutSelection,customer)}/>}
   </main>;
 }

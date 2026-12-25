@@ -19,8 +19,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { FaceIndexProgressBar } from "@/components/dashboard/face-index-progress";
-import { PlanCheckoutDialog } from "@/components/dashboard/plan-checkout-dialog";
-import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
+import { planCheckoutHref } from "@/lib/plan-checkout";
 import { resolveCollectionSetSelection, type CollectionSetSelection } from "@/lib/collection-set-selection";
 import { PageHelp } from "@/components/dashboard/dashboard-help";
 import { collectionMarketingHelp, dashboardHelpForPath } from "@/lib/dashboard-help";
@@ -219,7 +218,6 @@ import { GetRequestNormal, PostRequestAxios } from "@/api-hooks/api-hooks";
 import { useDashboardSettings } from "@/api-hooks/use-dashboard-settings";
 import { logOutUser } from "@/actions/auth";
 import {
-  checkoutPlan,
   confirmPlanCheckout,
   confirmPayPalPlanCheckout,
   getBillingOverview,
@@ -1709,11 +1707,9 @@ function StoreGetStartedPanel() {
 }
 
 function StoragePlanPanel() {
+  const router = useRouter();
   const billingQueryClient = useQueryClient();
-  const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [checkoutSelection, setCheckoutSelection] = useState<AdminPlan | null>(null);
   const [billingInterval, setBillingInterval] = useState<"month" | "year">(
     "month",
   );
@@ -1777,28 +1773,6 @@ function StoragePlanPanel() {
   const emailPercent =
     emailLimit > 0 ? Math.min(100, (emailsUsed / emailLimit) * 100) : 0;
 
-  const buyPlan = (plan: AdminPlan, customer?: PlanCheckoutCustomer) => {
-    if (!customer) {
-      setError("");
-      setCheckoutSelection(plan);
-      return;
-    }
-    startTransition(async () => {
-      setError("");
-      try {
-        const result = await checkoutPlan(plan._id, billingInterval, paymentProvider, "client-gallery", customer);
-        if (result.checkoutUrl) window.location.href = result.checkoutUrl;
-        else if (result.activated) {
-          setData(await getBillingOverview());
-          void invalidateBilling(billingQueryClient);
-          setNotice("Free plan activated successfully");
-        } else setError("Plan activation failed");
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Checkout failed");
-      }
-    });
-  };
-
   return (
     <div>
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1813,11 +1787,6 @@ function StoragePlanPanel() {
       {error && (
         <p className="mt-5 border-l-2 border-red-500 pl-3 text-sm font-semibold text-red-600">
           {error}
-        </p>
-      )}
-      {notice && (
-        <p className="mt-5 border-l-2 border-[#6337d8] pl-3 text-sm font-semibold text-[#5a2fc5]">
-          {notice}
         </p>
       )}
       <div
@@ -1958,25 +1927,19 @@ function StoragePlanPanel() {
               <Button
                 className="mt-6 h-11 w-full rounded-none bg-[#111] text-white"
                 disabled={
-                  pending ||
                   (!data?.paymentMethods.stripe && !data?.paymentMethods.paypal) ||
                   (billingInterval === "year"
                     ? !yearlyAvailable
                     : !Number(plan.priceMonthly ?? 0))
                 }
-                onClick={() => buyPlan(plan)}
+                onClick={() => router.push(planCheckoutHref(plan._id, billingInterval, paymentProvider, "storage"))}
               >
-                {pending ? (
-                  <Loader2 className="size-4 animate-spin" />
-                ) : (
-                  "Buy Plan"
-                )}
+                Buy Plan
               </Button>
             </article>
           );
         })}
       </div>
-      {checkoutSelection && <PlanCheckoutDialog plan={checkoutSelection} billingInterval={billingInterval} paymentProvider={paymentProvider} pending={pending} error={error} initialContact={user} onClose={() => { setCheckoutSelection(null); setError(""); }} onSubmit={(customer) => buyPlan(checkoutSelection, customer)} />}
     </div>
   );
 }

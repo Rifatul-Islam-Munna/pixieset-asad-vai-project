@@ -1,50 +1,69 @@
 "use client";
 
-import type { FormEvent } from "react";
-import { CreditCard, Loader2, LockKeyhole } from "lucide-react";
+import { useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
+import Link from "next/link";
+import { ArrowLeft, CreditCard, Loader2, LockKeyhole } from "lucide-react";
 import type { AdminPlan } from "@/actions/admin";
+import { checkoutPlan } from "@/actions/billing";
 import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+
+const subscribeToHydration = () => () => {};
 
 type Props = {
   plan: AdminPlan;
   billingInterval: "month" | "year";
   paymentProvider: "stripe" | "paypal";
-  pending: boolean;
-  error: string;
+  backHref: string;
+  paymentAvailable: boolean;
   initialContact?: { name?: string; email?: string; phoneNumber?: string };
-  onClose: () => void;
-  onSubmit: (customer: PlanCheckoutCustomer) => void;
 };
 
-export function PlanCheckoutDialog({ plan, billingInterval, paymentProvider, pending, error, initialContact, onClose, onSubmit }: Props) {
+export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backHref, paymentAvailable, initialContact }: Props) {
+  // Keep the server-rendered form inert until React can intercept submission.
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState("");
   const amount = Number(billingInterval === "year" ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0);
   const total = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(amount);
   const provider = paymentProvider === "paypal" ? "PayPal" : "Stripe";
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (pending) return;
+    if (!hydrated || pending || !paymentAvailable) return;
     const data = new FormData(event.currentTarget);
     const text = (key: string) => String(data.get(key) ?? "").trim();
-    onSubmit({
+    const customer: PlanCheckoutCustomer = {
       name: text("name"), email: text("email"), phone: text("phone"),
       address: {
         country: text("country"), street: text("street"), apartment: text("apartment"),
         city: text("city"), state: text("state"), postalCode: text("postalCode"),
       },
+    };
+    setError("");
+    startTransition(async () => {
+      try {
+        const result = await checkoutPlan(plan._id, billingInterval, paymentProvider, plan.productType ?? "client-gallery", customer);
+        if (result.checkoutUrl) window.location.href = result.checkoutUrl;
+        else if (result.activated) window.location.href = plan.productType === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
+        else setError("Checkout URL missing.");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Checkout failed.");
+      }
     });
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
-      <DialogContent showCloseButton={!pending} className="max-h-[90dvh] overflow-y-auto rounded-none bg-[#f8f7f4] p-5 sm:max-w-4xl sm:p-8">
-        <header className="pr-8">
-          <DialogTitle className="text-2xl">Plan checkout</DialogTitle>
-          <DialogDescription className="mt-2">Enter your contact and billing details to continue to secure payment.</DialogDescription>
+    <main className="min-h-dvh bg-[#f8f7f4] px-4 py-6 text-[#222] sm:px-8 sm:py-10">
+      <div className="mx-auto max-w-5xl">
+        <Link href={backHref} className="inline-flex min-h-10 items-center gap-2 text-sm text-[#666] hover:text-[#222]">
+          <ArrowLeft className="size-4" aria-hidden="true" /> Back to plans
+        </Link>
+        <header className="mb-8 mt-6">
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Plan checkout</h1>
+          <p className="mt-3 text-sm text-[#777]">Enter your contact and billing details to continue to secure payment.</p>
         </header>
         <div className="grid items-start gap-5 md:grid-cols-[0.8fr_1.2fr]">
-          <section aria-label="Order summary" className="border border-[#e8e5ed] bg-white p-5">
+          <section aria-label="Order summary" className="border border-[#e8e5ed] bg-white p-5 sm:p-6 md:sticky md:top-8">
             <h2 className="text-lg font-semibold">Order summary</h2>
             <p className="mt-5 text-xs text-[#777]">{plan.productType === "studio-manager" ? "Studio Manager" : "Client Gallery"}</p>
             <p className="mt-1 text-xl font-semibold">{plan.name}</p>
@@ -53,8 +72,9 @@ export function PlanCheckoutDialog({ plan, billingInterval, paymentProvider, pen
             <p className="mt-3 text-xs text-[#777]">One-time payment. No automatic renewal.</p>
             <p className="mt-5 flex items-center gap-2 text-xs text-[#6337d8]"><LockKeyhole className="size-3.5" />Secure payment with {provider}</p>
           </section>
-          <form onSubmit={submit} className="border border-[#e8e5ed] bg-white p-5">
-            <fieldset disabled={pending} className="min-w-0 space-y-5">
+          <form method="post" onSubmit={submit} aria-busy={!hydrated || pending} className="min-w-0 border border-[#e8e5ed] bg-white p-5 sm:p-6">
+            <noscript><p className="mb-4 text-sm text-amber-800">Enable JavaScript to continue to secure payment.</p></noscript>
+            <fieldset disabled={!hydrated || pending} className="min-w-0 space-y-5">
               <legend className="mb-4 text-lg font-semibold">Contact &amp; billing</legend>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Full name" name="name" autoComplete="name" maxLength={160} defaultValue={initialContact?.name} required />
@@ -73,15 +93,16 @@ export function PlanCheckoutDialog({ plan, billingInterval, paymentProvider, pen
                 </div>
               </section>
               {error && <p role="alert" className="bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-              <button type="submit" disabled={pending} className="flex h-11 w-full items-center justify-center gap-2 bg-[#6337d8] px-4 text-sm font-semibold text-white hover:bg-[#532ac2] disabled:cursor-wait disabled:opacity-60">
+              {!paymentAvailable && <p role="alert" className="bg-amber-50 p-3 text-sm text-amber-800">No paid checkout provider is enabled right now. Please try again later.</p>}
+              <button type="submit" disabled={!hydrated || pending || !paymentAvailable} className="flex min-h-11 w-full items-center justify-center gap-2 bg-[#6337d8] px-4 py-3 text-sm font-semibold text-white hover:bg-[#532ac2] disabled:cursor-not-allowed disabled:opacity-60">
                 {pending ? <Loader2 className="size-4 animate-spin" /> : <CreditCard className="size-4" />}
                 {pending ? "Opening payment…" : `Continue to ${provider} · ${total}`}
               </button>
             </fieldset>
           </form>
         </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </main>
   );
 }
 
