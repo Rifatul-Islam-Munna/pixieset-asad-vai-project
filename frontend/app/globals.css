@@ -356,6 +356,46 @@ body {
   margin-top: 0 !important;
   transform: none !important;
 }
+/* Keep Chatwoot inside the viewport, including mobile browser safe areas. */
+#cw-bubble-holder .woot-widget-bubble:not(.woot--hide) {
+  position: fixed !important;
+  right: calc(20px + env(safe-area-inset-right, 0px)) !important;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+#cw-widget-holder:not(.woot--hide):not(.has-unread-view) {
+  min-height: 0 !important;
+  max-height: calc(100vh - 124px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  max-height: calc(100dvh - 124px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+  right: calc(20px + env(safe-area-inset-right, 0px)) !important;
+  bottom: calc(104px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+@media (max-width: 667px) {
+  #cw-bubble-holder .woot-widget-bubble:not(.woot--hide) {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    right: calc(16px + env(safe-area-inset-right, 0px)) !important;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  #cw-bubble-holder .woot-widget-bubble svg {
+    margin: 0;
+  }
+
+  #cw-widget-holder:not(.woot--hide):not(.has-unread-view) {
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100vh !important;
+    max-height: 100dvh !important;
+    border-radius: 0;
+  }
+}
+
 /* Refined homepage Greek typography and logo reveal. */
 .home-greek,
 .home-greek h1,

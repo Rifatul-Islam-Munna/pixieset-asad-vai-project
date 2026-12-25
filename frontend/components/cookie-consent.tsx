@@ -21,11 +21,11 @@ let inMemoryChoice: string | null = null;
 let optionalVendorMounted = false;
 
 const copy = {
-  en: { settings: "Cookie settings", accept: "Accept optional", reject: "Reject optional", save: "Save choices", details: "Choose by purpose", policy: "Cookie policy", necessary: "Strictly necessary storage stays on.", analytics: "Analytics", support: "Support chat", translation: "Google translation" },
-  gr: { settings: "Ρυθμίσεις cookies", accept: "Αποδοχή προαιρετικών", reject: "Απόρριψη προαιρετικών", save: "Αποθήκευση επιλογών", details: "Επιλογή ανά σκοπό", policy: "Πολιτική cookies", necessary: "Η απολύτως απαραίτητη αποθήκευση παραμένει ενεργή.", analytics: "Αναλυτικά στοιχεία", support: "Συνομιλία υποστήριξης", translation: "Μετάφραση Google" },
+  en: { settings: "Cookie settings", accept: "Accept optional", reject: "Reject optional", save: "Save choices", details: "Choose by purpose", policy: "Cookie policy", necessary: "Strictly necessary storage stays on.", analytics: "Analytics", translation: "Google translation" },
+  gr: { settings: "Ρυθμίσεις cookies", accept: "Αποδοχή προαιρετικών", reject: "Απόρριψη προαιρετικών", save: "Αποθήκευση επιλογών", details: "Επιλογή ανά σκοπό", policy: "Πολιτική cookies", necessary: "Η απολύτως απαραίτητη αποθήκευση παραμένει ενεργή.", analytics: "Αναλυτικά στοιχεία", translation: "Μετάφραση Google" },
 };
 
-const purposes = ["analytics", "support", "translation"] as const;
+const purposes = ["analytics", "translation"] as const;
 const readServer = () => undefined;
 
 function readBrowser() {
@@ -116,7 +116,7 @@ export function CookieConsent({
   const t = copy[language];
   const isMarketing = loaded && marketingCookieRoute(pathname, window.location.hostname, rootDomain);
   const hasOptionalSiteVendor =
-    (gtmId && isMarketing && choices?.analytics) || (isMarketing && choices?.support) || (choices?.translation && cookieNoticeVisible(pathname));
+    (gtmId && isMarketing && choices?.analytics) || (choices?.translation && cookieNoticeVisible(pathname));
   const noticeVisible = loaded && cookieNoticeVisible(pathname);
   const onPolicyPage = pathname === "/legal/cookies" || pathname === "/legal/cookies/";
 
@@ -141,7 +141,7 @@ export function CookieConsent({
     <Preferences.Provider value={choices ?? NO_OPTIONAL_COOKIES}>
       {hasOptionalSiteVendor && <MarkVendorMounted />}
       {gtmId && isMarketing && choices?.analytics && <GoogleTagManager gtmId={gtmId} />}
-      {isMarketing && choices?.support && <ChatwootWidget />}
+      {isMarketing && <ChatwootWidget />}
       {choices?.translation && cookieNoticeVisible(pathname) && <GoogleTranslate />}
       <OpenCookieSettings.Provider value={() => setOpen(true)}>
         {children}

@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 
 type ChatwootWindow = Window & {
+  chatwootSettings?: Record<string, unknown>;
   chatwootSDK?: {
     run: (config: { websiteToken: string; baseUrl: string }) => void;
   };
@@ -11,6 +12,12 @@ type ChatwootWindow = Window & {
 export function ChatwootWidget() {
   useEffect(() => {
     const chatwootWindow = window as ChatwootWindow;
+    chatwootWindow.chatwootSettings = {
+      ...chatwootWindow.chatwootSettings,
+      hideMessageBubble: false,
+      position: "right",
+      type: "standard",
+    };
     const baseUrl = process.env.NEXT_PUBLIC_CHATWOOT_BASE_URL?.trim() ||
       "https://chat-chatwoot.wrtsxa.easypanel.host";
     const websiteToken = process.env.NEXT_PUBLIC_CHATWOOT_WEBSITE_TOKEN?.trim() ||

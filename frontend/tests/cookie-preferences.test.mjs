@@ -8,7 +8,7 @@ import {
 } from "../lib/cookie-preferences.ts";
 
 test("consent defaults to off and refuses invalid or expired data", () => {
-  assert.deepEqual(NO_OPTIONAL_COOKIES, { analytics: false, support: false, translation: false });
+  assert.deepEqual(NO_OPTIONAL_COOKIES, { analytics: false, translation: false });
   assert.equal(parseCookieChoices(null), null);
   assert.equal(parseCookieChoices("{"), null);
   assert.equal(parseCookieChoices('{"version":1,"expiresAt":1,"analytics":"yes"}'), null);
@@ -26,6 +26,14 @@ test("each purpose persists independently and withdrawal is detected", () => {
   assert.equal(withdrewCookieChoices(null, NO_OPTIONAL_COOKIES), false);
 });
 
+test("previous choices stay valid and the old support flag no longer controls consent", () => {
+  const legacy = { version: 1, expiresAt: 2000, analytics: false, translation: false };
+  for (const support of [false, true]) {
+    assert.deepEqual(parseCookieChoices(JSON.stringify({ ...legacy, support }), 1000), NO_OPTIONAL_COOKIES);
+  }
+  assert.equal(withdrewCookieChoices({ ...NO_OPTIONAL_COOKIES, support: true }, { ...NO_OPTIONAL_COOKIES, support: false }), false);
+});
+
 test("platform marketing tags do not start on tenant, admin or transaction URLs", () => {
   assert.equal(marketingCookieRoute("/", "www.gallerista.app", "gallerista.app"), true);
   assert.equal(marketingCookieRoute("/blog/example", "gallerista.app", "gallerista.app"), true);
@@ -38,11 +46,11 @@ test("platform marketing tags do not start on tenant, admin or transaction URLs"
 });
 
 test("revocation removes known optional cookie names, not session or language cookies", () => {
-  for (const name of ["_ga", "_ga_TEST", "_gid", "_gcl_aw", "cw_conversation", "cw_user_abc", "googtrans"]) {
+  for (const name of ["_ga", "_ga_TEST", "_gid", "_gcl_aw", "googtrans"]) {
     assert.equal(shouldClearOptionalCookie(name, NO_OPTIONAL_COOKIES), true, name);
     assert.equal(shouldClearOptionalCookie(name, ALL_OPTIONAL_COOKIES), false, name);
   }
-  for (const name of ["user", "access_token", "home_language", "gallery_session"]) {
+  for (const name of ["user", "access_token", "home_language", "gallery_session", "cw_conversation", "cw_user_abc"]) {
     assert.equal(shouldClearOptionalCookie(name, NO_OPTIONAL_COOKIES), false, name);
   }
 });
