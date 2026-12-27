@@ -45,6 +45,12 @@ export class BookingCollaborationInvitation {
 
   @Prop()
   respondedAt?: Date;
+
+  @Prop()
+  notificationReadAt?: string;
+
+  @Prop()
+  notificationDismissedAt?: string;
 }
 
 export const BookingCollaborationInvitationSchema = SchemaFactory.createForClass(BookingCollaborationInvitation);

@@ -32,6 +32,7 @@ describe('Studio Project quick creation and contact search', () => {
       { email: { $regex: 'Jane', $options: 'i' } },
       { phone: { $regex: 'Jane', $options: 'i' } },
       { 'details.eventType': { $regex: 'Jane', $options: 'i' } },
+      ...['firstName','lastName','mobile','phone','email'].map(field=>({['details.people.'+field]:{$regex:'Jane',$options:'i'}})),
     ]);
     expect(model.countDocuments).toHaveBeenCalledWith(filter);
     expect(query.limit).toHaveBeenCalledWith(20);

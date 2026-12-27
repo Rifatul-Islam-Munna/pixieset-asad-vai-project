@@ -14,7 +14,10 @@ import { BookingCollaborationInvitation, BookingCollaborationInvitationDocument 
 import { StudioRecord, StudioRecordDocument } from '../studio/studio-record.entity';
 import { Homepage, HomepageDocument } from 'src/homepage/entities/homepage.entity';
 import { StudioSubscriptionService } from '../studio/studio-subscription.service';
-import { clientPaymentTotals, DEFAULT_CONTACT_METHODS, DEFAULT_MEETING_METHODS, normalizeClientPayments, normalizeMethodOptions, normalizeStudioEventDetails } from './studio-event-details';
+import { validateWeddingPeople } from './studio-event-details';
+import { eventRangeFilter, scheduledEventActivities } from './studio-activity-schedule';
+import { eventCreatedHistory, eventUpdatedHistory } from './studio-event-history';
+import { clientPaymentTotals, DEFAULT_CONTACT_METHODS, DEFAULT_MEETING_METHODS, DEFAULT_TASK_ROLES, normalizeClientPayments, normalizeMethodOptions, normalizeStudioEventDetails } from './studio-event-details';
 
 @Injectable()
 export class BookingsService {
@@ -43,7 +46,7 @@ export class BookingsService {
     const [services, coworkers, events, shareLinks, homepage, recipientInvitations, templates] = await Promise.all([
       this.serviceModel.find({ userId }).sort({ active: -1, createdAt: 1 }).lean(),
       this.coworkerModel.find({ userId }).sort({ active: -1, name: 1 }).lean(),
-      this.eventModel.find({ userId, startAt: { $lt: end }, endAt: { $gt: start } }).sort({ startAt: 1 }).lean(),
+      this.eventModel.find({ userId, ...eventRangeFilter(start,end) }).sort({ startAt: 1 }).lean(),
       this.shareLinkModel.find({ userId }).sort({ createdAt: -1 }).limit(200).lean(),
       this.homepageModel.findOne({ userId }).select('brandName logoUrl website email phone address socialLinks').lean(),
       this.collaborationInvitationModel.find({
@@ -144,6 +147,7 @@ export class BookingsService {
           collaboratorPayments: [],
           participants: [],
           studioDetails: undefined,
+          history: undefined,
           clientPayments: undefined,
           sourceAppointmentId: undefined,
           amount: 0,
@@ -175,7 +179,8 @@ export class BookingsService {
       });
       statusesByEvent.set(eventId, list);
     }
-    const ownEvents = events.map((event) => ({
+    const calendarActivities = events.flatMap(event=>scheduledEventActivities(event,this.safeTimeZone(settings.timezone),start,end));
+    const ownEvents = events.filter(event=>new Date(event.startAt)<end&&new Date(event.endAt)>start).map((event) => ({
       ...event,
       collaboratorStatuses: statusesByEvent.get(String(event._id)) || [],
     }));
@@ -188,6 +193,7 @@ export class BookingsService {
       services,
       coworkers: enrichedCoworkers,
       events: calendarEvents,
+      calendarActivities,
       invitations: pendingInvitations,
       templates,
       shareLinks: shareLinks.map((item) => ({ ...item, url: this.shareLinkUrl(publicIdentifier, item.token) })),
@@ -206,7 +212,7 @@ export class BookingsService {
   }
 
   async workflowReport(userId: string) {
-    const realEvents = { userId, kind: 'event', isBlock: { $ne: true }, title: { $ne: 'Blocked time' }, status: { $in: ['confirmed','completed'] } };
+    const realEvents = { userId, kind: 'event', isBlock: { $ne: true }, title: { $ne: 'Blocked time' }, status: { $in: ['confirmed','in-progress','completed'] } };
     const [types, repeats, sources] = await Promise.all([
       this.eventModel.aggregate([
         { $match: realEvents },
@@ -226,15 +232,171 @@ export class BookingsService {
     return { types: types.map(row=>({ eventType: row._id.type || 'Other', currency: row._id.currency || 'EUR', events: row.events, completed: row.completed, bookedValue: row.bookedValue || 0 })), linkedClients: repeats[0]?.linkedClients || 0, returningClients: repeats[0]?.returningClients || 0, sources: sources.map(row=>({ method:row._id, count:row.count })) };
   }
 
+  async yearlyWorkflowReport(userId: string, input?: string) {
+    const settings = await this.settingModel.findOne({ userId }).select('timezone').lean();
+    const timezone = this.safeTimeZone(settings?.timezone || 'UTC');
+    const now = new Date();
+    const currentYear = Number(new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: timezone }).format(now));
+    const year = input === undefined ? currentYear : Number(input);
+    if (!Number.isInteger(year) || year < 1900 || year > 2100 || (input !== undefined && !/^\d{4}$/.test(input))) {
+      throw new BadRequestException('Invalid report year');
+    }
+    const today=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+    const previous = year - 1;
+    const lower = new Date(Date.UTC(previous, 0, 1) - 86400000);
+    const upper = new Date(Date.UTC(year + 1, 0, 1) + 86400000);
+    const base = { userId, isBlock: { $ne: true }, title: { $ne: 'Blocked time' } };
+    const real = { kind: 'event', status: { $in: ['confirmed', 'in-progress', 'completed'] } };
+    const appointment = { kind: 'booking', status: { $ne: 'cancelled' } };
+    const valid = { $or: [real, appointment] };
+    const paid = { $cond: [
+      { $isArray: '$clientPayments' },
+      { $sum: { $map: { input: '$clientPayments', as: 'payment', in: { $cond: [{ $eq: ['$$payment.status', 'paid'] }, { $ifNull: ['$$payment.amount', 0] }, 0] } } } },
+      { $cond: [{ $eq: ['$paymentStatus', 'paid'] }, { $ifNull: ['$amount', 0] }, { $cond: [{ $eq: ['$paymentStatus', 'deposit'] }, { $ifNull: ['$depositAmount', 0] }, 0] }] },
+    ] };
+    const [eventResults, contactResults, attentionResults, undatedTasks] = await Promise.all([
+      this.eventModel.aggregate([
+        { $match: { ...base, kind:{$in:['event','booking']}, startAt: { $gte: lower, $lt: upper } } },
+        { $addFields: { reportYear: { $year: { date: '$startAt', timezone } }, reportMonth: { $month: { date: '$startAt', timezone } } } },
+        { $match: { reportYear: { $in: [year, previous] } } },
+        { $facet: {
+          monthly: [{ $match:valid },{ $group: { _id: { year: '$reportYear', month: '$reportMonth', kind: '$kind' }, count: { $sum: 1 } } }],
+          types: [
+            { $match: { ...real, reportYear: year } },
+            { $group: { _id: { type: '$eventType', currency: '$currency' }, events: { $sum: 1 }, completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } }, bookedValue: { $sum: '$amount' } } },
+            { $sort: { events: -1, '_id.type': 1 } },
+          ],
+          statusCounts:[{$match:{reportYear:year}},{$group:{_id:{kind:'$kind',status:'$status'},count:{$sum:1}}},{$sort:{'_id.kind':1,'_id.status':1}}],
+          finance:[{$match:{...real,reportYear:year}},{$group:{_id:{$ifNull:['$currency','EUR']},booked:{$sum:{$ifNull:['$amount',0]}},received:{$sum:paid},outstanding:{$sum:{$max:[0,{$subtract:[{$ifNull:['$amount',0]},paid]}]}}}},{$sort:{_id:1}}],
+          repeats: [
+            { $match: { ...real, reportYear: year, contactId: { $type: 'string', $ne: '' } } },
+            { $group: { _id: '$contactId', visits: { $sum: 1 } } },
+            { $group: { _id: null, linkedClients: { $sum: 1 }, returningClients: { $sum: { $cond: [{ $gt: ['$visits', 1] }, 1, 0] } } } },
+          ],
+          converted: [
+            { $match: { ...appointment, reportYear: year } },
+            { $lookup: { from: this.eventModel.collection.name, let: { appointmentId: { $toString: '$_id' } }, pipeline: [
+              { $match: { ...base, ...real, $expr: { $eq: ['$sourceAppointmentId', '$$appointmentId'] } } },
+              { $limit: 1 }, { $project: { _id: 1 } },
+            ], as: 'convertedEvents' } },
+            { $match: { 'convertedEvents.0': { $exists: true } } },
+            { $count: 'count' },
+          ],
+        } },
+      ]),
+      this.studioRecordModel.aggregate([
+        { $match: { userId, kind: { $in: ['contacts','communications'] } } },
+        { $project: {
+          kind:1,
+          method: '$details.contactMethod',
+          reportDate: { $cond: [
+            { $regexMatch: { input: { $convert: { input: '$details.contactDate', to: 'string', onError: '', onNull: '' } }, regex: /^\d{4}-\d{2}-\d{2}$/ } },
+            '$details.contactDate',
+            { $dateToString: { date: { $ifNull: ['$date', '$createdAt'] }, format: '%Y-%m-%d', timezone } },
+          ] },
+        } },
+        { $match: { reportDate: { $gte: previous + '-01-01', $lt: (year + 1) + '-01-01' } } },
+        { $facet: {
+          totals: [{ $match:{kind:'contacts'} },{ $group: { _id: { $substrBytes: ['$reportDate', 0, 4] }, count: { $sum: 1 } } }],
+          communicationTotals:[{ $match:{kind:'communications'} },{ $group:{_id:{$substrBytes:['$reportDate',0,4]},count:{$sum:1}} }],
+          communicationMonthly:[{$match:{kind:'communications'}},{$group:{_id:{year:{$substrBytes:['$reportDate',0,4]},month:{$substrBytes:['$reportDate',5,2]}},count:{$sum:1}}}],
+          communicationConverted:[
+            {$match:{kind:'communications',reportDate:{$gte:year+'-01-01',$lt:(year+1)+'-01-01'}}},
+            {$lookup:{from:this.eventModel.collection.name,let:{communicationId:{$toString:'$_id'}},pipeline:[{$match:{...base,...appointment,$expr:{$eq:['$studioDetails.sourceCommunicationId','$$communicationId']}}},{$limit:1},{$project:{_id:1}}],as:'linkedAppointments'}},
+            {$match:{'linkedAppointments.0':{$exists:true}}},{$count:'count'},
+          ],
+          communicationSources:[{$match:{kind:'communications',reportDate:{$gte:year+'-01-01',$lt:(year+1)+'-01-01'},method:{$type:'string',$ne:''}}},{$group:{_id:'$method',count:{$sum:1}}},{$sort:{count:-1,_id:1}}],
+          converted: [
+            { $match: { kind:'contacts',reportDate: { $gte: year + '-01-01', $lt: (year + 1) + '-01-01' } } },
+            { $lookup: { from: this.eventModel.collection.name, let: { contactId: { $toString: '$_id' } }, pipeline: [
+              { $match: { ...base, ...appointment, $expr: { $eq: ['$contactId', '$contactId'] } } },
+              { $limit: 1 }, { $project: { _id: 1 } },
+            ], as: 'linkedAppointments' } },
+            { $match: { 'linkedAppointments.0': { $exists: true } } }, { $count: 'count' },
+          ],
+          sources: [
+            { $match: { kind:'contacts',reportDate: { $gte: year + '-01-01', $lt: (year + 1) + '-01-01' }, method: { $type: 'string', $ne: '' } } },
+            { $group: { _id: '$method', count: { $sum: 1 } } }, { $sort: { count: -1, _id: 1 } },
+          ],
+        } },
+      ]),
+      this.eventModel.aggregate([
+        { $match: { ...base, ...real } },
+        { $facet: {
+          balances: [
+            { $project: { currency: { $ifNull: ['$currency', 'EUR'] }, balance: { $max: [0, { $subtract: [{ $ifNull: ['$amount', 0] }, paid] }] } } },
+            { $group: { _id: '$currency', amount: { $sum: '$balance' } } },
+            { $match: { amount: { $gt: 0 } } }, { $sort: { _id: 1 } },
+          ],
+          overduePayments:[
+            {$unwind:'$clientPayments'},
+            {$match:{'clientPayments.status':'pending','clientPayments.date':{$gt:'',$lt:today}}},
+            {$group:{_id:{$ifNull:['$currency','EUR']},amount:{$sum:'$clientPayments.amount'}}},{$match:{amount:{$gt:0}}},{$sort:{_id:1}},
+          ],
+          unassignedTasks:[
+            {$match:{status:{$in:['confirmed','in-progress']},startAt:{$gte:now,$lt:new Date(now.getTime()+30*86400000)}}},
+            {$lookup:{from:this.studioRecordModel.collection?.name||'studiorecords',let:{eventId:{$toString:'$_id'}},pipeline:[{$match:{userId,kind:'todos',status:{$ne:'done'},archived:{$ne:true},$expr:{$eq:['$details.eventId','$$eventId']},'details.coworkerId':{$in:['',null]}}},{$count:'count'}],as:'unassignedJobs'}},
+            {$group:{_id:null,count:{$sum:{$ifNull:[{$arrayElemAt:['$unassignedJobs.count',0]},0]}}}},
+          ],
+          undatedEvents:[{$match:{status:{$in:['confirmed','in-progress']},startAt:{$gte:now},'studioDetails.activities':{$elemMatch:{date:{$in:['',null]},status:{$ne:'completed'}}}}},{$count:'count'}],
+          unassigned: [
+            { $match: { status: 'confirmed', startAt: { $gte: now, $lt: new Date(now.getTime() + 30 * 86400000) }, 'coworkerIds.0': { $exists: false } } },
+            { $count: 'count' },
+          ],
+          unpriced: [
+            { $match: { status: {$in:['confirmed','in-progress']}, startAt: { $gte: now }, $or: [{ amount: { $lte: 0 } }, { amount: { $exists: false } }] } },
+            { $count: 'count' },
+          ],
+        } },
+      ]),
+      this.studioRecordModel.countDocuments({ userId, kind: 'todos', status: { $ne: 'done' }, dueDate: null, archived: { $ne: true } }),
+    ]);
+    const event = eventResults[0] || {};
+    const contacts = contactResults[0] || {};
+    const attention = attentionResults[0] || {};
+    const monthly = Array.from({ length: 12 }, (_, i) => ({ month: i + 1, events: 0, previousEvents: 0, appointments: 0, previousAppointments: 0, communications:0, previousCommunications:0 }));
+    for (const row of event.monthly || []) {
+      const month = monthly[row._id.month - 1];
+      if (!month) continue;
+      if (row._id.kind === 'event') {
+        if (row._id.year === year) month.events = row.count; else month.previousEvents = row.count;
+      } else {
+        if (row._id.year === year) month.appointments = row.count; else month.previousAppointments = row.count;
+      }
+    }
+    for(const row of contacts.communicationMonthly||[]){const month=monthly[Number(row._id.month)-1];if(month){if(Number(row._id.year)===year)month.communications=row.count;else month.previousCommunications=row.count;}}
+    const totals = { communications:0,previousCommunications:0,convertedCommunications:contacts.communicationConverted?.[0]?.count||0,contacts: 0, previousContacts: 0, events: 0, previousEvents: 0, appointments: 0, previousAppointments: 0, convertedContacts: contacts.converted?.[0]?.count || 0, convertedAppointments: event.converted?.[0]?.count || 0 };
+    for (const row of contacts.totals || []) {
+      if (Number(row._id) === year) totals.contacts = row.count; else totals.previousContacts = row.count;
+    }
+    for(const row of contacts.communicationTotals||[]){if(Number(row._id)===year)totals.communications=row.count;else totals.previousCommunications=row.count;}
+    for (const month of monthly) {
+      totals.events += month.events; totals.previousEvents += month.previousEvents;
+      totals.appointments += month.appointments; totals.previousAppointments += month.previousAppointments;
+    }
+    return {
+      year, timezone, totals, monthly,
+      statusCounts:(event.statusCounts||[]).map(row=>({kind:row._id.kind,status:row._id.status,count:row.count})),
+      finance:(event.finance||[]).map(row=>({currency:row._id,booked:Math.round(row.booked*100)/100,received:Math.round(row.received*100)/100,outstanding:Math.round(row.outstanding*100)/100})),
+      types: (event.types || []).map(row => ({ eventType: row._id.type || 'Other', currency: row._id.currency || 'EUR', events: row.events, completed: row.completed, bookedValue: row.bookedValue || 0 })),
+      linkedClients: event.repeats?.[0]?.linkedClients || 0,
+      returningClients: event.repeats?.[0]?.returningClients || 0,
+      sources: (contacts.sources || []).map(row => ({ method: row._id, count: row.count })),
+      communicationSources:(contacts.communicationSources||[]).map(row=>({method:row._id,count:row.count})),
+      attention: { overduePayments:(attention.overduePayments||[]).map(row=>({currency:row._id,amount:Math.round(row.amount*100)/100})),unassignedTasks:attention.unassignedTasks?.[0]?.count||0,undatedEvents:attention.undatedEvents?.[0]?.count||0,balances: (attention.balances || []).map(row => ({ currency: row._id, amount: Math.round(row.amount * 100) / 100 })), unassigned: attention.unassigned?.[0]?.count || 0, unpriced: attention.unpriced?.[0]?.count || 0, undatedTasks },
+    };
+  }
+
   async workflowOptions(userId: string) {
     const setting = await this.ensureSettings(userId);
-    return { contactMethods: setting.contactMethods ?? DEFAULT_CONTACT_METHODS, meetingMethods: setting.meetingMethods ?? DEFAULT_MEETING_METHODS };
+    return { contactMethods: setting.contactMethods ?? DEFAULT_CONTACT_METHODS, meetingMethods: setting.meetingMethods ?? DEFAULT_MEETING_METHODS,taskRoles:setting.taskRoles??DEFAULT_TASK_ROLES };
   }
 
   async updateWorkflowOptions(userId: string, body: Record<string, unknown>) {
     const patch: Record<string, unknown> = {};
     if (body.contactMethods !== undefined) patch.contactMethods = normalizeMethodOptions(body.contactMethods);
     if (body.meetingMethods !== undefined) patch.meetingMethods = normalizeMethodOptions(body.meetingMethods);
+    if(body.taskRoles!==undefined)patch.taskRoles=normalizeMethodOptions(body.taskRoles);
     await this.ensureSettings(userId);
     if (Object.keys(patch).length) await this.settingModel.updateOne({ userId }, { $set: patch });
     return this.workflowOptions(userId);
@@ -470,6 +632,8 @@ export class BookingsService {
 
   async createEvent(userId: string, body: Record<string, unknown>) {
     const data = this.eventPayload(body);
+    await this.prepareActivitySchedule(userId,data);
+    if(data.kind==='event'&&!data.isBlock&&body.studioDetails!==undefined)validateWeddingPeople(data.eventType,data.studioDetails);
     data.depositAmount = Math.min(Number(data.depositAmount || 0), Number(data.amount || 0));
     this.applyClientPayments(data);
     if (body.sourceAppointmentId !== undefined) {
@@ -489,12 +653,12 @@ export class BookingsService {
     }
     await this.validateEventReferences(userId, data);
     let created: any;
-    try { created = (await this.eventModel.create({ userId, ...data, source: 'dashboard' })).toObject(); }
+    try { created = (await this.eventModel.create({ userId, ...data, history:[eventCreatedHistory(data.status)], source: 'dashboard' })).toObject(); }
     catch (error) {
       if (data.sourceAppointmentId && (error as any)?.code === 11000) throw new BadRequestException('An event already exists for this appointment');
       throw error;
     }
-    if (created.kind === 'event' && created.status === 'confirmed' && created.contactId) {
+    if (created.kind === 'event' && ['confirmed','in-progress','completed'].includes(created.status) && created.contactId) {
       await this.studioRecordModel.updateOne({ _id: created.contactId, userId, kind: 'contacts', status: 'lead' }, { $set: { status: 'client', type: 'client' } }).catch(error => this.logger.warn('Contact status sync failed: ' + String(error)));
     }
     await this.syncEventInvitations(userId, created).catch((error) =>
@@ -506,7 +670,7 @@ export class BookingsService {
     const filter: Record<string, unknown> = { userId };
     if (['event', 'booking'].includes(String(query.kind))) filter.kind = String(query.kind);
     if(query.kind === 'event') { filter.isBlock = { $ne: true }; filter.title = { $ne: 'Blocked time' }; }
-    if (['pending','awaiting-client','confirmed','completed','cancelled'].includes(String(query.status))) filter.status = String(query.status);
+    if (['pending','awaiting-client','confirmed','in-progress','completed','cancelled'].includes(String(query.status))) filter.status = String(query.status);
     if (query.contactId) { const contactId = this.text(query.contactId, 80); this.objectId(contactId, 'Contact'); filter.contactId = contactId; }
     const dateFilter: Record<string, Date> = {};
     if (query.from) { const date = this.safeDate(query.from); if (!date) throw new BadRequestException('Invalid start date'); dateFilter.$gte = date; }
@@ -569,6 +733,7 @@ export class BookingsService {
     const existing = await this.eventModel.findOne({ _id: id, userId }).lean();
     if (!existing) throw new NotFoundException('Event not found');
     const data = this.eventPayload(body, true);
+    await this.prepareActivitySchedule(userId,data,existing);
     if (data.collaboratorPayments !== undefined && data.coworkerIds === undefined)
       data.coworkerIds = existing.coworkerIds || [];
     if (data.amount !== undefined && data.depositAmount === undefined)
@@ -586,15 +751,16 @@ export class BookingsService {
     if (endAt <= startAt) throw new BadRequestException('Event end time must be after the start time');
     const expected = body.expectedUpdatedAt === undefined ? undefined : this.safeDate(body.expectedUpdatedAt);
     if (body.expectedUpdatedAt !== undefined && !expected) throw new BadRequestException('Invalid event revision');
+    const history = eventUpdatedHistory(existing as any,data);
     const updated = await this.eventModel.findOneAndUpdate(
-      { _id: id, userId, ...(expected ? { updatedAt: expected } : {}) }, { $set: data }, { returnDocument: 'after' },
+      { _id: id, userId, ...(expected ? { updatedAt: expected } : {}) }, { $set: data, ...(history?{$push:{history:{$each:[history],$slice:-250}}}:{}) }, { returnDocument: 'after', runValidators:true },
     ).lean();
     if (!updated && expected) throw new ConflictException('This event changed in another window. Reopen it before saving.');
-    if (updated?.kind === 'event' && data.status === 'confirmed' && updated.contactId && !updated.projectId) {
+    if (updated?.kind === 'event' && ['confirmed','in-progress','completed'].includes(data.status) && updated.contactId && !updated.projectId) {
       await this.studioRecordModel.updateOne({ _id: updated.contactId, userId, kind: 'contacts', status: 'lead' }, { $set: { status: 'client', type: 'client' } }).catch(error => this.logger.warn('Contact status sync failed: ' + String(error)));
     }
     if (updated?.projectId && data.status !== undefined) {
-      const next = data.status === 'confirmed' ? 'booked' :
+      const next = ['confirmed','in-progress'].includes(data.status) ? 'booked' :
         data.status === 'completed' ? 'completed' :
         data.status === 'cancelled' ? 'cancelled' : 'inquiry';
       await this.studioRecordModel.updateOne(
@@ -602,7 +768,7 @@ export class BookingsService {
           'details.bookingEventId': id },
         { $set: { status: next } },
       ).catch((error) => this.logger.warn('Project stage sync failed: ' + String(error)));
-      if (data.status === 'confirmed' && updated.contactId) {
+      if (['confirmed','in-progress','completed'].includes(data.status) && updated.contactId) {
         await this.studioRecordModel.updateOne(
           { _id: updated.contactId, userId, kind: 'contacts', status: 'lead' },
           { $set: { status: 'client' } },
@@ -756,7 +922,7 @@ export class BookingsService {
           emailTemplateId: selectedTemplateId,
           invitedAt: new Date(),
           respondedAt: null,
-        } },
+        }, ...(previous?.status!=='pending'?{$unset:{notificationReadAt:1,notificationDismissedAt:1}}:{}) },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       ).lean();
       if (invitation) newlyInvited.push({
@@ -1075,6 +1241,7 @@ export class BookingsService {
         serviceId: service._id.toString(),
         serviceName: service.name,
         coworkerIds: selected.resourceId ? [selected.resourceId] : [],
+        history:[eventCreatedHistory(status)],
         source: 'public',
       });
     } catch (error) {
@@ -1172,9 +1339,9 @@ export class BookingsService {
     const events = await this.eventModel.find({
       userId,
       status: { $ne: 'cancelled' },
-      startAt: { $lt: new Date(lastEnd.getTime() + 86400000) },
-      endAt: { $gt: new Date(firstStart.getTime() - 86400000) },
-    }).select('startAt endAt coworkerIds').lean();
+      ...eventRangeFilter(new Date(firstStart.getTime()-86400000),new Date(lastEnd.getTime()+86400000)),
+    }).select('startAt endAt coworkerIds studioDetails kind status isBlock').lean();
+    const occupied=[...events,...events.flatMap(event=>scheduledEventActivities(event,this.safeTimeZone(settings.timezone),new Date(firstStart.getTime()-86400000),new Date(lastEnd.getTime()+86400000)))];
 
     const minStart = Date.now() + Math.max(0, Number(service.bookingRules?.minNoticeHours ?? settings.minNoticeHours ?? 0)) * 3600000;
     const maxStart = Date.now() + Math.max(1, Number(service.bookingRules?.maxAdvanceDays ?? settings.maxAdvanceDays ?? 90)) * 86400000;
@@ -1187,7 +1354,7 @@ export class BookingsService {
         const startKey = startAt.toISOString();
         if (seenStarts.has(startKey) || startAt.getTime() < minStart || startAt.getTime() > maxStart) continue;
         seenStarts.add(startKey);
-        const overlaps = events.filter((event) => event.startAt < endAt && event.endAt > startAt);
+        const overlaps = occupied.filter((event) => event.startAt < endAt && event.endAt > startAt);
         if (!resources.length) {
           if (!overlaps.length) slots.push({ startAt, endAt, resourceId: null });
           continue;
@@ -1384,6 +1551,18 @@ export class BookingsService {
     return data;
   }
 
+  private async prepareActivitySchedule(userId:string,data:Record<string,any>,existing?:any) {
+    const activities = data.studioDetails?.activities;
+    if(!Array.isArray(activities)||!activities.length)return;
+    const timezone=this.safeTimeZone((await this.ensureSettings(userId)).timezone);
+    for(const activity of activities){
+      const previous=existing?.studioDetails?.activities?.find((row:any)=>row.kind===activity.kind&&row.date===activity.date&&row.time===activity.time);
+      activity.timezone=previous?.timezone||timezone;
+      if(activity.date && !scheduledEventActivities({_id:'validate',kind:'event',studioDetails:{activities:[activity]}},timezone,new Date('1900-01-01'),new Date('2201-01-01')).length)
+        throw new BadRequestException('Invalid activity date or time in studio timezone');
+    }
+  }
+
   private eventPayload(body: Record<string, unknown>, partial = false) {
     const data: Record<string, any> = {};
     const set = (key: string, value: unknown) => { if (!partial || body[key] !== undefined) data[key] = value; };
@@ -1394,7 +1573,7 @@ export class BookingsService {
     set('eventPeriod', ['full-day', 'morning', 'afternoon', 'evening', 'custom'].includes(String(body.eventPeriod)) ? String(body.eventPeriod) : 'custom');
     set('activity', this.text(body.activity, 120));
     set('description', this.text(body.description, 2000));
-    set('status', ['pending', 'awaiting-client', 'confirmed', 'completed', 'cancelled'].includes(String(body.status)) ? String(body.status) : 'confirmed');
+    set('status', ['pending', 'awaiting-client', 'confirmed', 'in-progress', 'completed', 'cancelled'].includes(String(body.status)) ? String(body.status) : 'confirmed');
     set('startAt', this.safeDate(body.startAt));
     set('endAt', this.safeDate(body.endAt));
     set('allDay', this.bool(body.allDay));
@@ -1457,6 +1636,18 @@ export class BookingsService {
       this.objectId(data.contactId, 'Contact');
       if (!(await this.studioRecordModel.exists({ userId, kind: 'contacts', _id: data.contactId })))
         throw new BadRequestException('Selected contact does not belong to this studio');
+    }
+    if(data.studioDetails?.sourceCommunicationId){
+      this.objectId(data.studioDetails.sourceCommunicationId,'Communication');
+      if(!(await this.studioRecordModel.exists({userId,kind:'communications',_id:data.studioDetails.sourceCommunicationId})))throw new BadRequestException('Selected communication does not belong to this studio');
+    }
+    if (Array.isArray(data.studioDetails?.people)) {
+      const personContactIds: string[] = Array.from(new Set<string>(data.studioDetails.people.map((person: { contactId?: string }) => person.contactId).filter(Boolean)));
+      for (const contactId of personContactIds) {
+        this.objectId(contactId, 'Contact');
+        if (!(await this.studioRecordModel.exists({ userId, kind: 'contacts', _id: contactId })))
+          throw new BadRequestException('Selected person contact does not belong to this studio');
+      }
     }
     if (data.relatedEventId) {
       this.objectId(data.relatedEventId, 'Previous event');

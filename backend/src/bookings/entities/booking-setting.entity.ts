@@ -70,6 +70,9 @@ export class BookingSetting {
   @Prop({ type: [String], default: undefined })
   meetingMethods?: string[];
 
+  @Prop({type:[String],default:undefined})
+  taskRoles?:string[];
+
   @Prop({ type: Array, default: DEFAULT_HOURS })
   businessHours: BookingBusinessHour[];
 }

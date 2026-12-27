@@ -329,7 +329,7 @@ describe('Studio Manager booking service settings', () => {
       { ownerUserId: ownerId, eventId: serviceId, recipientUserId: recipientId },
       expect.objectContaining({ $set: expect.objectContaining({
         coworkerId: otherServiceId, recipientEmail: 'alex@example.com', status: 'pending',
-      }) }),
+      }), $unset:{notificationReadAt:1,notificationDismissedAt:1} }),
       expect.objectContaining({ upsert: true }),
     );
     expect(svc.sendStudioEmail).toHaveBeenCalledWith(ownerId, expect.objectContaining({
@@ -569,7 +569,7 @@ describe('Studio Manager booking service settings', () => {
     svc.serviceModel = { find: jest.fn(() => query([])) };
     svc.coworkerModel = { find: jest.fn(() => query([])) };
     svc.eventModel = {
-      find: jest.fn((filter: any) => query(filter.$or ? [acceptedEvent, pendingEvent] : [])),
+      find: jest.fn((filter: any) => query(filter.$or && !filter.userId ? [acceptedEvent, pendingEvent] : [])),
     };
     svc.shareLinkModel = { find: jest.fn(() => query([])) };
     svc.homepageModel = { findOne: jest.fn(() => query(null)) };

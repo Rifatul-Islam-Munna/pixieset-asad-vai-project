@@ -31,11 +31,11 @@ export function StudioLanguageProvider({initialLanguage,initialOverrides,childre
   return <StudioLanguageContext.Provider value={context}>{children}</StudioLanguageContext.Provider>;
 }
 export function useStudioLanguage(){return useContext(StudioLanguageContext);}
-export function StudioLanguageSwitch(){
+export function StudioLanguageSwitch({compact=false}:{compact?:boolean}={}){
   const {language,setLanguage,t}=useStudioLanguage();
   return <div className="flex items-center gap-2 rounded-md border border-[#eae7ef] bg-[#faf9fc] p-2" lang={language}>
     <Languages className="size-4 shrink-0 text-[#777]"/>
-    <label className="min-w-0 flex-1 text-xs font-semibold text-[#555]">{t("Language")}</label>
+    {!compact&&<span className="min-w-0 flex-1 text-xs font-semibold text-[#555]">{t("Language")}</span>}
     <div className="flex gap-1" role="group" aria-label={t("Studio language")}>
       <button type="button" aria-pressed={language==="en"} onClick={()=>setLanguage("en")} lang="en" className={"rounded px-2 py-1 text-xs font-semibold "+(language==="en"?"bg-[#6337d8] text-white":"text-[#555]")}>EN</button>
       <button type="button" aria-pressed={language==="el"} onClick={()=>setLanguage("el")} lang="el" className={"rounded px-2 py-1 text-xs font-semibold "+(language==="el"?"bg-[#6337d8] text-white":"text-[#555]")} aria-label="Ελληνικά">EL</button>

@@ -18,6 +18,11 @@ export class BookingsController {
     return { data: await this.bookings.workflowReport(req.user.id) };
   }
 
+  @Get('yearly-workflow-report')
+  async yearlyWorkflowReport(@Req() req: ExpressRequest, @Query('year') year?: string) {
+    return { data: await this.bookings.yearlyWorkflowReport(req.user.id, year) };
+  }
+
   @Get('workflow-options')
   async workflowOptions(@Req() req: ExpressRequest) {
     return { data: await this.bookings.workflowOptions(req.user.id) };

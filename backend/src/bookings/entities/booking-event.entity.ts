@@ -47,6 +47,9 @@ export class BookingEvent {
   @Prop({ type: MongooseSchema.Types.Mixed })
   studioDetails?: Record<string, unknown>;
 
+  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
+  history?: Array<Record<string, unknown>>;
+
   @Prop({ type: [MongooseSchema.Types.Mixed], default: undefined })
   clientPayments?: Array<{ id: string; amount: number; date: string; status: string; method: string; note: string; openingBalance?: boolean }>;
 
@@ -56,8 +59,8 @@ export class BookingEvent {
   @Prop({ trim: true, default: '', index: true })
   relatedEventId: string;
 
-  @Prop({ enum: ['pending', 'awaiting-client', 'confirmed', 'completed', 'cancelled'], default: 'confirmed', index: true })
-  status: 'pending' | 'awaiting-client' | 'confirmed' | 'completed' | 'cancelled';
+  @Prop({ enum: ['pending', 'awaiting-client', 'confirmed', 'in-progress', 'completed', 'cancelled'], default: 'confirmed', index: true })
+  status: 'pending' | 'awaiting-client' | 'confirmed' | 'in-progress' | 'completed' | 'cancelled';
 
   @Prop({ required: true, index: true })
   startAt: Date;
@@ -117,5 +120,6 @@ export class BookingEvent {
 export const BookingEventSchema = SchemaFactory.createForClass(BookingEvent);
 BookingEventSchema.index({ userId: 1, startAt: 1, endAt: 1 });
 BookingEventSchema.index({ userId: 1, kind: 1, status: 1, startAt: 1 });
+BookingEventSchema.index({ userId:1, 'studioDetails.activities.date':1 });
 
 BookingEventSchema.index({ userId: 1, sourceAppointmentId: 1 }, { unique: true, partialFilterExpression: { sourceAppointmentId: { $type: 'string' } } });

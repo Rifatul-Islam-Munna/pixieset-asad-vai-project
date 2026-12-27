@@ -12,11 +12,16 @@ import {validateStudioSignature} from './studio-signature';
 import {StudioPaymentLinksService} from './studio-payment-links.service';
 import { StudioSubscriptionService } from './studio-subscription.service';
 import { BookingEvent, BookingEventDocument } from '../bookings/entities/booking-event.entity';
+import { BookingService, BookingServiceDocument } from '../bookings/entities/booking-service.entity';
+import { BookingCoworker, BookingCoworkerDocument } from '../bookings/entities/booking-coworker.entity';
+import { StudioNotificationService } from './studio-notification.service';
+import { validateTaskSchedule } from './studio-task-schedule';
 import { normalizeContactInquiryDetails } from '../bookings/studio-event-details';
 
 type Payload = Record<string, unknown>;
 const validStatuses: Partial<Record<StudioKind, string[]>> = {
   contacts: ['client', 'lead', 'other'],
+  communications:['open','follow-up','closed'],
   projects: ['inquiry', 'booked', 'post-production', 'completed', 'cancelled'],
   todos: ['todo', 'in-progress', 'done'],
   invoices: ['draft', 'sent', 'paid', 'cancelled'],
@@ -29,7 +34,7 @@ const validStatuses: Partial<Record<StudioKind, string[]>> = {
   discounts: ['active', 'inactive'],
 };
 const defaults: Partial<Record<StudioKind, string>> = {
-  contacts: 'client', projects: 'inquiry', todos: 'todo', invoices: 'draft', 'payment-links': 'draft',
+  contacts: 'client', communications:'open', projects: 'inquiry', todos: 'todo', invoices: 'draft', 'payment-links': 'draft',
   transactions: 'paid', documents: 'draft', templates: 'active',
   forms: 'draft', messages: 'unread', discounts: 'active',
 };
@@ -100,6 +105,9 @@ export class StudioService {
     @Optional() private readonly studioSites?:StudioPaymentLinksService,
     private readonly subscriptions?: StudioSubscriptionService,
     @Optional() @InjectModel(BookingEvent.name) private readonly bookingEventModel?: Model<BookingEventDocument>,
+    @Optional() @InjectModel(BookingService.name) private readonly bookingServiceModel?: Model<BookingServiceDocument>,
+    @Optional() @InjectModel(BookingCoworker.name) private readonly bookingCoworkerModel?: Model<BookingCoworkerDocument>,
+    @Optional() private readonly notifications?:StudioNotificationService,
   ) {}
 
   kind(raw: string): StudioKind {
@@ -111,7 +119,7 @@ export class StudioService {
   async list(userId: string, rawKind: string, query: Payload = {}) {
     const kind = this.kind(rawKind);
     const filter: Record<string, unknown> = { userId, kind };
-    if (['contacts', 'projects', 'todos'].includes(kind) && query.search !== undefined) {
+    if (['contacts', 'projects', 'todos','communications'].includes(kind) && query.search !== undefined) {
       const term = clean(query.search, 100).trim();
       if (term) {
         // Treat typed search terms literally, not as regular expression operators.
@@ -119,7 +127,8 @@ export class StudioService {
         const searchable: Record<string,unknown>[] = [
           { title: { $regex: pattern, $options: 'i' } },
         ];
-        if (kind === 'contacts') searchable.push({ email: { $regex: pattern, $options: 'i' } }, { phone: { $regex: pattern, $options: 'i' } }, { 'details.eventType': { $regex: pattern, $options: 'i' } });
+        if (kind === 'contacts') searchable.push(...['email','phone','details.eventType','details.people.firstName','details.people.lastName','details.people.mobile','details.people.phone','details.people.email'].map(field=>({[field]:{$regex:pattern,$options:'i'}})));
+        else if (kind==='communications') searchable.push({email:{$regex:pattern,$options:'i'}},{phone:{$regex:pattern,$options:'i'}},{'details.clientName':{$regex:pattern,$options:'i'}},{description:{$regex:pattern,$options:'i'}});
         else if (kind === 'projects') searchable.push(
           { type: { $regex: pattern, $options: 'i' } },
           { status: { $regex: pattern, $options: 'i' } },
@@ -133,7 +142,7 @@ export class StudioService {
     if (kind === 'todos' && query.taskFilter === 'important') filter['details.priority'] = { $in: ['high','urgent'] };
     if (kind === 'todos' && query.taskFilter === 'scheduled') filter.dueDate = { $type: 'date' };
     if (kind === 'todos' && query.taskFilter === 'completed') filter.status = 'done';
-    if (kind === 'contacts' && (query.from || query.to)) {
+    if (['contacts','communications'].includes(kind) && (query.from || query.to)) {
       const range: Record<string,Date|undefined> = {};
       if (query.from) range.$gte = date(query.from);
       if (query.to) range.$lt = date(query.to);
@@ -147,9 +156,9 @@ export class StudioService {
       filter['details.eventId'] = id(clean(query.eventId, 40));
     const limit = Math.min(kind === 'todos' ? 100 : 250, Math.max(10, Number(query.limit) || 100));
     const page = Math.max(1, Math.min(10000, Number(query.page) || 1));
-    const order = kind === 'projects' && query.sort === 'oldest' ? 1 : -1;
+    const order = ['projects','communications'].includes(kind) && query.sort === 'oldest' ? 1 : -1;
     const [items, total] = await Promise.all([
-      this.model.find(filter).sort({ createdAt: order }).skip((page - 1) * limit).limit(limit).lean(),
+      this.model.find(filter).sort(kind==='communications'?{date:order,_id:order}:{createdAt:order}).skip((page - 1) * limit).limit(limit).lean(),
       this.model.countDocuments(filter),
     ]);
     return { items, total, page, limit };
@@ -203,7 +212,7 @@ export class StudioService {
     if (raw.details !== undefined) {
       data.details = details(raw.details,
         kind === 'documents' || kind === 'templates' ? 80000 : 40000);
-      if (kind === 'contacts') data.details = normalizeContactInquiryDetails(data.details as Payload);
+      if (kind === 'contacts'||kind==='communications') data.details = normalizeContactInquiryDetails(data.details as Payload);
       if (['invoices', 'documents', 'todos'].includes(kind)) {
         const linkedEventId = clean((data.details as Payload).eventId, 50);
         if (linkedEventId) {
@@ -233,7 +242,29 @@ export class StudioService {
       const priority = clean(rawDetails.priority ?? old?.details?.priority ?? 'medium', 20).toLowerCase();
       if (!['low', 'medium', 'high', 'urgent'].includes(priority))
         throw new BadRequestException('Invalid task priority');
-      data.details = { ...(old?.details || {}), ...rawDetails, priority };
+      const taskDetails:Payload = { ...(old?.details || {}), ...rawDetails, priority };
+      for (const [field, label] of [['serviceId', 'service'], ['coworkerId', 'collaborator']] as const) {
+        if (rawDetails[field] === undefined) continue;
+        const reference = clean(rawDetails[field], 50);
+        if (reference) {
+          if (!Types.ObjectId.isValid(reference)) throw new BadRequestException('Invalid task ' + label);
+          const filter = { userId, _id: reference };
+          const found = field === 'serviceId'
+            ? await this.bookingServiceModel?.exists(filter)
+            : await this.bookingCoworkerModel?.exists(filter);
+          if (!found) throw new BadRequestException('Selected task ' + label + ' does not belong to this studio');
+        }
+        taskDetails[field] = reference;
+      }
+      if(rawDetails.taskRole!==undefined)taskDetails.taskRole=clean(rawDetails.taskRole,120);
+      if(rawDetails.assignmentLanguage!==undefined)taskDetails.assignmentLanguage=rawDetails.assignmentLanguage==='el'?'el':'en';
+      if(taskDetails.eventId&&rawDetails.taskRole!==undefined&&(!taskDetails.taskRole||!taskDetails.startDate||!taskDetails.startTime||!(raw.dueDate!==undefined?data.dueDate:old?.dueDate)))throw new BadRequestException('Task name, start date, start time, deadline and assignment role are required.');
+      data.details = taskDetails;
+    }
+    if (kind === 'todos' && (data.details !== undefined || raw.dueDate !== undefined)) {
+      const taskDetails = (data.details as Payload | undefined) ?? old?.details ?? {};
+      const due = raw.dueDate !== undefined ? data.dueDate : old?.dueDate;
+      validateTaskSchedule(taskDetails, due);
     }
     if (raw.amount !== undefined) data.amount = amount(raw.amount);
     if (kind === 'invoices') {
@@ -375,6 +406,7 @@ export class StudioService {
     }
     const data = await this.payload(userId, kind, body);
     if (kind !== 'settings' && !data.title) throw new BadRequestException('Name is required');
+    if(kind==='communications'&&!data.date)throw new BadRequestException('Choose the communication date');
     if (kind === 'projects' && !data.contactId)
       throw new BadRequestException('Choose a client from Contacts before creating a project');
     if (kind === 'contacts' && !data.email && !data.phone)
@@ -393,7 +425,7 @@ export class StudioService {
     const record = quotaKey && this.subscriptions ? await this.subscriptions.withRecordQuota(userId,quotaKey,createRecord) : await createRecord();
     const result = record.toObject();
     await this.ensureSingleDefaultCollaboratorTemplate(userId, result);
-    return result;
+    return kind==='todos' ? this.autoNotifyTaskAssignment(userId,result) : result;
   }
 
   async update(userId: string, rawKind: string, recordId: string, body: Payload) {
@@ -455,7 +487,7 @@ export class StudioService {
       ? await this.subscriptions.withRecordQuota(userId,quotaKey,updateRecord)
       : await updateRecord();
     await this.ensureSingleDefaultCollaboratorTemplate(userId, updated);
-    return updated;
+    return kind==='todos' && updated ? this.autoNotifyTaskAssignment(userId,updated,old.toObject()) : updated;
   }
 
   async remove(userId: string, rawKind: string, recordId: string) {
@@ -465,7 +497,10 @@ export class StudioService {
     if (kind === 'transactions' || (kind === 'invoices' && old.status === 'paid') ||
         (kind === 'documents' && ['in-progress','completed'].includes(old.status)))
       throw new BadRequestException('Completed financial or signed records must be retained');
+    // Preserve the inquiry-to-appointment chain and conversion history.
+    if(kind==='communications'&&await this.bookingEventModel?.exists({userId,'studioDetails.sourceCommunicationId':recordId}))throw new BadRequestException('This communication is linked to an appointment. Close it instead of deleting it.');
     await this.model.deleteOne({ _id: old._id, userId, kind });
+    if(kind==='todos')await this.notifications?.revokeAssignment(userId,recordId).catch(()=>{});
     return { deleted: true, id: recordId };
   }
 
@@ -653,6 +688,52 @@ export class StudioService {
       messageId: outcome.messageId || '', sentAt };
     await log.save().catch(() => undefined);
     return { ...outcome, log: log.toObject() };
+  }
+
+  async matchingContacts(userId:string,body:Payload) {
+    const alternatives:Record<string,unknown>[]=[];
+    const address=clean(body.email,180).toLowerCase();
+    if(address&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address))alternatives.push({email:address},{'details.people.email':address});
+    const digits=clean(body.phone,80).replace(/\D/g,'');
+    if(digits.length>=7&&digits.length<=20){const pattern={$regex:'^\\D*'+digits.split('').join('\\D*')+'\\D*$'};alternatives.push({phone:pattern},{'details.people.mobile':pattern},{'details.people.phone':pattern});}
+    if(!alternatives.length)return [];
+    return this.model.find({userId,kind:'contacts',$or:alternatives}).sort({createdAt:-1}).limit(30).lean();
+  }
+
+  private async autoNotifyTaskAssignment<T extends {_id:unknown;title?:string;description?:string;dueDate?:unknown;details?:Record<string,unknown>}>(userId:string,task:T,previous?:{title?:string;description?:string;dueDate?:unknown;details?:Record<string,unknown>}) {
+    if(!task.details?.eventId || !task.details?.coworkerId){
+      if(previous?.details?.coworkerId)await this.notifications?.revokeAssignment(userId,String(task._id)).catch(()=>{});
+      return task;
+    }
+    const signature=(row:NonNullable<typeof previous>)=>JSON.stringify([row.title,row.description,row.dueDate,row.details?.coworkerId,row.details?.serviceId,row.details?.taskRole,row.details?.startDate,row.details?.startTime]);
+    if(previous&&signature(previous)===signature(task))return task;
+    // In-app delivery is independent of the SMTP result.
+    await this.notifications?.publishAssignment(userId,task).catch(()=>false);
+    try{
+      const notification=await this.notifyTaskAssignment(userId,String(task._id));
+      return {...task,assignmentNotification:{sent:notification.sent}};
+    }catch{
+      // The assignment is already saved. Mail failure must not cause duplicate tasks on retry.
+      return {...task,assignmentNotification:{sent:false}};
+    }
+  }
+
+  async notifyTaskAssignment(userId:string,taskId:string) {
+    const task=await this.model.findOne({_id:id(taskId),userId,kind:'todos'}).lean();
+    if(!task)throw new NotFoundException('Task not found');
+    const coworkerId=clean(task.details?.coworkerId,50);
+    if(!coworkerId||!Types.ObjectId.isValid(coworkerId))throw new BadRequestException('Assign a collaborator first');
+    const coworker=await this.bookingCoworkerModel?.findOne({_id:coworkerId,userId,active:true}).lean();
+    if(!coworker||!coworker.email)throw new BadRequestException('Assigned collaborator has no available email address');
+    const eventId=clean(task.details?.eventId,50);
+    const parent=eventId&&Types.ObjectId.isValid(eventId)?await this.bookingEventModel?.findOne({_id:eventId,userId}).select('title').lean():null;
+    const taskServiceId=clean(task.details?.serviceId,50);
+    const service=taskServiceId&&Types.ObjectId.isValid(taskServiceId)?await this.bookingServiceModel?.findOne({_id:taskServiceId,userId}).select('name').lean():null;
+    // Only send the assignment's details, never private event notes or client contact information.
+    const greek=task.details?.assignmentLanguage==='el';
+    const text=[task.title,parent?(greek?'Εκδήλωση: ':'Event: ')+parent.title:'',task.details?.taskRole?(greek?'Ρόλος: ':'Role: ')+String(task.details.taskRole):'',service?(greek?'Υπηρεσία: ':'Service: ')+service.name:'',task.details?.startDate?(greek?'Έναρξη: ':'Starts: ')+String(task.details.startDate)+' '+String(task.details.startTime||''):'',task.dueDate?(greek?'Προθεσμία: ':'Due: ')+new Date(task.dueDate).toISOString().slice(0,10):'',task.description||''].filter(Boolean).join('\n\n');
+    const result=await this.sendStudioEmail(userId,{to:coworker.email,subject:((greek?'Ανάθεση εργασίας: ':'Task assignment: ')+task.title).slice(0,180),text},{sourceKind:'task-assignment',sourceId:String(task._id),sourceTitle:task.title,eventId:parent?eventId:'',projectId:task.projectId});
+    return {sent:true,recipient:coworker.email,messageId:result.messageId||''};
   }
 
   async sendEmail(userId: string, body: Payload) {

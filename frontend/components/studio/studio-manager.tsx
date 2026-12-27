@@ -25,7 +25,10 @@ import {
 import { StudioEditor } from "./studio-editors";
 import { StudioSubscription } from "./studio-subscription";
 import { StudioBookingsPage } from "./studio-bookings";
-import { StudioEventReport } from "./studio-event-workflow";
+import { StudioYearlyReport } from "./studio-yearly-report";
+import { StudioNotificationBell } from "./studio-notification-bell";
+import { StudioCommunicationsPage } from "./studio-communications";
+import { StudioHeaderSearch, StudioHeaderNew } from "./studio-header-new";
 import { StudioFormDesigner } from "./studio-form-designer";
 import { StudioInvoiceDesigner } from "./studio-invoice-designer";
 import { StudioEmailComposer } from "./studio-email";
@@ -49,13 +52,17 @@ const SMALL_HEADING = "text-[10px] font-semibold uppercase tracking-[.13em] text
 const INK = "#25212d";
 type StudioNavItem = { label: string; page: string; icon: LucideIcon; children?: StudioNavItem[] };
 const nav: StudioNavItem[] = [
+  { label: "Home", page: "home", icon: LayoutGrid },
   { label: "Calendar", page: "calendar", icon: CalendarDays },
+  { label: "Communications", page: "communications", icon: Mail },
   { label: "Appointments", page: "appointments", icon: CalendarDays },
   { label: "Events", page: "events", icon: FileCheck2 },
   { label: "Event Workflow", page: "event-workflow", icon: ListChecks },
-  { label: "Analytics", page: "analytics", icon: BarChart3 },
-  { label: "Projects", page: "projects", icon: Folder },
   { label: "To-dos", page: "todos", icon: ListChecks },
+  { label: "Reports", page: "reports", icon: BarChart3 },
+  { label: "Projects", page: "projects", icon: Folder },
+  { label: "Analytics", page: "analytics", icon: BarChart3 },
+  { label: "Inbox", page: "inbox", icon: Inbox },
   { label: "Contacts", page: "contacts", icon: Users, children: [
     { label: "Contacts", page: "contacts", icon: Users },
     { label: "Contact Forms", page: "contact-forms", icon: FilePenLine },
@@ -64,7 +71,6 @@ const nav: StudioNavItem[] = [
     { label: "Invoices", page: "invoices", icon: FileText },
     { label: "Payment Links", page: "payment-links", icon: WalletCards },
     { label: "Transactions", page: "transactions", icon: CreditCard },
-    { label: "Reports", page: "reports", icon: BarChart3 },
   ] },
   { label: "Bookings", page: "session-types", icon: CalendarDays, children: [
     { label: "Session Types", page: "session-types", icon: ClipboardList },
@@ -112,6 +118,7 @@ function recordKinds(page:string):StudioKind[] {
   if(page==="projects")return ["projects","contacts","settings"];
   if(page==="todos")return ["projects"];
   if(page==="contacts")return ["contacts","projects"];
+  if(page==="communications")return ["contacts"];
   if(["calendar","sessions","collaborations","appointments","events","event-workflow"].includes(page))return ["contacts","projects"];
   if(page==="contact-forms")return ["forms"];
   if(page==="inbox")return ["messages","contacts","projects"];
@@ -134,17 +141,17 @@ const recordPage = (page: string): StudioKind | null => {
 };
 const typeForPage = (page:string) => page==="contracts"?"contract":page==="quotes"?"quote":page==="questionnaires"?"questionnaire":undefined;
 const titleForPage:Record<string,string> = {
-  "home":"Calendar","analytics":"Analytics","projects":"Projects","todos":"To-dos","contacts":"Contacts","contact-forms":"Contact Forms",
+  "home":"Home","communications":"Communications","analytics":"Analytics","projects":"Projects","todos":"To-dos","contacts":"Contacts","contact-forms":"Contact Forms",
   "inbox":"Inbox","invoices":"Invoices","payment-links":"Payment Links","transactions":"Transactions",
   "reports":"Reports","session-types":"Session Types","sessions":"Sessions","calendar":"Calendar","appointments":"Appointments","events":"Events","event-workflow":"Event Workflow",
   "booking-site":"Booking Site","discounts":"Discounts","contracts":"Contracts",
   "questionnaires":"Questionnaires","quotes":"Quotes","collaborations":"Collaborations","templates":"Templates","settings":"Settings","subscription":"Subscription",
 };
 
-export function StudioManager({ page: requestedPage = "home", projectId, sessionTypeId, initialContactId, newContact=false }: { page?: string; projectId?: string; sessionTypeId?: string; initialContactId?:string; newContact?:boolean }) {
+export function StudioManager({ page: requestedPage = "home", projectId, sessionTypeId, initialContactId, initialCommunicationId, initialEventId, newContact=false }: { page?: string; projectId?: string; sessionTypeId?: string; initialContactId?:string; initialCommunicationId?:string;initialEventId?:string;newContact?:boolean }) {
   const {t:__studioT,locale:__studioLocale}=useStudioLanguage();
   const router=useRouter();
-  const page = requestedPage==="home" ? "calendar" : allPages.includes(requestedPage) ? requestedPage : "calendar";
+  const page = allPages.includes(requestedPage) ? requestedPage : "calendar";
   const [records, setRecords] = useState<RecordMap>({});
   const [overview,setOverview]=useState<StudioOverview|null>(null);
   const [bookings,setBookings]=useState<StudioBookings|null>(null);
@@ -187,12 +194,12 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
         page==="analytics"?studioOverview():Promise.resolve(null),
         wantsBooking?studioBookingOverview():Promise.resolve(null),
         page==="projects"?studioProjectPayments():Promise.resolve([] as StudioProjectPayment[]),
-        ["analytics","reports"].includes(page)?studioFinancialReport():Promise.resolve(null),
+        ["analytics","reports","home"].includes(page)?studioFinancialReport():Promise.resolve(null),
       ]);
       setRecords(Object.fromEntries(lists) as RecordMap);
       setRevision(v=>v+1);
       if(page==="projects")setProjectPayments(payments);
-      if(["analytics","reports"].includes(page))setFinancialReport(financial);
+      if(["analytics","reports","home"].includes(page))setFinancialReport(financial);
       if(page==="analytics")setOverview(home);
       setBookings(wantsBooking?booking:null);
     }catch(err){setError(err instanceof Error?err.message:"Studio Manager could not load");}
@@ -304,11 +311,6 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
   const isActive=(pageName:string)=>page===pageName;
   return (
     <main lang={__studioLocale} className="min-h-screen bg-white font-sans text-[#221f29] antialiased">
-      <div className="fixed inset-x-0 top-0 z-40 flex h-14 items-center justify-between border-b border-[#eeeaf0] bg-white px-5 md:hidden">
-        <button onClick={()=>setMobileOpen(true)} aria-label={__studioT("Open navigation")}><Menu className="size-5"/></button>
-        <DashboardProductSwitcher active="studio-management" translateStudio={__studioT} />
-        <Link href="/dashboard/overview" aria-label={__studioT("Dashboard")}><LayoutGrid className="size-5"/></Link>
-      </div>
       {mobileOpen&&<button className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-label={__studioT("Close sidebar")} onClick={()=>setMobileOpen(false)}/>}
       <aside className={"fixed inset-y-0 left-0 z-50 flex w-[260px] flex-col border-r border-[#eceaf0] bg-white transition-transform md:translate-x-0 "+(mobileOpen?"translate-x-0":"-translate-x-full")}>
         <div className="flex h-16 items-center gap-2 border-b border-[#f2f0f4] px-5">
@@ -322,8 +324,8 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
             const selected=Boolean(n.page===page||(n.children&&n.children.some((x)=>x.page===page)));
             const expanded=navOpen.includes(n.label);
             const NavIcon=n.icon;
-            return <div key={n.label} className={n.label==="Bookings"?"mt-6":""}>
-              {n.label==="Bookings"&&<p className="mb-4 px-3 text-xs text-[#a29ea6]">{__studioT("Tools")}</p>}
+            return <div key={n.label} className={["Calendar","To-dos","Projects","Bookings"].includes(n.label)?"mt-5":""}>
+              {(["Calendar","To-dos","Projects","Bookings"].includes(n.label))&&<p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[.10em] text-[#88838d]">{__studioT(n.label==="Calendar"?"Daily":n.label==="To-dos"?"Organization":n.label==="Projects"?"Business tools":"Tools")}</p>}
               <div className={"flex items-center rounded-md "+(selected?"bg-[#f8f5ff]":"")}>
                 {hasChildren?<button type="button" aria-expanded={expanded} aria-controls={"studio-nav-"+n.page}
                   title={__studioT(expanded?"Collapse {0}":"Expand {0}",[__studioT(n.label)])}
@@ -348,20 +350,27 @@ export function StudioManager({ page: requestedPage = "home", projectId, session
         </div>
       </aside>
       <section className="min-h-screen pt-14 md:ml-[260px] md:pt-0">
-        {!projectId&&<header className="flex h-16 items-center justify-end gap-6 border-b border-[#faf9fc] px-6 text-xs text-[#8b8691] lg:px-12">
-          <span className="mr-auto hidden font-medium text-[#96919d] sm:inline">{__studioT("Gallerista / Studio Manager / ")}<span className="text-[#423c4c]">{__studioT(titleForPage[page])}</span></span>
-          <Link href="/dashboard/client-gallery/account" aria-label={__studioT("Account")}><span className="grid size-8 place-items-center rounded-full bg-[#eee8ff] font-bold text-[#6337d8]">G</span></Link>
-        </header>}
+        <header className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 border-b border-[#e8ebed] bg-white px-3 text-xs text-[#8b8691] sm:gap-3 md:static md:h-16 md:px-6 lg:px-8">
+          <button className="shrink-0 md:hidden" onClick={()=>setMobileOpen(true)} aria-label={__studioT("Open navigation")}><Menu className="size-5"/></button>
+          <div className="min-w-0 flex-1 md:hidden"><DashboardProductSwitcher active="studio-management" translateStudio={__studioT}/></div>
+          <span className="mr-auto hidden min-w-0 truncate font-medium text-[#96919d] md:inline">{__studioT("Gallerista / Studio Manager / ")}<span className="text-[#423c4c]">{__studioT(titleForPage[page])}</span></span>
+          <StudioHeaderSearch/>
+          <div className="hidden sm:block"><StudioLanguageSwitch compact/></div>
+          <StudioHeaderNew/>
+          <StudioNotificationBell/>
+          <Link className="hidden sm:block" href="/dashboard/client-gallery/account" aria-label={__studioT("Account")}><span className="grid size-8 place-items-center rounded-full bg-[#eee8ff] font-bold text-[#6337d8]">G</span></Link>
+        </header>
         <div className={"mx-auto px-5 sm:px-8 "+(page==="projects"&&!projectId&&projectView!=="board"?"w-full max-w-none lg:px-8":"max-w-[1580px] lg:px-12")+" "+(projectId?"py-7 lg:py-8":"py-8 lg:py-10")}>
           {loading && <div className="mb-5 inline-flex items-center gap-2 text-xs text-[#888]"><Loader2 className="size-3 animate-spin"/>{__studioT("Updating Studio Manager…")}</div>}
           {error&&<div role="alert" className="mb-6 flex items-start justify-between gap-4 bg-red-50 px-5 py-4 text-sm text-red-700"><span>{__studioT(error)}</span><button onClick={()=>void refresh()} className="font-semibold underline">{__studioT("Retry")}</button></div>}
           {page==="subscription"&&<StudioSubscription/>}
-          {page==="analytics"&&<><AnalyticsPage overview={overview} bookings={bookings} records={records} financial={financialReport}/><StudioEventReport/></>}
-          {page==="reports"&&<><ReportsPage financial={financialReport}/><StudioEventReport/></>}
+          {page==="communications"&&<StudioCommunicationsPage contacts={array(records,"contacts")} initialNew={newContact}/>}
+          {page==="analytics"&&<><StudioYearlyReport/><AnalyticsPage overview={overview} bookings={bookings} records={records} financial={financialReport}/></>}
+          {(page==="home"||page==="reports")&&<StudioYearlyReport financialContent={<ReportsPage financial={financialReport}/>}/>}
           {page==="todos"&&<StudioTodosPage projects={array(records,"projects")} loading={loading} refresh={refresh} notify={notify}/>}
           {["session-types","sessions","collaborations","calendar","booking-site","appointments","events","event-workflow"].includes(page)&&
             <StudioBookingsPage page={page} data={bookings} refresh={refresh} notify={notify} sessionTypeId={sessionTypeId}
-              contacts={array(records,"contacts")} projects={array(records,"projects")} initialContactId={initialContactId}/> }
+              contacts={array(records,"contacts")} projects={array(records,"projects")} initialContactId={initialContactId} initialCommunicationId={initialCommunicationId} initialEventId={initialEventId} initialNew={newContact}/> }
           {page==="projects"&&projectId==="new"&&<StudioProjectCreate onCreated={async project=>{
             await refresh();
             router.push(BASE+"/projects/"+encodeURIComponent(project._id));

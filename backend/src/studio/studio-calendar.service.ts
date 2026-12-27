@@ -1,9 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'node:crypto';
 import { Model } from 'mongoose';
+import { eventRangeFilter, scheduledEventActivities } from '../bookings/studio-activity-schedule';
 import { BookingEvent, BookingEventDocument } from '../bookings/entities/booking-event.entity';
+import { BookingSetting, BookingSettingDocument } from '../bookings/entities/booking-setting.entity';
 import { StudioCalendarFeed, StudioCalendarFeedDocument } from './studio-calendar-feed.entity';
 
 function escapeCalendar(value: unknown): string {
@@ -39,6 +41,7 @@ export class StudioCalendarService {
     @InjectModel(StudioCalendarFeed.name) private readonly feeds: Model<StudioCalendarFeedDocument>,
     @InjectModel(BookingEvent.name) private readonly events: Model<BookingEventDocument>,
     private readonly config: ConfigService,
+    @Optional() @InjectModel(BookingSetting.name) private readonly settings?:Model<BookingSettingDocument>,
   ) {}
 
   private frontend(path: string): string {
@@ -93,18 +96,18 @@ export class StudioCalendarService {
     const now = new Date();
     const from = new Date(now.getTime() - 365 * 86400000);
     const through = new Date(now.getTime() + 730 * 86400000);
+    const timezone=(await this.settings?.findOne({userId:feed.userId}).select('timezone').lean())?.timezone||'UTC';
     const events = await this.events.find({
       userId: feed.userId,
       status: { $ne: 'cancelled' },
-      startAt: { $lt: through },
-      endAt: { $gt: from },
+      ...eventRangeFilter(from,through),
     }).sort({ startAt: 1 }).limit(5000).lean();
     const lines: string[] = [
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Gallerista//Studio Manager//EN',
       'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Gallerista Studio Sessions',
     ];
     for (const event of events) {
-      lines.push(
+      if(event.startAt<through&&event.endAt>from)lines.push(
         'BEGIN:VEVENT', 'UID:' + String(event._id) + '@gallerista-studio',
         'DTSTAMP:' + calendarUtc(event.startAt),
         'DTSTART:' + calendarUtc(event.startAt),
@@ -114,6 +117,7 @@ export class StudioCalendarService {
         'LOCATION:' + escapeCalendar(event.location),
         'STATUS:CONFIRMED', 'END:VEVENT',
       );
+      for(const activity of scheduledEventActivities(event,timezone,from,through))lines.push('BEGIN:VEVENT','UID:'+activity.id+'@gallerista-studio','DTSTAMP:'+calendarUtc(now),'DTSTART:'+calendarUtc(activity.startAt),'DTEND:'+calendarUtc(activity.endAt),'SUMMARY:'+escapeCalendar((activity.kind==='pre-wedding'?'Pre-wedding':'Next Day')+' · '+activity.title),'STATUS:CONFIRMED','END:VEVENT');
     }
     lines.push('END:VCALENDAR');
     return lines.map(fold).join('\r\n') + '\r\n';

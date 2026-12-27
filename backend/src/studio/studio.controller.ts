@@ -2,11 +2,18 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuard
 import { AuthGuard, type ExpressRequest } from 'src/lib/auth.guard';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { StudioService } from './studio.service';
+import { StudioNotificationService } from './studio-notification.service';
 
 @Controller('studio')
 @UseGuards(AuthGuard)
 export class StudioController {
-  constructor(private readonly studio: StudioService) {}
+  constructor(private readonly studio: StudioService,private readonly notifications:StudioNotificationService) {}
+
+  @Get('notifications')
+  notificationsList(@Req() req:ExpressRequest){return this.notifications.list(req.user.id).then(data=>({data}));}
+
+  @Post('notifications')
+  notificationsUpdate(@Req() req:ExpressRequest,@Body() body:Record<string,unknown>){return this.notifications.update(req.user.id,body).then(data=>({data}));}
 
   @Get('overview')
   overview(@Req() req: ExpressRequest) {
@@ -21,6 +28,20 @@ export class StudioController {
   @Get('reports/summary')
   reports(@Req() req: ExpressRequest) {
     return this.studio.financialReport(req.user.id).then((data) => ({ data }));
+  }
+
+  @Post('contacts/matches')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({default:{limit:90,ttl:60000}})
+  matchingContacts(@Req() req:ExpressRequest,@Body() body:Record<string,unknown>){
+    return this.studio.matchingContacts(req.user.id,body).then(data=>({data}));
+  }
+
+  @Post('todos/:id/notify')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({default:{limit:15,ttl:60000}})
+  notifyTask(@Req() req:ExpressRequest,@Param('id') id:string){
+    return this.studio.notifyTaskAssignment(req.user.id,id).then(data=>({data}));
   }
 
   @Post('messages/send')

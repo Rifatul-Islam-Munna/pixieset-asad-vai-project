@@ -46,3 +46,5 @@ test("every literal translation lookup has an editable catalog entry",()=>{
   }
   assert.deepEqual(missing,[]);
 });
+
+ test("audio-confirmed workflow labels are available in both English and Greek",()=>{for(const key of ["Notifications","New task assignment","Mark all read","Clear all","Communications","New Communication","Google Maps link","Photographer 2","Videographer 1","Drone operator","Existing client found","Use this client","Create new","Assignment role"]){assert.equal(translateStudioText("en",new Map(),key),key);assert.match(translateStudioText("el",new Map(),key),/[\u0370-\u03ff]/,key);}});

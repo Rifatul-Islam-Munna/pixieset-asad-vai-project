@@ -6,9 +6,10 @@ import { apiBaseUrl } from "@/lib/api-base-url";
 import { BackendRequestError, fetchBackendJson } from "@/lib/backend-request";
 
 export type StudioKind = "contacts" | "projects" | "todos" | "invoices" | "payment-links" |
-  "transactions" | "documents" | "templates" | "forms" | "messages" | "discounts" | "settings";
+  "transactions" | "documents" | "templates" | "forms" | "messages" | "discounts" | "settings" | "communications";
 
 export type StudioRecord = {
+  assignmentNotification?: {sent:boolean};
   _id: string;
   kind: StudioKind;
   title: string;
@@ -82,13 +83,17 @@ export type StudioCollaborationInvitation = {
 };
 export type StudioEventParticipant = { name: string; email: string; phone?: string; role?: string };
 export type StudioCollaboratorPayment = { coworkerId: string; amount: number; currency: string };
-export type StudioEventPerson = { role:string; firstName:string; lastName:string; mobile:string; phone:string; email:string; address:string; number:string; postcode:string; city:string };
-export type StudioEventLocation = { role:string; name:string; address:string; city:string; area:string };
+export type StudioEventPerson = { id?:string; contactId?:string; role:string; firstName:string; lastName:string; mobile:string; phone:string; email:string; address:string; number:string; postcode:string; city:string };
+export type StudioEventLocation = { role:string; name:string; address:string; city:string; area:string; mapsUrl?:string };
 export type StudioEventNote = { id:string; text:string; createdAt:string };
-export type StudioEventDetails = { bookingDate:string; intendedEventDate:string; contactMethod:string; meetingMethod:string; additionalInformation:string; people:StudioEventPerson[]; locations:StudioEventLocation[]; notes:StudioEventNote[] };
+export type StudioEventActivity = { durationMinutes?:number; timezone?:string; kind: "pre-wedding" | "next-day"; date: string; time: string; status: "planned" | "completed"; notes: string };
+export type StudioEventDetails = { sourceCommunicationId?:string; intendedPeriod?:string; activities?: StudioEventActivity[]; bookingDate:string; intendedEventDate:string; contactMethod:string; meetingMethod:string; additionalInformation:string; people:StudioEventPerson[]; locations:StudioEventLocation[]; notes:StudioEventNote[] };
 export type StudioClientPayment = { id:string; amount:number; date:string; status:"pending"|"paid"|"cancelled"; method:string; note:string; openingBalance?:boolean };
-export type StudioWorkflowOptions = { contactMethods:string[]; meetingMethods:string[] };
+export type StudioWorkflowOptions = { contactMethods:string[]; meetingMethods:string[];taskRoles:string[] };
+export type StudioCalendarActivity = { id:string; eventId:string; kind:'pre-wedding'|'next-day'; title:string; date:string; startAt:string; endAt:string; allDay:boolean; status:'planned'|'completed'; timezone:string };
+export type StudioEventHistory = {id:string;at:string;action:'created'|'updated';fields:string[];previousStatus?:string;status?:string};
 export type StudioSession = {
+  history?: StudioEventHistory[]; createdAt?:string;
   updatedAt?:string; isBlock?:boolean; studioDetails?: StudioEventDetails; clientPayments?: StudioClientPayment[]; sourceAppointmentId?: string; convertedEventId?: string; taskProgress?: { total:number; done:number };
   _id: string; title: string; kind: "booking" | "event"; eventType?: string; coworkerIds?: string[];
   collaboratorPayments?: StudioCollaboratorPayment[];
@@ -98,7 +103,7 @@ export type StudioSession = {
   shared?: boolean; sharedBy?: string; sharedColor?: string; invitationId?: string;
   collaboratorMemberTemplateId?: string; collaboratorExternalTemplateId?: string;
   collaboratorStatuses?: StudioCollaborationStatus[];
-  status: "pending" | "awaiting-client" | "confirmed" | "completed" | "cancelled";
+  status: "pending" | "awaiting-client" | "confirmed" | "in-progress" | "completed" | "cancelled";
   startAt: string; endAt: string; allDay: boolean; location: string; notes: string;
   clientName: string; clientEmail: string; clientPhone: string;
   serviceId: string; serviceName: string; source: string;
@@ -111,6 +116,7 @@ export type StudioBookings = {
     recipientName: string; recipientEmail: string; expiresAt: string; bookingEventId?: string;
   }>;
   events: StudioSession[];
+  calendarActivities?:StudioCalendarActivity[];
   invitations?: StudioCollaborationInvitation[];
   templates?: StudioRecord[];
   settings: {
@@ -211,6 +217,11 @@ export async function studioUnlinkProjectGallery(id:string,collectionId:string) 
 export async function studioFinancialReport() {
   return request<StudioFinancialReport>("/studio/reports/summary");
 }
+export type StudioNotifications={items:Array<{id:string;kind:'message'|'invitation';category:'assignment'|'message'|'invitation';title:string;description:string;eventTitle:string;taskRole:string;startDate?:string;startTime?:string;dueDate?:string;at:string;read:boolean}>;unread:number};
+export async function studioGetNotifications(){return request<StudioNotifications>('/studio/notifications');}
+export async function studioUpdateNotifications(payload:{action:'read'|'read-all'|'clear-all';id?:string;kind?:'message'|'invitation'}){return request<{updated:boolean}>('/studio/notifications','POST',payload);}
+export async function studioMatchContacts(email:string,phone:string) {return request<StudioRecord[]>('/studio/contacts/matches','POST',{email,phone});}
+export async function studioNotifyTaskAssignment(id:string) {return request<{sent:boolean;recipient:string;messageId:string}>('/studio/todos/'+encodeURIComponent(id)+'/notify','POST',{});}
 export async function studioSendEmail(payload: { contactId?: string; projectId?: string; eventId?: string; email?: string; subject: string; content: string }) {
   return request<StudioRecord>("/studio/messages/send", "POST", payload);
 }
@@ -236,6 +247,19 @@ export async function studioUpdateWorkflowOptions(payload:Partial<StudioWorkflow
 export async function studioBookingOverview(range?:{from:string;to:string}) { return request<StudioBookings>("/bookings/overview"+(range?"?"+new URLSearchParams(range).toString():"")); }
 export type StudioWorkflowReport = { types:Array<{eventType:string;currency:string;events:number;completed:number;bookedValue:number}>; linkedClients:number; returningClients:number; sources:Array<{method:string;count:number}> };
 export async function studioGetWorkflowReport() {return request<StudioWorkflowReport>("/bookings/workflow-report");}
+export type StudioYearlyWorkflowReport = StudioWorkflowReport & {
+  year: number;
+  timezone: string;
+  communicationSources?:Array<{method:string;count:number}>;
+  statusCounts?:Array<{kind:'event'|'booking';status:string;count:number}>;
+  finance?:Array<{currency:string;booked:number;received:number;outstanding:number}>;
+  totals: { communications?:number;previousCommunications?:number;convertedCommunications?:number;contacts: number; previousContacts: number; appointments: number; previousAppointments: number; events: number; previousEvents: number; convertedContacts: number; convertedAppointments: number };
+  monthly: Array<{ month: number; events: number; previousEvents: number; appointments: number; previousAppointments: number; communications?:number;previousCommunications?:number }>;
+  attention: { overduePayments?:Array<{currency:string;amount:number}>;unassignedTasks?:number;undatedEvents?:number;balances: Array<{ currency: string; amount: number }>; unassigned: number; unpriced: number; undatedTasks: number };
+};
+export async function studioGetYearlyWorkflowReport(year?: number) {
+  return request<StudioYearlyWorkflowReport>("/bookings/yearly-workflow-report" + (year === undefined ? "" : "?year=" + encodeURIComponent(String(year))));
+}
 export async function studioCalendarSync() {
   return request<{ url: string; enabled: boolean; kind: string }>("/studio/calendar-sync");
 }
