@@ -8,9 +8,9 @@ import { useStudioLanguage } from "./studio-language-provider";
 import { EVENT_TYPES,eventTypeLabel,localDay } from "./studio-event-workflow";
 import { confirmAction } from "@/lib/app-dialog";
 const BASE="/dashboard/studio-management";
-const input="h-10 w-full rounded border border-[#dfe2e7] bg-white px-3 text-sm outline-none focus:border-[#ad7a31]";
+const input="h-10 w-full rounded border border-[#dfe2e7] bg-white px-3 text-sm outline-none focus:border-[#6337d8]";
 const button="inline-flex h-9 items-center justify-center gap-2 rounded border border-[#dfe2e7] bg-white px-3 text-xs font-semibold hover:bg-[#f3f5f6] disabled:opacity-40";
-const primary=button+" !border-[#19232e] !bg-[#19232e] !text-white";
+const primary=button+" !border-[#6337d8] !bg-[#6337d8] !text-white hover:!bg-[#5124bf]";
 const dayAfter=(date:string)=>{const d=new Date(date+"T12:00:00");d.setDate(d.getDate()+1);return localDay(d);};
 type Range="all"|"today"|"week"|"month"|"year"|"custom";
 function getRange(range:Range,from:string,to:string){

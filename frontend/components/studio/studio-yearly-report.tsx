@@ -6,8 +6,9 @@ import { ChevronDown, ChevronLeft, ChevronRight, ArrowRight, CalendarDays, Walle
 import { studioGetYearlyWorkflowReport, type StudioYearlyWorkflowReport } from "@/actions/studio";
 import { useStudioLanguage } from "./studio-language-provider";
 import { eventTypeLabel, StudioEventReport } from "./studio-event-workflow";
+import { MONTHLY_REPORT_METRICS, selectMonthlyComparison, type MonthlyReportMetric } from "@/lib/studio-monthly-report";
 
-type Metric = "events" | "appointments" | "communications";
+type Metric = MonthlyReportMetric;
 type ReportTab = "overview" | Metric | "financial";
 const button = "inline-flex h-8 items-center justify-center gap-1.5 rounded border border-[#dedce4] bg-white px-3 text-xs font-medium hover:bg-[#f3f1f7] disabled:opacity-40";
 const panel = "min-w-0 rounded-md border border-[#e7e5eb] bg-white p-4 sm:p-5";
@@ -43,8 +44,7 @@ export function StudioYearlyReport({financialContent}:{financialContent?:ReactNo
   const selectedYear = year ?? report?.year ?? new Date().getFullYear();
   const visible = report?.year === selectedYear ? report : null;
   const monthName = (m: number) => new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(2020, m - 1, 1)));
-  const previousMetric = activeMetric === "events" ? "previousEvents" : activeMetric==="appointments"?"previousAppointments":"previousCommunications";
-  const max = Math.max(1, ...(visible?.monthly.flatMap(m => [m[activeMetric]||0, m[previousMetric]||0]) ?? []));
+  const monthlyComparison = visible ? selectMonthlyComparison(visible,activeMetric) : null;
   const hasCommunicationData=Boolean(visible&&(visible.totals.communications||visible.totals.previousCommunications));
   const contactCount=hasCommunicationData?visible?.totals.communications:visible?.totals.contacts;
   const contactConversion=contactCount?Math.round(100*(hasCommunicationData?visible?.totals.convertedCommunications||0:visible?.totals.convertedContacts||0)/contactCount):null;
@@ -57,7 +57,7 @@ export function StudioYearlyReport({financialContent}:{financialContent?:ReactNo
   const typeMax = Math.max(1, ...typeCounts.map(row => row[1]));
 
   return <section className="mb-8 space-y-4" aria-busy={loading}>
-    <nav aria-label={t("Report sections")} className="flex overflow-x-auto border-b border-[#dfe3e5] bg-white">{(Object.keys(sectionLabels) as ReportTab[]).map(id=><button type="button" key={id} onClick={()=>setSection(id)} aria-pressed={section===id} className={"shrink-0 border-b-2 px-4 py-3 text-xs font-semibold sm:px-5 "+(section===id?"border-[#d99436] text-[#19232e]":"border-transparent text-[#68727e] hover:text-[#19232e]")}>{t(sectionLabels[id])}</button>)}</nav>
+    <nav aria-label={t("Report sections")} className="flex overflow-x-auto border-b border-[#dfe3e5] bg-white">{(Object.keys(sectionLabels) as ReportTab[]).map(id=><button type="button" key={id} onClick={()=>setSection(id)} aria-pressed={section===id} className={"shrink-0 border-b-2 px-4 py-3 text-xs font-semibold sm:px-5 "+(section===id?"border-[#6337d8] text-[#6337d8]":"border-transparent text-[#68727e] hover:text-[#6337d8]")}>{t(sectionLabels[id])}</button>)}</nav>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><h2 className="text-xl font-semibold tracking-tight text-[#25222d]">{t(section==="overview"?"Studio overview":sectionLabels[section])}</h2><p className="mt-1 text-xs text-[#78727f]">{t("Annual activity and event performance")}{visible ? " · " + visible.timezone : ""}</p></div>
       <div className="flex items-center gap-1.5">
@@ -84,33 +84,46 @@ export function StudioYearlyReport({financialContent}:{financialContent?:ReactNo
       <div className={panel}>
         <h3 className="mb-3 text-sm font-semibold">{t(hasCommunicationData?"From communication to event":"From contact to event")} · {selectedYear}</h3>
         <div className="grid gap-2 sm:grid-cols-[1fr_auto_1fr_auto_1fr] sm:items-stretch">
-          <div className="rounded bg-[#e3e8ed] p-4"><p className="text-xs font-medium">{t(hasCommunicationData?"Communications":"Contacts")}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{contactCount||0}</p><p className="mt-2 text-xs text-[#78727f]">{selectedYear-1}: {hasCommunicationData?visible.totals.previousCommunications||0:visible.totals.previousContacts}</p></div>
+          <div className="rounded bg-[#f1ecfc] p-4"><p className="text-xs font-medium">{t(hasCommunicationData?"Communications":"Contacts")}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{contactCount||0}</p><p className="mt-2 text-xs text-[#78727f]">{selectedYear-1}: {hasCommunicationData?visible.totals.previousCommunications||0:visible.totals.previousContacts}</p></div>
           <div className="flex flex-col items-center justify-center px-2 py-1 text-center"><span className="text-lg font-semibold tabular-nums">{contactConversion === null ? "—" : contactConversion + "%"}</span><span className="max-w-24 text-[10px] text-[#78727f]">{t(hasCommunicationData?"Communications converted":"Contacts converted")}</span><ArrowRight className="mt-1 size-4 rotate-90 text-[#78727f] sm:rotate-0"/></div>
-          <div className="rounded bg-[#e3e8ed] p-4"><p className="text-xs font-medium">{t("Appointments")}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{visible.totals.appointments}</p><p className="mt-2 text-xs text-[#78727f]">{selectedYear-1}: {visible.totals.previousAppointments}</p></div>
+          <div className="rounded bg-[#f1ecfc] p-4"><p className="text-xs font-medium">{t("Appointments")}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{visible.totals.appointments}</p><p className="mt-2 text-xs text-[#78727f]">{selectedYear-1}: {visible.totals.previousAppointments}</p></div>
           <div className="flex flex-col items-center justify-center px-2 py-1 text-center"><span className="text-lg font-semibold tabular-nums">{conversion === null ? "—" : conversion + "%"}</span><span className="max-w-24 text-[10px] text-[#78727f]">{t("Appointments converted")}</span><ArrowRight className="mt-1 size-4 rotate-90 text-[#78727f] sm:rotate-0"/></div>
-          <div className="rounded bg-[#19232e] p-4 text-white"><p className="text-xs font-medium">{t("Events")}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{visible.totals.events}</p><p className="mt-2 text-xs text-white/70">{selectedYear-1}: {visible.totals.previousEvents}</p><p className="mt-1 text-xs text-white/70">{t("Completed")}: {visible.types.reduce((sum,row)=>sum+row.completed,0)}</p></div>
+          <div className="rounded bg-[#6337d8] p-4 text-white"><p className="text-xs font-medium">{t("Events")}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{visible.totals.events}</p><p className="mt-2 text-xs text-white/70">{selectedYear-1}: {visible.totals.previousEvents}</p><p className="mt-1 text-xs text-white/70">{t("Completed")}: {visible.types.reduce((sum,row)=>sum+row.completed,0)}</p></div>
         </div>
         <p className="mt-3 text-[11px] text-[#78727f]">{t(hasCommunicationData?"Conversion uses linked communications, appointments and events, including links across years.":"Counts are by calendar year. Conversion uses actual contact-to-appointment and appointment-to-event links, including links across years.")}</p>
       </div>
       </>}
       {section!=="overview"&&section!=="financial"&&<div className="grid gap-3 sm:grid-cols-3">{[[t(sectionLabels[section])+" · "+selectedYear,section==="events"?visible.totals.events:section==="appointments"?visible.totals.appointments:visible.totals.communications||0],[t(sectionLabels[section])+" · "+(selectedYear-1),section==="events"?visible.totals.previousEvents:section==="appointments"?visible.totals.previousAppointments:visible.totals.previousCommunications||0],[t(section==="events"?"Completed":section==="appointments"?"Appointments converted":"Communications converted"),section==="events"?visible.types.reduce((sum,row)=>sum+row.completed,0):section==="appointments"?visible.totals.convertedAppointments:visible.totals.convertedCommunications||0]].map(([label,value])=><div key={label} className={panel}><p className="text-xs text-[#68727e]">{label}</p><p className="mt-2 text-3xl font-semibold tabular-nums">{value}</p></div>)}</div>}
-      {section!=="financial"&&<div className={panel}>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm font-semibold">{t("Monthly comparison")}</h3><div className="flex flex-wrap items-center gap-1.5">
-          {section==="overview"&&(["events","appointments","communications"] as const).map(value => <button type="button" key={value} aria-pressed={metric === value} className={metric===value ? button + " !border-[#19232e] !bg-[#19232e] !text-white" : button} onClick={() => setMetric(value)}>{t(sectionLabels[value])}</button>)}
-          <button type="button" className={button} aria-pressed={table} onClick={() => setTable(v => !v)}>{t(table ? "Chart" : "Table")}</button>
-        </div></div>
-        <div className="mb-3 flex items-center justify-end gap-4 text-xs text-[#78727f]"><span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-[#38688e]"/>{selectedYear}</span><span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-[#e6a25c]"/>{selectedYear-1}</span></div>
-        {table ? <div className="overflow-x-auto"><table className="w-full text-left text-xs tabular-nums"><thead className="border-b bg-[#f8f7fa]"><tr>{[t("Month"),selectedYear,selectedYear-1].map(h=><th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead><tbody className="divide-y">{visible.monthly.map(m=><tr key={m.month}><th scope="row" className="p-2 font-medium">{monthName(m.month)}</th><td className="p-2">{m[activeMetric]||0}</td><td className="p-2">{m[previousMetric]||0}</td></tr>)}</tbody></table></div> :
-          <div className="overflow-x-auto pb-1"><div className="grid min-w-[540px] grid-cols-12 gap-2" role="img" aria-label={t("Monthly comparison")}>
-            {visible.monthly.map(m=><div key={m.month} className="flex min-w-0 flex-col items-center gap-2"><div className="flex h-48 w-full items-end justify-center gap-1 border-b border-[#e7e5eb]">
-              {([activeMetric,previousMetric] as const).map((key,i)=><div key={key} title={monthName(m.month)+" "+(i===0?selectedYear:selectedYear-1)+": "+(m[key]||0)} className="flex h-full w-[38%] max-w-7 flex-col justify-end"><span className="mb-1 text-center text-[10px] tabular-nums text-[#78727f]">{m[key]||0}</span><div className={i===0?"rounded-t-sm bg-[#38688e]":"rounded-t-sm bg-[#e6a25c]"} style={{height:Math.max(m[key] ? 3 : 0, (m[key]||0)/max*84)+"%"}}/></div>)}
-            </div><span className="text-[10px] text-[#78727f]">{monthName(m.month)}</span></div>)}
+      {section!=="financial"&&monthlyComparison&&<section className={panel} aria-labelledby="studio-monthly-heading">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 id="studio-monthly-heading" className="text-sm font-semibold" aria-live="polite">{t(monthlyComparison.title)}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-4 text-xs text-[#78727f]">
+              <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-[#6337d8]"/>{selectedYear}</span>
+              <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-[#b6a1eb]"/>{selectedYear-1}</span>
+            </div>
+            {section==="overview"&&<div role="group" aria-label={t("Monthly comparison")} className="inline-flex flex-wrap gap-1 rounded-md border border-[#e7e5eb] p-0.5">
+              {(["events","appointments","communications"] as const).map(value=><button type="button" key={value} aria-pressed={activeMetric===value} className={"inline-flex h-8 items-center justify-center rounded px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6337d8] "+(activeMetric===value?"bg-[#6337d8] text-white hover:bg-[#5124bf]":"text-[#514b59] hover:bg-[#f1ecfc] hover:text-[#6337d8]")} onClick={()=>setMetric(value)}>{t(MONTHLY_REPORT_METRICS[value].label)}</button>)}
+            </div>}
+            <button type="button" className={button+" focus-visible:outline-[#6337d8]"} aria-controls="studio-monthly-content" onClick={()=>setTable(value=>!value)}>{t(table?"Chart":"Table")}</button>
+          </div>
+        </div>
+        <div id="studio-monthly-content">
+          {table?<div className="overflow-x-auto"><table className="w-full text-left text-xs tabular-nums" aria-label={t(monthlyComparison.title)}><thead className="border-b bg-[#f8f7fa]"><tr>{[t("Month"),selectedYear,selectedYear-1].map(h=><th key={h} scope="col" className="p-2">{h}</th>)}</tr></thead><tbody className="divide-y">{monthlyComparison.rows.map(row=><tr key={row.month}><th scope="row" className="p-2 font-medium">{monthName(row.month)}</th><td className="p-2">{row.current}</td><td className="p-2">{row.previous}</td></tr>)}</tbody></table></div>:
+          <div className="overflow-x-auto pb-1"><div className="grid min-w-[540px] grid-cols-12 gap-2" role="img" aria-label={t(monthlyComparison.title)}>
+            {monthlyComparison.rows.map(row=><div key={row.month} className="flex min-w-0 flex-col items-center gap-2"><div className="flex h-48 w-full items-end justify-center gap-1 border-b border-[#e7e5eb]">
+              {(["current","previous"] as const).map((key,i)=><div key={key} title={monthName(row.month)+" "+(i===0?selectedYear:selectedYear-1)+": "+row[key]} className="flex h-full w-[38%] max-w-7 flex-col justify-end"><span className="mb-1 text-center text-[10px] tabular-nums text-[#78727f]">{row[key]}</span><div className={i===0?"rounded-t-sm bg-[#6337d8]":"rounded-t-sm bg-[#b6a1eb]"} style={{height:Math.max(row[key]?3:0,row[key]/monthlyComparison.max*84)+"%"}}/></div>)}
+            </div><span className="text-[10px] text-[#78727f]">{monthName(row.month)}</span></div>)}
           </div></div>}
-      </div>
-      }
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#e7e5eb] pt-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[#78727f]" aria-live="polite"><span className="font-semibold text-[#514b59]">{t("Total")}</span><span>{selectedYear}: <strong className="tabular-nums text-[#6337d8]">{monthlyComparison.currentTotal}</strong></span><span>{selectedYear-1}: <strong className="tabular-nums text-[#514b59]">{monthlyComparison.previousTotal}</strong></span></div>
+          <Link href={"/dashboard/studio-management/"+activeMetric} className="inline-flex items-center gap-1 font-semibold text-[#6337d8] hover:underline">{t("View records")} <ArrowRight className="size-3.5"/></Link>
+        </div>
+      </section>}
       {(section==="overview"||section==="events")&&<div className="grid gap-3 xl:grid-cols-[1.5fr_1fr]">
         <div className={panel}><h3 className="mb-4 text-sm font-semibold">{t("Events by type")} · {selectedYear}</h3>
-          {typeCounts.length ? <div className="space-y-3">{typeCounts.map(([type,count])=><div key={type}><div className="mb-1 flex justify-between gap-2 text-xs"><span>{t(eventTypeLabel(type))}</span><strong className="tabular-nums">{count}</strong></div><div className="h-2 rounded bg-[#f0edf5]"><div className="h-full rounded bg-[#38688e]" style={{width:count/typeMax*100+"%"}}/></div></div>)}</div> : <p className="text-xs text-[#78727f]">{t("No confirmed events yet.")}</p>}
+          {typeCounts.length ? <div className="space-y-3">{typeCounts.map(([type,count])=><div key={type}><div className="mb-1 flex justify-between gap-2 text-xs"><span>{t(eventTypeLabel(type))}</span><strong className="tabular-nums">{count}</strong></div><div className="h-2 rounded bg-[#f0edf5]"><div className="h-full rounded bg-[#6337d8]" style={{width:count/typeMax*100+"%"}}/></div></div>)}</div> : <p className="text-xs text-[#78727f]">{t("No confirmed events yet.")}</p>}
           {visible.types.length > 0 && <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[350px] text-left text-xs"><thead className="border-b text-[#78727f]"><tr>{["Type","Events","Completed","Booked value"].map(label=><th scope="col" className="p-2" key={label}>{t(label)}</th>)}</tr></thead><tbody className="divide-y">{visible.types.map(row=><tr key={row.eventType+"-"+row.currency}><td className="p-2">{t(eventTypeLabel(row.eventType))}</td><td className="p-2">{row.events}</td><td className="p-2">{row.completed}</td><td className="p-2 whitespace-nowrap">{money(row.bookedValue,row.currency,locale)}</td></tr>)}</tbody></table></div>}
         </div>
         <div className="space-y-3">

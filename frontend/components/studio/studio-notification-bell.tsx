@@ -45,7 +45,7 @@ export function StudioNotificationBell(){
     finally{setBusy(false);}
   };
   return <div ref={wrap} className="relative shrink-0">
-    <button type="button" title={t("Notifications")} aria-label={t("Notifications")} aria-expanded={open} onClick={()=>{setOpen(v=>!v);if(!open)void refresh();}} className={"relative grid size-9 place-items-center rounded-full transition hover:bg-[#eef0f2] focus-visible:outline-2 focus-visible:outline-[#a96b1c] "+(open?"bg-[#e8ebed]":"text-[#19232e]")}>
+    <button type="button" title={t("Notifications")} aria-label={t("Notifications")} aria-expanded={open} onClick={()=>{setOpen(v=>!v);if(!open)void refresh();}} className={"relative grid size-9 place-items-center rounded-full transition hover:bg-[#eef0f2] focus-visible:outline-2 focus-visible:outline-[#6337d8] "+(open?"bg-[#e8ebed]":"text-[#19232e]")}>
       <Bell className="size-[19px]"/>
       {data.unread>0&&<span aria-label={t("{0} unread notifications",[data.unread])} className="absolute right-0 top-0 grid min-h-4 min-w-4 place-items-center rounded-full bg-[#c83439] px-1 text-[10px] font-bold leading-none text-white">{data.unread>99?"99+":data.unread}</span>}
     </button>

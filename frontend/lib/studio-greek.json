@@ -2005,5 +2005,8 @@
   "Appointment date and time": "Ημερομηνία και ώρα ραντεβού",
   "Event date and time": "Ημερομηνία και ώρα εκδήλωσης",
   "Additional booking settings": "Πρόσθετες ρυθμίσεις κράτησης",
-  "This communication is linked to an appointment. Close it instead of deleting it.": "Αυτή η επικοινωνία συνδέεται με ραντεβού. Κλείστε την αντί να τη διαγράψετε."
+  "This communication is linked to an appointment. Close it instead of deleting it.": "Αυτή η επικοινωνία συνδέεται με ραντεβού. Κλείστε την αντί να τη διαγράψετε.",
+  "Events per month": "Εκδηλώσεις ανά μήνα",
+  "Appointments per month": "Ραντεβού ανά μήνα",
+  "Communications per month": "Επικοινωνίες ανά μήνα"
 }
