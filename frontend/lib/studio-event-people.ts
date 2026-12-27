@@ -68,3 +68,9 @@ export function suggestedEventPeopleRoles(eventType: string): string[] {
   if (words.has("baptism")) return [...ROLE_PRESETS.baptism];
   return [...GENERIC_ROLES];
 }
+
+// Move a person's details to another role without overwriting an occupied slot.
+export function moveStudioEventPerson<T extends {id?:string;role:string;firstName?:string;lastName?:string;mobile?:string;phone?:string;email?:string;address?:string;number?:string;postcode?:string;city?:string;contactId?:string}>(people:readonly T[],index:number,role:string):T[]{
+  if(!people[index]||!role||role===people[index].role)return [...people];
+  return people.map((person,i)=>i===index?{...person,role}:person).filter((person,i)=>i===index||!(person.role===role&&person.id?.startsWith("preset-")&&![person.firstName,person.lastName,person.mobile,person.phone,person.email,person.address,person.number,person.postcode,person.city,person.contactId].some(Boolean)));
+}

@@ -6,10 +6,11 @@ import { apiBaseUrl } from "@/lib/api-base-url";
 import { BackendRequestError, fetchBackendJson } from "@/lib/backend-request";
 
 export type StudioKind = "contacts" | "projects" | "todos" | "invoices" | "payment-links" |
-  "transactions" | "documents" | "templates" | "forms" | "messages" | "discounts" | "settings" | "communications";
+  "transactions" | "documents" | "templates" | "forms" | "messages" | "discounts" | "settings" | "communications" | "venues";
 
 export type StudioRecord = {
   assignmentNotification?: {sent:boolean};
+  matchSummary?:{email:boolean;phone:boolean;eventCount:number;lastEventAt?:string;lastEventType?:string};
   _id: string;
   kind: StudioKind;
   title: string;
@@ -84,7 +85,7 @@ export type StudioCollaborationInvitation = {
 export type StudioEventParticipant = { name: string; email: string; phone?: string; role?: string };
 export type StudioCollaboratorPayment = { coworkerId: string; amount: number; currency: string };
 export type StudioEventPerson = { id?:string; contactId?:string; role:string; firstName:string; lastName:string; mobile:string; phone:string; email:string; address:string; number:string; postcode:string; city:string };
-export type StudioEventLocation = { role:string; name:string; address:string; city:string; area:string; mapsUrl?:string };
+export type StudioEventLocation = { venueId?:string; role:string; name:string; address:string; city:string; area:string; mapsUrl?:string };
 export type StudioEventNote = { id:string; text:string; createdAt:string };
 export type StudioEventActivity = { durationMinutes?:number; timezone?:string; kind: "pre-wedding" | "next-day"; date: string; time: string; status: "planned" | "completed"; notes: string };
 export type StudioEventDetails = { sourceCommunicationId?:string; intendedPeriod?:string; activities?: StudioEventActivity[]; bookingDate:string; intendedEventDate:string; contactMethod:string; meetingMethod:string; additionalInformation:string; people:StudioEventPerson[]; locations:StudioEventLocation[]; notes:StudioEventNote[] };
@@ -233,7 +234,7 @@ export async function studioRecordPayment(id: string, method: string, note = "")
 }
 
 export type StudioSessionList = { items: StudioSession[]; total: number; page: number; limit: number };
-export async function studioListBookingEvents(options: { page?: number; limit?: number; search?: string; ids?: string[]; kind?: "booking"|"event"; status?: string; contactId?: string; from?: string; to?: string; workflow?: boolean } = {}) {
+export async function studioListBookingEvents(options: { page?: number; limit?: number; search?: string; ids?: string[]; kind?: "booking"|"event"; status?: string; contactId?: string; from?: string; to?: string; workflow?: boolean;previousVisit?:boolean;excludeId?:string } = {}) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) {
     if (key === 'ids' && Array.isArray(value) && value.length) query.set('ids', value.join(','));

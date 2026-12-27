@@ -12,7 +12,8 @@ import {
 } from "@/actions/studio";
 import { toast } from "sonner";
 import { StudioEventPersonPicker } from "./studio-event-person-picker";
-import { EVENT_TYPES, suggestedEventPeopleRoles } from "@/lib/studio-event-people";
+import { StudioVenuePicker } from "./studio-venue-picker";
+import { EVENT_TYPES, suggestedEventPeopleRoles, moveStudioEventPerson } from "@/lib/studio-event-people";
 
 const INPUT = "min-h-10 w-full rounded-sm border border-[#e7e5eb] bg-white px-3 py-2 text-sm outline-none focus:border-[#6337d8]";
 const OUT = "inline-flex min-h-10 items-center justify-center gap-2 rounded-sm border border-[#e6e3ea] bg-white px-3 text-xs font-semibold hover:bg-[#f8f7fa] disabled:opacity-50";
@@ -80,6 +81,7 @@ export function StudioEventMainFields({details,onChange,appointment,eventType,se
   const locations=[...details.locations,...primaryLocations.filter(role=>!details.locations.some(l=>l.role===role)).slice(0,Math.max(0,20-details.locations.length)).map(emptyLocation)];
   const addLocation=(role:string)=>patch({locations:[...locations,emptyLocation(role)]});
   const personChange=(index:number,key:keyof StudioEventPerson,value:string)=>patch({people:people.map((p,i)=>i===index?{...p,...(key!=="role"?{contactId:undefined}:{}),[key]:value}:p)});
+  const movePerson=(index:number,role:string)=>patch({people:moveStudioEventPerson(people,index,role)});
   const locationChange=(index:number,key:keyof StudioEventLocation,value:string)=>patch({locations:locations.map((p,i)=>i===index?{...p,[key]:value}:p)});
   return <div className="space-y-6">
     {section==="main"&&<div className="grid gap-4 border-t border-[#eeeaf1] pt-5 sm:grid-cols-2">
@@ -95,9 +97,11 @@ export function StudioEventMainFields({details,onChange,appointment,eventType,se
         {people.map((person,index)=><details key={person.id||index} className="rounded-sm border border-[#eeeaf1] bg-white">
           <summary className="cursor-pointer select-none px-4 py-3 text-sm font-semibold">{__studioT(person.role||"Person")}{person.firstName||person.lastName?" - "+[person.firstName,person.lastName].filter(Boolean).join(" "):""}</summary>
           <div className="grid gap-3 border-t p-4 sm:grid-cols-2">
-            {([["role","Role"],["lastName","Surname"],["firstName","First name"],["mobile","Mobile"],["email","Email"],["phone","Phone"],["address","Address"],["number","House number"],["postcode","Postal code"],["city","City"]] as [keyof StudioEventPerson,string][]).map(([key,label])=><TextField key={key} label={label} value={person[key]??""} type={key==="email"?"email":"text"} onChange={v=>personChange(index,key,v)}/>)}
+            {([["lastName","Surname"],["firstName","First name"],["mobile","Mobile"],["email","Email"]] as [keyof StudioEventPerson,string][]).map(([key,label])=><TextField key={key} label={label} value={person[key]??""} type={key==="email"?"email":key==="mobile"?"tel":"text"} onChange={v=>personChange(index,key,v)}/>)}
+            <details className="sm:col-span-2 rounded border border-[#eeeaf1] p-3"><summary className="cursor-pointer text-xs font-semibold">{__studioT("More person details")}</summary><div className="mt-3 grid gap-3 sm:grid-cols-2">{([["phone","Phone"],["address","Address"],["number","House number"],["postcode","Postal code"],["city","City"]] as [keyof StudioEventPerson,string][]).map(([key,label])=><TextField key={key} label={label} value={person[key]??""} onChange={v=>personChange(index,key,v)}/>)}<TextField label="Role" value={person.role} onChange={value=>personChange(index,"role",value)}/></div></details>
             <div className="sm:col-span-2"><StudioEventPersonPicker person={person} onSelect={selected=>patch({people:people.map((p,i)=>i===index?selected:p)})}/></div>
-            <button type="button" className="justify-self-start text-xs font-semibold text-red-600" onClick={()=>patch({people:people.filter((_,i)=>i!==index)})}>{__studioT(primaryRoles.includes(person.role)?"Clear person":"Remove person")}</button>
+            <label className="block space-y-1 text-xs font-semibold text-[#514b59]">{__studioT("Move to role")}<select className={INPUT} value="" onChange={e=>movePerson(index,e.target.value)}><option value="">{__studioT("Choose a role")}</option>{[...new Set([...roles,...people.map(p=>p.role),"Other"])].filter(role=>role!==person.role).map(role=><option key={role} value={role}>{__studioT(role)}</option>)}</select></label>
+            <button type="button" className="self-end justify-self-start text-xs font-semibold text-red-600" onClick={()=>patch({people:people.filter((_,i)=>i!==index)})}>{__studioT(primaryRoles.includes(person.role)?"Clear person":"Remove person")}</button>
           </div>
         </details>)}
       </section>}
@@ -105,7 +109,7 @@ export function StudioEventMainFields({details,onChange,appointment,eventType,se
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold">{__studioT("Locations")}</h3><button type="button" className={OUT} onClick={()=>addLocation("Venue")} disabled={locations.length>=20}><Plus className="size-4"/>{__studioT("Add location")}</button></div>
         <div className="flex flex-wrap gap-2">{["Event Center","Church","Wedding venue","Party venue"].filter(role=>!locations.some(l=>l.role===role)).map(role=><button type="button" className={OUT} key={role} disabled={locations.length>=20} onClick={()=>addLocation(role)}><Plus className="size-3"/> {__studioT(role)}</button>)}</div>
         {locations.map((location,index)=><details key={index} className="rounded-sm border border-[#eeeaf1]"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold">{__studioT(location.role||"Location")}{location.name?" - "+location.name:""}</summary>
-          <div className="grid gap-3 border-t p-4 sm:grid-cols-2">{([["role","Location type"],["name","Name"],["address","Address"],["city","City"],["area","Area"],["mapsUrl","Google Maps link"]] as [keyof StudioEventLocation,string][]).map(([key,label])=><TextField key={key} label={label} value={location[key]??""} maxLength={key==="mapsUrl"?1000:240} type={key==="mapsUrl"?"url":"text"} onChange={v=>locationChange(index,key,v)}/>)}
+          <div className="grid gap-3 border-t p-4 sm:grid-cols-2"><div className="sm:col-span-2"><StudioVenuePicker location={location} onChange={selected=>patch({locations:locations.map((p,i)=>i===index?selected:p)})}/></div>{([["role","Location type"],["name","Name"],["address","Address"],["city","City"],["area","Area"],["mapsUrl","Google Maps link"]] as [keyof StudioEventLocation,string][]).map(([key,label])=><TextField key={key} label={label} value={location[key]??""} maxLength={key==="mapsUrl"?1000:240} type={key==="mapsUrl"?"url":"text"} onChange={v=>locationChange(index,key,v)}/>)}
             {(location.mapsUrl&&/^https?:\/\//i.test(location.mapsUrl)||location.address||location.name)&&<a className="text-xs font-semibold text-[#39786e] underline" target="_blank" rel="noopener noreferrer" href={location.mapsUrl&&/^https?:\/\//i.test(location.mapsUrl)?location.mapsUrl:"https://www.google.com/maps/search/?api=1&query="+encodeURIComponent([location.name,location.address,location.city,location.area].filter(Boolean).join(", "))}>{__studioT("Open in Google Maps")}</a>}
             <button type="button" className="justify-self-start text-xs font-semibold text-red-600" onClick={()=>patch({locations:locations.filter((_,i)=>i!==index)})}>{__studioT(primaryLocations.includes(location.role)?"Clear location":"Remove location")}</button>
           </div></details>)}

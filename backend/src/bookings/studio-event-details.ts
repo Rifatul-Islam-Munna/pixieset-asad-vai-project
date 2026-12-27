@@ -47,7 +47,7 @@ export function normalizeStudioEventDetails(value: unknown) {
       try{const url=new URL(mapsUrl);if(!['https:','http:'].includes(url.protocol)||url.username||url.password)throw new Error();}
       catch{throw new BadRequestException('Enter a valid map link');}
     }
-    return {role:text(row.role,80),name:text(row.name),address:text(row.address),city:text(row.city,120),area:text(row.area,120),...(mapsUrl?{mapsUrl}:{})};
+    return {role:text(row.role,80),name:text(row.name),address:text(row.address),city:text(row.city,120),area:text(row.area,120),...(mapsUrl?{mapsUrl}:{}),...(text(row.venueId,80)?{venueId:text(row.venueId,80)}:{})};
   }).filter(row=>row.name||row.address||row.city||row.area||row.mapsUrl);
   const notes = rows(raw.notes ?? [], 100).map(row => ({
     id: text(row.id, 80), text: text(row.text, 2000), createdAt: text(row.createdAt, 40),

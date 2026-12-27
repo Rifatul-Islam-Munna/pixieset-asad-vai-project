@@ -8,7 +8,7 @@ import { confirmAction } from "@/lib/app-dialog";
 import { toast } from "sonner";
 const normalizeEmail=(v:string)=>v.trim().toLowerCase();
 const normalizePhone=(v:string)=>v.replace(/\D/g,"");
-const field="h-9 w-full rounded border border-[#dfe2e7] bg-white px-3 text-sm outline-none focus:border-[#a67b3d]";
+const field="h-9 w-full rounded border border-[#dfe2e7] bg-white px-3 text-sm outline-none focus:border-[#6337d8]";
 function toPerson(person:StudioEventPerson,contact:StudioRecord):StudioEventPerson {
   const names=contact.title.trim().split(/\s+/);
   const d=contact.details||{};
@@ -57,7 +57,7 @@ export function StudioEventPersonPicker({person,onSelect}:{person:StudioEventPer
   };
   return <div className="space-y-2">
     {person.contactId&&<p className="flex items-center gap-2 text-xs font-medium text-[#39786e]"><Link2 className="size-4"/>{t("Linked to existing contact")}<button type="button" className="ml-auto text-[#777] underline" onClick={()=>onSelect({...person,contactId:undefined})}>{t("Unlink")}</button></p>}
-    {!person.contactId&&matches.length>0&&<div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-semibold text-amber-900">{t("Possible duplicate contact")}</p><p className="text-xs text-amber-900">{t("This email or phone matches an existing contact. Select it to reuse the record, or keep the current person details.")}</p>{matches.map(c=><button key={c._id} type="button" className="block w-full rounded border border-amber-200 bg-white p-2 text-left text-xs" onClick={()=>select(c)}><strong>{c.title}</strong><span className="ml-2 text-[#68727e]">{c.email||c.phone}</span><span className="float-right text-[#39786e]">{t("Use contact")}</span></button>)}</div>}
+    {!person.contactId&&matches.length>0&&<div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-semibold text-amber-900">{t("Possible duplicate contact")}</p><p className="text-xs text-amber-900">{t("This email or phone matches an existing contact. Select it to reuse the record, or keep the current person details.")}</p>{matches.map(c=><button key={c._id} type="button" className="block w-full rounded border border-amber-200 bg-white p-2 text-left text-xs" onClick={()=>{onSelect({...person,contactId:c._id});setMatches([]);setOpen(false);}}><strong>{c.title}</strong><span className="ml-2 text-[#68727e]">{c.email||c.phone}</span><span className="float-right text-[#39786e]">{t("Use contact")}</span></button>)}</div>}
     <button type="button" aria-expanded={open} onClick={()=>setOpen(v=>!v)} className="inline-flex items-center gap-2 rounded border bg-white px-3 py-2 text-xs font-medium"><Search className="size-3.5"/>{t("Find existing contact")}{open&&<X className="size-3.5"/>}</button>
     {!person.contactId&&<button type="button" className="ml-2 inline-flex items-center rounded border bg-white px-3 py-2 text-xs font-medium disabled:opacity-40" disabled={creating||!person.firstName.trim()||!((person.email||"").trim()||(person.mobile||person.phone).trim())} onClick={()=>void createContact()}>{t(creating?"Saving…":"Create contact")}</button>}
     {open&&<div className="space-y-2 rounded border bg-[#f8f9fa] p-3">

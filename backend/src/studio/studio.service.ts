@@ -16,12 +16,13 @@ import { BookingService, BookingServiceDocument } from '../bookings/entities/boo
 import { BookingCoworker, BookingCoworkerDocument } from '../bookings/entities/booking-coworker.entity';
 import { StudioNotificationService } from './studio-notification.service';
 import { validateTaskSchedule } from './studio-task-schedule';
-import { normalizeContactInquiryDetails } from '../bookings/studio-event-details';
+import { normalizeContactInquiryDetails, normalizeStudioEventDetails } from '../bookings/studio-event-details';
 
 type Payload = Record<string, unknown>;
 const validStatuses: Partial<Record<StudioKind, string[]>> = {
   contacts: ['client', 'lead', 'other'],
   communications:['open','follow-up','closed'],
+  venues:['active','archived'],
   projects: ['inquiry', 'booked', 'post-production', 'completed', 'cancelled'],
   todos: ['todo', 'in-progress', 'done'],
   invoices: ['draft', 'sent', 'paid', 'cancelled'],
@@ -119,7 +120,7 @@ export class StudioService {
   async list(userId: string, rawKind: string, query: Payload = {}) {
     const kind = this.kind(rawKind);
     const filter: Record<string, unknown> = { userId, kind };
-    if (['contacts', 'projects', 'todos','communications'].includes(kind) && query.search !== undefined) {
+    if (['contacts', 'projects', 'todos','communications','venues'].includes(kind) && query.search !== undefined) {
       const term = clean(query.search, 100).trim();
       if (term) {
         // Treat typed search terms literally, not as regular expression operators.
@@ -128,6 +129,7 @@ export class StudioService {
           { title: { $regex: pattern, $options: 'i' } },
         ];
         if (kind === 'contacts') searchable.push(...['email','phone','details.eventType','details.people.firstName','details.people.lastName','details.people.mobile','details.people.phone','details.people.email'].map(field=>({[field]:{$regex:pattern,$options:'i'}})));
+        else if(kind==='venues')searchable.push(...['details.address','details.city','details.area'].map(field=>({[field]:{$regex:pattern,$options:'i'}})));
         else if (kind==='communications') searchable.push({email:{$regex:pattern,$options:'i'}},{phone:{$regex:pattern,$options:'i'}},{'details.clientName':{$regex:pattern,$options:'i'}},{description:{$regex:pattern,$options:'i'}});
         else if (kind === 'projects') searchable.push(
           { type: { $regex: pattern, $options: 'i' } },
@@ -139,6 +141,7 @@ export class StudioService {
     }
     if (kind === 'projects' && query.type) filter.type = clean(query.type, 90);
     if (query.status) filter.status = clean(query.status, 40);
+    else if(kind==='venues')filter.status='active';
     if (kind === 'todos' && query.taskFilter === 'important') filter['details.priority'] = { $in: ['high','urgent'] };
     if (kind === 'todos' && query.taskFilter === 'scheduled') filter.dueDate = { $type: 'date' };
     if (kind === 'todos' && query.taskFilter === 'completed') filter.status = 'done';
@@ -236,6 +239,14 @@ export class StudioService {
       if (kind === 'projects' &&
           Object.keys(data.details as Payload).some(key => !['location', 'additionalClientIds'].includes(key)))
         throw new BadRequestException('Use project workflows to manage notes and linked galleries');
+    }
+    if(kind==='venues'){
+      const fields={...(old?.details||{}),...((data.details as Payload|undefined)||{})};
+      const name=clean(data.title??old?.title,220);
+      if(!name)throw new BadRequestException('Venue name is required');
+      const venue=normalizeStudioEventDetails({locations:[{...fields,name,role:'Venue'}]}).locations[0];
+      data.details={address:venue.address,city:venue.city,area:venue.area,mapsUrl:venue.mapsUrl||''};
+      data.title=name;
     }
     if (kind === 'todos' && (data.details !== undefined || !old)) {
       const rawDetails = (data.details as Payload | undefined) || {};
@@ -497,6 +508,7 @@ export class StudioService {
     if (kind === 'transactions' || (kind === 'invoices' && old.status === 'paid') ||
         (kind === 'documents' && ['in-progress','completed'].includes(old.status)))
       throw new BadRequestException('Completed financial or signed records must be retained');
+    if(kind==='venues'&&await this.bookingEventModel?.exists({userId,'studioDetails.locations.venueId':recordId}))throw new BadRequestException('This venue is linked to an event. Archive it instead of deleting it.');
     // Preserve the inquiry-to-appointment chain and conversion history.
     if(kind==='communications'&&await this.bookingEventModel?.exists({userId,'studioDetails.sourceCommunicationId':recordId}))throw new BadRequestException('This communication is linked to an appointment. Close it instead of deleting it.');
     await this.model.deleteOne({ _id: old._id, userId, kind });
@@ -697,7 +709,20 @@ export class StudioService {
     const digits=clean(body.phone,80).replace(/\D/g,'');
     if(digits.length>=7&&digits.length<=20){const pattern={$regex:'^\\D*'+digits.split('').join('\\D*')+'\\D*$'};alternatives.push({phone:pattern},{'details.people.mobile':pattern},{'details.people.phone':pattern});}
     if(!alternatives.length)return [];
-    return this.model.find({userId,kind:'contacts',$or:alternatives}).sort({createdAt:-1}).limit(30).lean();
+    const contacts=await this.model.find({userId,kind:'contacts',$or:alternatives}).sort({createdAt:-1}).limit(30).lean();
+    const history=contacts.length&&this.bookingEventModel?await this.bookingEventModel.aggregate([
+      {$match:{userId,kind:'event',isBlock:{$ne:true},status:{$ne:'cancelled'},contactId:{$in:contacts.map(c=>String(c._id))}}},
+      {$sort:{startAt:-1,_id:-1}},
+      {$group:{_id:'$contactId',count:{$sum:1},lastEventAt:{$first:'$startAt'},lastEventType:{$first:'$eventType'}}},
+    ]):[];
+    const byContact=new Map(history.map(row=>[String(row._id),row]));
+    return contacts.map(contact=>{
+      const people=Array.isArray(contact.details?.people)?contact.details.people.filter(p=>p&&typeof p==='object') as Payload[]:[];
+      const emails=[contact.email,...people.map(p=>p.email)].map(v=>clean(v,180).toLowerCase());
+      const phones=[contact.phone,...people.flatMap(p=>[p.mobile,p.phone])].map(v=>clean(v,80).replace(/\D/g,''));
+      const row=byContact.get(String(contact._id));
+      return {...contact,matchSummary:{email:Boolean(address&&emails.includes(address)),phone:Boolean(digits.length>=7&&digits.length<=20&&phones.includes(digits)),eventCount:row?.count||0,lastEventAt:row?.lastEventAt,lastEventType:row?.lastEventType}};
+    });
   }
 
   private async autoNotifyTaskAssignment<T extends {_id:unknown;title?:string;description?:string;dueDate?:unknown;details?:Record<string,unknown>}>(userId:string,task:T,previous?:{title?:string;description?:string;dueDate?:unknown;details?:Record<string,unknown>}) {

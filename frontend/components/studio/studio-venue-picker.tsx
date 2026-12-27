@@ -1,0 +1,21 @@
+"use client";
+import {useEffect,useState} from "react";
+import {Search,Plus,Pencil,Link2} from "lucide-react";
+import {studioList,studioCreate,studioUpdate,type StudioEventLocation,type StudioRecord} from "@/actions/studio";
+import {useStudioLanguage} from "./studio-language-provider";
+import {confirmAction} from "@/lib/app-dialog";
+import {toast} from "sonner";
+const button="inline-flex min-h-8 items-center gap-1.5 rounded border border-[#e6e3ea] bg-white px-2.5 text-xs font-semibold text-[#6337d8] hover:bg-[#f1ecfc] disabled:opacity-40";
+export function StudioVenuePicker({location,onChange}:{location:StudioEventLocation;onChange:(location:StudioEventLocation)=>void}){
+  const {t}=useStudioLanguage();
+  const [open,setOpen]=useState(false),[query,setQuery]=useState(""),[rows,setRows]=useState<StudioRecord[]>([]),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  useEffect(()=>{if(!open)return;let active=true;setLoading(true);setError("");const timer=setTimeout(()=>{void studioList("venues",{search:query.trim(),limit:30}).then(data=>{if(active)setRows(data.items);}).catch(()=>{if(active)setError("Could not load venues");}).finally(()=>{if(active)setLoading(false);});},250);return()=>{active=false;clearTimeout(timer);};},[open,query]);
+  const choose=(row:StudioRecord)=>{onChange({...location,venueId:row._id,name:row.title,address:String(row.details.address||""),city:String(row.details.city||""),area:String(row.details.area||""),mapsUrl:String(row.details.mapsUrl||"")});setOpen(false);};
+  const save=async(update:boolean)=>{if(busy||!location.name.trim())return;if(update&&!await confirmAction("Update the saved venue for future events?",t))return;setBusy(true);try{const payload={title:location.name.trim(),details:{address:location.address,city:location.city,area:location.area,mapsUrl:location.mapsUrl||""}};const row=update&&location.venueId?await studioUpdate("venues",location.venueId,payload):await studioCreate("venues",payload);choose(row);toast.success(t("Venue saved"));}catch(e){toast.error(t(e instanceof Error?e.message:"Could not save venue"));}finally{setBusy(false);}};
+  return <div className="space-y-2">
+    {location.venueId&&<p className="flex flex-wrap items-center gap-2 text-xs text-[#6337d8]"><Link2 className="size-3.5"/>{t("Linked to saved venue")}<button type="button" className="underline" onClick={()=>onChange({...location,venueId:undefined})}>{t("Unlink venue")}</button></p>}
+    <div className="flex flex-wrap gap-2"><button type="button" className={button} aria-expanded={open} onClick={()=>setOpen(v=>!v)}><Search className="size-3.5"/>{t("Find saved venue")}</button><button type="button" className={button} disabled={busy||!location.name.trim()} onClick={()=>void save(false)}><Plus className="size-3.5"/>{t("Save new venue")}</button>{location.venueId&&<button type="button" className={button} disabled={busy||!location.name.trim()} onClick={()=>void save(true)}><Pencil className="size-3.5"/>{t("Update saved venue")}</button>}</div>
+    <p className="text-[11px] text-[#898391]">{t("Saved venue details are copied into this event. Other events are not changed.")}</p>
+    {open&&<div className="space-y-2 rounded border bg-[#faf9fc] p-3"><input className="h-9 w-full rounded border bg-white px-3 text-sm outline-none focus:border-[#6337d8]" aria-label={t("Search saved venues")} placeholder={t("Search saved venues")} value={query} onChange={e=>setQuery(e.target.value)}/>{error?<p role="alert" className="text-xs text-red-600">{t(error)}</p>:loading?<p className="text-xs">{t("Loading...")}</p>:rows.length?<div className="max-h-48 space-y-1 overflow-y-auto">{rows.map(row=><button key={row._id} type="button" className="flex w-full items-center justify-between gap-2 rounded border bg-white p-2 text-left text-xs hover:bg-[#f1ecfc]" onClick={()=>choose(row)}><span><strong>{row.title}</strong><span className="block text-[#68727e]">{[row.details.address,row.details.city,row.details.area].filter(Boolean).join(" · ")}</span></span><span className="shrink-0 text-[#6337d8]">{t("Use venue")}</span></button>)}</div>:<p className="text-xs text-[#68727e]">{t("No saved venues found.")}</p>}</div>}
+  </div>;
+}

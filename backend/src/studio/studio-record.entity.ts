@@ -4,7 +4,7 @@ import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 export const STUDIO_KINDS = [
   'contacts', 'projects', 'todos', 'invoices', 'payment-links', 'transactions',
   'documents', 'templates', 'forms', 'messages', 'discounts',
-  'settings', 'communications',
+  'settings', 'communications', 'venues',
 ] as const;
 export type StudioKind = (typeof STUDIO_KINDS)[number];
 export type StudioRecordDocument = HydratedDocument<StudioRecord>;

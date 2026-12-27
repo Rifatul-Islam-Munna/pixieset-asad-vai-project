@@ -1,6 +1,6 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
-import { EVENT_TYPES, suggestedEventPeopleRoles } from "../lib/studio-event-people.ts";
+import { EVENT_TYPES, suggestedEventPeopleRoles, moveStudioEventPerson } from "../lib/studio-event-people.ts";
 
 test("every selectable event type has a nonempty unique set of role suggestions", () => {
   for (const [id, label] of EVENT_TYPES) {
@@ -51,3 +51,5 @@ test("suggestions are independent and cannot be accidentally mutated across even
   suggestedEventPeopleRoles("family").push("New role");
   assert.ok(!suggestedEventPeopleRoles("family").includes("New role"));
 });
+
+test("moving people preserves entered values and contact links without overwriting others",()=>{const people=[{id:"p1",role:"Groom",firstName:"Alex",contactId:"contact"},{id:"preset-Bride",role:"Bride",firstName:""},{id:"p2",role:"Bride",firstName:"Chris"}];const moved=moveStudioEventPerson(people,0,"Bride");assert.deepEqual(moved,[{id:"p1",role:"Bride",firstName:"Alex",contactId:"contact"},{id:"p2",role:"Bride",firstName:"Chris"}]);assert.equal(people[0].role,"Groom");});

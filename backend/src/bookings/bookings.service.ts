@@ -670,6 +670,7 @@ export class BookingsService {
     const filter: Record<string, unknown> = { userId };
     if (['event', 'booking'].includes(String(query.kind))) filter.kind = String(query.kind);
     if(query.kind === 'event') { filter.isBlock = { $ne: true }; filter.title = { $ne: 'Blocked time' }; }
+    if(query.previousVisit==='true'){filter.isBlock={$ne:true};filter.title={$ne:'Blocked time'};filter.status={$ne:'cancelled'};if(query.excludeId){const excludeId=this.text(query.excludeId,80);this.objectId(excludeId,'Event');filter._id={$ne:excludeId};}}
     if (['pending','awaiting-client','confirmed','in-progress','completed','cancelled'].includes(String(query.status))) filter.status = String(query.status);
     if (query.contactId) { const contactId = this.text(query.contactId, 80); this.objectId(contactId, 'Contact'); filter.contactId = contactId; }
     const dateFilter: Record<string, Date> = {};
@@ -1648,6 +1649,10 @@ export class BookingsService {
         if (!(await this.studioRecordModel.exists({ userId, kind: 'contacts', _id: contactId })))
           throw new BadRequestException('Selected person contact does not belong to this studio');
       }
+    }
+    if(Array.isArray(data.studioDetails?.locations)){
+      const venueIds=Array.from(new Set<string>(data.studioDetails.locations.map((row:{venueId?:string})=>row.venueId).filter(Boolean)));
+      for(const venueId of venueIds){this.objectId(venueId,'Venue');if(!(await this.studioRecordModel.exists({userId,kind:'venues',_id:venueId})))throw new BadRequestException('Selected venue does not belong to this studio');}
     }
     if (data.relatedEventId) {
       this.objectId(data.relatedEventId, 'Previous event');
