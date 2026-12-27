@@ -9,6 +9,7 @@ import { StoreProduct, StoreProductDocument } from './entities/store-product.ent
 import { StoreShipping, StoreShippingDocument } from './entities/store-shipping.entity';
 import { StoreTax, StoreTaxDocument } from './entities/store-tax.entity';
 import { ResolvedCollectionStore, StoreCatalogService } from './store-catalog.service';
+import { calculateStoreTax } from './store-tax';
 
 export type StoreCustomerInput = {
   name: string;
@@ -175,13 +176,14 @@ export class StorePricingService {
         : Math.min(subtotal, Number(coupon.amount ?? 0))
       : 0;
 
-    const tax = await this.tax(
+    const { tax, taxRate } = await this.tax(
       resolved.userId,
       taxRows,
       subtotal,
       discount,
       shipping,
       customer.address,
+      resolved.config.currency,
     );
     const total = Math.max(0, subtotal + shipping + tax - discount);
     const minimumOrderAmount = Number(resolved.config.minimumOrderAmount || resolved.sheet.minimumOrderAmount || 0);
@@ -197,6 +199,7 @@ export class StorePricingService {
       subtotal,
       shipping,
       tax,
+      taxRate,
       discount,
       total,
       minimumOrderAmount,
@@ -275,23 +278,21 @@ export class StorePricingService {
     discount: number,
     shipping: number,
     address: Record<string, unknown>,
+    currency: string,
   ) {
-    const country = typeof address.country === 'string' ? address.country.trim() : '';
     const rules = await this.taxModel.find({ userId, active: true }).sort({ createdAt: -1 }).lean();
-    const normalizedCountry = country.toLowerCase();
-    const rule = rules.find((entry) => String(entry.region ?? '').trim().toLowerCase() === normalizedCountry)
-      ?? rules.find((entry) => ['all', ''].includes(String(entry.region ?? '').trim().toLowerCase()));
-    if (!rule?.rate) return 0;
-
-    const eligibleRows = rows.filter(({ product }) => {
-      if (product.exemptFromSalesTax) return false;
-      if (product.type === 'digital-download' && rule.applyDigitalDownloads === false) return false;
-      return true;
+    return calculateStoreTax({
+      rules,
+      country: address.country,
+      items: rows.map(({ item, product }) => ({
+        total: item.total,
+        type: product.type,
+        exemptFromSalesTax: product.exemptFromSalesTax,
+      })),
+      subtotal,
+      discount,
+      shipping,
+      currency,
     });
-    const eligibleSubtotal = eligibleRows.reduce((sum, { item }) => sum + item.total, 0);
-    const eligibleDiscount = subtotal > 0 ? discount * (eligibleSubtotal / subtotal) : 0;
-    const productBase = Math.max(0, eligibleSubtotal - eligibleDiscount);
-    const shippingBase = rule.applyShipping ? shipping : 0;
-    return (productBase + shippingBase) * Number(rule.rate) / 100;
   }
 }

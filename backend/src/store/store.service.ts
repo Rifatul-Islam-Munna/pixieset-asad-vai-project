@@ -2,6 +2,7 @@ import { productImagePatch } from './store-product-images';
 import { explicitCollectionSheet } from './collection-price-sheet';
 import { normalizeProductOptions } from './product-options';
 import { normalizeOrderNote } from './order-note';
+import { calculateStoreTax } from './store-tax';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -358,6 +359,7 @@ export class StoreService {
           productId: product._id.toString(),
           name: product.name,
           type: product.type,
+          exemptFromSalesTax: product.exemptFromSalesTax,
           variantId: variant?.id ?? item.variantId,
           variantLabel: variant?.label ?? item.variantLabel ?? '',
           options: variant?.options ?? item.options,
@@ -378,6 +380,7 @@ export class StoreService {
       },
     };
     if (!customer.email?.trim()) throw new BadRequestException('Email is required');
+    if (!String(customer.address.country).trim()) throw new BadRequestException('Billing country is required');
     const subtotal = orderItems.reduce((sum, item) => sum + item.total, 0);
     const shippingMethod = dto.shippingMethodId
       ? await this.shippingModel.findOne({ _id: dto.shippingMethodId, userId: collection.userId, active: true }).lean()
@@ -397,7 +400,7 @@ export class StoreService {
         ? Math.min(subtotal, (subtotal * Number(coupon.amount ?? 0)) / 100)
         : Math.min(subtotal, Number(coupon.amount ?? 0))
       : 0;
-    const tax = await this.resolveTax(collection.userId, orderItems, Math.max(0, subtotal - discount), shipping, customer.address);
+    const tax = await this.resolveTax(collection.userId, orderItems, subtotal, shipping, customer.address, discount, settings?.currency ?? 'EUR');
     const total = Math.max(0, subtotal + tax + shipping - discount);
     const stripeConfig = this.resolveStripeConfig(settings);
     if (!stripeConfig.enabled || !stripeConfig.secretKey || !stripeConfig.publishableKey) {
@@ -733,6 +736,7 @@ export class StoreService {
         productId: item.productId,
         name: item.name ?? product?.name ?? 'Product',
         type: item.type ?? product?.type ?? 'self-fulfilled',
+        exemptFromSalesTax: product?.exemptFromSalesTax ?? false,
         variantId: variant?.id ?? item.variantId,
         variantLabel: variant?.label ?? item.variantLabel ?? '',
         options: variant?.options ?? item.options,
@@ -750,11 +754,11 @@ export class StoreService {
       dto.shipping !== undefined
         ? Number(dto.shipping)
         : Number(shippingMethod?.price ?? extraShipping ?? 0);
+    const discount = Number(dto.discount ?? 0);
     const tax =
       dto.tax !== undefined
         ? Number(dto.tax)
-        : await this.resolveTax(userId, items, subtotal, shipping, customer.address);
-    const discount = Number(dto.discount ?? 0);
+        : await this.resolveTax(userId, items, subtotal, shipping, customer.address, discount, dto.currency ?? 'EUR');
     const total = Number(dto.total ?? Math.max(0, subtotal + tax + shipping - discount));
     const order = await this.orderModel.create({
       userId,
@@ -894,17 +898,25 @@ export class StoreService {
   }
 
   async saveTax(userId: string, dto: any) {
-    const { _id, ...payload } = dto;
+    const region = typeof dto.region === 'string' ? dto.region.trim() : '';
+    const rate = Number(dto.rate);
+    if (!region) throw new BadRequestException('Choose a country for this tax rate');
+    if (dto.rate === '' || dto.rate == null || !Number.isFinite(rate) || rate < 0 || rate > 100) {
+      throw new BadRequestException('Tax rate must be between 0 and 100');
+    }
+    const payload = {
+      name: typeof dto.name === 'string' && dto.name.trim() ? dto.name.trim() : `${region} Tax`,
+      region,
+      rate,
+      applyShipping: dto.applyShipping ?? true,
+      applyDigitalDownloads: dto.applyDigitalDownloads ?? true,
+      active: dto.active ?? true,
+    };
     const tax = dto._id
       ? await this.taxModel.findOneAndUpdate({ _id: dto._id, userId }, { $set: payload }, { returnDocument: 'after' })
       : await this.taxModel.create({
           userId,
-          name: dto.name?.trim() || 'Sales Tax',
-          region: dto.region ?? '',
-          rate: Number(dto.rate ?? 0),
-          applyShipping: dto.applyShipping ?? true,
-          applyDigitalDownloads: dto.applyDigitalDownloads ?? true,
-          active: dto.active ?? true,
+          ...payload,
         });
     if (!tax) throw new NotFoundException('Tax rate not found');
     return tax.toObject();
@@ -1015,29 +1027,18 @@ export class StoreService {
 
   private async resolveTax(
     userId: string,
-    items: { type: string; total: number }[],
+    items: { type: string; total: number; exemptFromSalesTax?: boolean }[],
     subtotal: number,
     shipping: number,
     address?: Record<string, unknown>,
+    discount = 0,
+    currency = 'EUR',
   ) {
-    const country = typeof address?.country === 'string' ? address.country : undefined;
-    const tax = await this.taxModel
-      .findOne({
-        userId,
-        active: true,
-        ...(country ? { $or: [{ region: country }, { region: 'All' }] } : {}),
-      })
+    const rules = await this.taxModel
+      .find({ userId, active: true })
       .sort({ createdAt: -1 })
       .lean();
-    if (!tax?.rate) return 0;
-    const digitalTotal = items
-      .filter((item) => item.type === 'digital-download')
-      .reduce((sum, item) => sum + item.total, 0);
-    const taxableProducts = tax.applyDigitalDownloads === false
-      ? subtotal - digitalTotal
-      : subtotal;
-    const taxableShipping = tax.applyShipping ? shipping : 0;
-    return ((taxableProducts + taxableShipping) * tax.rate) / 100;
+    return calculateStoreTax({ rules, country: address?.country, items, subtotal, shipping, discount, currency }).tax;
   }
 
   private hideStripeSecret(settings: any) {

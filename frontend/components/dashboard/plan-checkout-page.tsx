@@ -6,7 +6,8 @@ import { ArrowLeft, CreditCard, Loader2, LockKeyhole } from "lucide-react";
 import type { AdminPlan } from "@/actions/admin";
 import { checkoutPlan } from "@/actions/billing";
 import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
-import { billingCountries } from "@/lib/billing-countries";
+import { CountryPicker } from "@/components/ui/country-picker";
+import { Field as FormField, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
 const subscribeToHydration = () => () => {};
@@ -26,6 +27,7 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
   const [customerType, setCustomerType] = useState<PlanCheckoutCustomer["customerType"]>("individual");
+  const [country, setCountry] = useState("");
   const amount = Number(billingInterval === "year" ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0);
   const total = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(amount);
   const provider = paymentProvider === "paypal" ? "PayPal" : "Stripe";
@@ -119,8 +121,12 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
                 <section>
                   <h3 className="mb-3 text-sm font-semibold">Billing address</h3>
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Country" name="country" list="billing-countries" autoComplete="billing country-name" maxLength={100} required className="sm:col-span-2" />
-                    <datalist id="billing-countries">{billingCountries.map((country) => <option key={country} value={country} />)}</datalist>
+                    <FormField className="sm:col-span-2">
+                      <FieldLabel htmlFor="checkout-country" className="justify-between">
+                        Country <span className="text-xs text-primary">Required</span>
+                      </FieldLabel>
+                      <CountryPicker id="checkout-country" name="country" value={country} onChange={setCountry} required disabled={!hydrated || pending} className="h-11" />
+                    </FormField>
                     <Field label="Street and number" name="street" autoComplete="billing address-line1" maxLength={240} required className="sm:col-span-2" />
                     <Field label="City" name="city" autoComplete="billing address-level2" maxLength={120} required className="sm:col-span-2" />
                   </div>

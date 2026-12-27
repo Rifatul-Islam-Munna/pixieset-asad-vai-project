@@ -143,9 +143,12 @@ async function waitForServer() {
     await page.waitForSelector('input[name="name"]');
     await page.waitForFunction(() => !document.querySelector('button[type="submit"]').disabled);
     await page.evaluate(() => {
-      const values = { name: "  Checkout Buyer  ", email: "buyer@example.test", phone: "+8801700123456", country: " Bangladesh ", street: " 12 Main Road ", apartment: " Suite 2 ", city: " Dhaka ", state: " Dhaka ", postalCode: " 1207 " };
+      const values = { name: "  Checkout Buyer  ", email: "buyer@example.test", phone: "+8801700123456", street: " 12 Main Road ", apartment: " Suite 2 ", city: " Dhaka ", state: " Dhaka ", postalCode: " 1207 " };
       for (const [name, value] of Object.entries(values)) document.querySelector(`input[name="${name}"]`).value = value;
     });
+    await page.click("#checkout-country");
+    await page.type('input[aria-label="Search countries"]', "Bangladesh");
+    await page.click('[cmdk-item][data-value="Bangladesh"]');
   };
   const submit = async () => { await fill(); await page.click('button[type="submit"]'); };
   const waitForPayment = () => page.waitForFunction((origin) => window.location.origin === origin && window.location.pathname.startsWith("/payment/"), {}, apiOrigin);
@@ -156,7 +159,7 @@ async function waitForServer() {
       await page.click(`input[name="customerType"][value="${type}"]`);
       const groups = await page.evaluate(() => Object.fromEntries(["required", "optional"].map((kind) => {
         const section = document.querySelector(`[data-checkout-section="${kind}"]`);
-        return [kind, [...section.querySelectorAll("input")].filter((input) => !input.matches(":disabled")).map((input) => ({ name: input.name, required: input.required }))];
+        return [kind, [...section.querySelectorAll("input, select")].filter((input) => !input.matches(":disabled")).map((input) => ({ name: input.name, required: input.required }))];
       })));
       assert.ok(groups.required.length >= 6);
       assert.ok(groups.required.every((input) => input.required), JSON.stringify(groups));

@@ -9374,12 +9374,17 @@ function StoreTaxesPanel() {
   };
 
   const saveTax = () => {
+    const rate = Number(form.rate);
+    if (!form.rate.trim() || !Number.isFinite(rate) || rate < 0 || rate > 100) {
+      toast.error("Enter a tax rate between 0 and 100.");
+      return;
+    }
     saveRule.mutate(
       {
         _id: form._id || undefined,
         name: `${form.region} Tax`,
         region: form.region,
-        rate: Number(form.rate) || 0,
+        rate,
         applyShipping: form.applyShipping,
         applyDigitalDownloads: form.applyDigitalDownloads,
         active: true,
@@ -9396,7 +9401,7 @@ function StoreTaxesPanel() {
   return (
     <StorePageShell
       title="Taxes"
-      subtitle="Country-wide sales tax rates for checkout."
+      subtitle="Country-based tax added to product prices at checkout."
       action="Add Tax Rate"
       onAction={() => {
         resetTaxForm();
@@ -9490,13 +9495,18 @@ function StoreTaxesPanel() {
                   }
                 />
                 <p className="text-sm leading-6 text-[#7a828c]">
-                  Add the country you would like to collect taxes from, then
-                  enter a country-wide sales tax rate.
+                  Choose a country and enter its tax rate. Tax is added to
+                  product prices at checkout for customers in this country.
                 </p>
               </Field>
               <Field>
-                <FieldLabel className="font-bold">Tax Rate (%)</FieldLabel>
+                <FieldLabel htmlFor="store-tax-rate" className="font-bold">Tax Rate (%)</FieldLabel>
                 <Input
+                  id="store-tax-rate"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="any"
                   value={form.rate}
                   onChange={(event) =>
                     setForm((value) => ({ ...value, rate: event.target.value }))
@@ -9542,8 +9552,9 @@ function StoreTaxesPanel() {
             <Button
               className="rounded-none bg-[#6337d8] px-8 text-white"
               onClick={saveTax}
+              disabled={saveRule.isPending}
             >
-              Save
+              {saveRule.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -9751,25 +9762,18 @@ function StoreShippingPanel() {
                 />
               </Field>
               <Field>
-                <FieldLabel className="font-bold">Country</FieldLabel>
-                <select
+                <FieldLabel htmlFor="shipping-country" className="font-bold">Country</FieldLabel>
+                <CountryPicker
+                  id="shipping-country"
                   value={form.region}
-                  onChange={(event) =>
+                  onChange={(region) =>
                     setForm((value) => ({
                       ...value,
-                      region: event.target.value,
+                      region,
                     }))
                   }
-                  className="h-12 w-full border bg-white px-4 text-base outline-none"
                   disabled={form.shipInternational}
-                >
-                  <option>United States</option>
-                  <option>Canada</option>
-                  <option>United Kingdom</option>
-                  <option>Bangladesh</option>
-                  <option>Australia</option>
-                  <option>Germany</option>
-                </select>
+                />
                 <p className="text-sm leading-6 text-[#7a828c]">
                   Specify which country this shipping method is assigned to.
                 </p>

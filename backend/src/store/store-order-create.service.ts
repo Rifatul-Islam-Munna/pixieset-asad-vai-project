@@ -41,6 +41,9 @@ export class StoreOrderCreateService {
     )) {
       throw new BadRequestException('Phone, country, delivery address and city are required for physical orders');
     }
+    if (!printRequestMode && !customer.address?.country?.trim()) {
+      throw new BadRequestException('Billing country is required');
+    }
     if (!printRequestMode && resolved.config.requireProfessionalInfo && !priced.professionalInfo?.company) {
       throw new BadRequestException('Professional information is required');
     }

@@ -15,6 +15,8 @@ import {
 } from "@/lib/public-store";
 import { FallbackImage } from "@/components/ui/fallback-image";
 import { imageDisplayName } from "@/lib/image-display-name";
+import { CountryPicker } from "@/components/ui/country-picker";
+import { Field as FormField, FieldLabel } from "@/components/ui/field";
 
 export function StoreOrderPanel({
   items,
@@ -162,6 +164,10 @@ export function StoreOrderPanel({
       setMessage("Enter your phone number, country, delivery address and city.");
       return;
     }
+    if (!printRequestMode && !customer.country) {
+      setMessage("Choose your billing country so tax can be calculated.");
+      return;
+    }
     if (data?.store?.requireProfessionalInfo && !professional.company.trim()) {
       setMessage("Company or professional information is required.");
       return;
@@ -251,7 +257,7 @@ export function StoreOrderPanel({
     <div className="grid gap-2.5 text-sm">
       <PriceRow label="Subtotal" value={pricing?.subtotal ?? localSubtotal} currency={currency} />
       {requiresShipping ? <PriceRow label="Shipping" value={pricing?.shipping ?? 0} currency={currency} /> : <div className="flex justify-between text-[#666]"><span>Delivery</span><span>Digital download</span></div>}
-      <PriceRow label="Tax" value={pricing?.tax ?? 0} currency={currency} />
+      <PriceRow label={pricing?.taxRate > 0 ? `Tax (${pricing.taxRate}%)` : "Tax"} value={pricing?.tax ?? 0} currency={currency} />
       {Number(pricing?.discount ?? 0) > 0 && <PriceRow label="Discount" value={-pricing.discount} currency={currency} />}
     </div>
   );
@@ -297,6 +303,7 @@ export function StoreOrderPanel({
             <span className="text-2xl font-semibold tracking-tight tabular-nums">{printRequestMode ? "Free" : formatMoney(total, currency)}</span>
           </div>
           {pricingPending && <p role="status" className="mt-3 flex items-center gap-2 text-xs text-[#777]"><Loader2 className="size-3 animate-spin" /> Updating total...</p>}
+          {!printRequestMode && !customer.country && <p className="mt-3 text-xs text-muted-foreground">Select your country to calculate tax.</p>}
           {pricingError && <div role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-xs leading-5 text-red-700">{pricingError} <button type="button" className="font-semibold underline" onClick={() => void refreshPricing()}>Retry</button></div>}
         </aside>
 
@@ -320,7 +327,25 @@ export function StoreOrderPanel({
           </Section>
           <Section title={requiresShipping ? "Delivery address" : "Billing country"}>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field placeholder="Country" value={customer.country} onChange={(country) => setCustomer((v) => ({ ...v, country }))} autoComplete="country-name" wide required={requiresShipping} />
+              <FormField className="sm:col-span-2">
+                <FieldLabel htmlFor="store-billing-country">Country{!printRequestMode && " *"}</FieldLabel>
+                <CountryPicker
+                  id="store-billing-country"
+                  value={customer.country}
+                  required={!printRequestMode}
+                  disabled={placingOrder}
+                  className="h-11"
+                  onChange={(country) => {
+                    if (country === customer.country) return;
+                    pricingController.current?.abort();
+                    setPricingPending(true);
+                    setPricing(null);
+                    setPricingError("");
+                    setMessage("");
+                    setCustomer((value) => ({ ...value, country }));
+                  }}
+                />
+              </FormField>
               {requiresShipping && <>
                 <Field placeholder="Street address" value={customer.line1} onChange={(line1) => setCustomer((v) => ({ ...v, line1 }))} autoComplete="address-line1" wide required />
                 <Field placeholder="Apartment, suite (optional)" value={customer.line2} onChange={(line2) => setCustomer((v) => ({ ...v, line2 }))} autoComplete="address-line2" wide />
