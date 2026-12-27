@@ -9469,7 +9469,7 @@ function StoreTaxesPanel() {
       </div>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="rounded-none p-0 sm:max-w-[700px]">
+        <DialogContent className="gap-0 overflow-hidden rounded-none p-0 sm:max-w-[700px]">
           <DialogHeader className="bg-[#f7f7f7] px-9 py-8">
             <DialogTitle className="text-base tracking-[0.18em]">
               ADD TAX RATE
@@ -9541,7 +9541,7 @@ function StoreTaxesPanel() {
               </label>
             </FieldGroup>
           </div>
-          <DialogFooter className="px-12 pb-10">
+          <DialogFooter className="mx-0 mb-0 rounded-none border-0 bg-transparent px-12 pt-0 pb-10">
             <Button
               variant="outline"
               className="rounded-none border-0"
@@ -9716,7 +9716,7 @@ function StoreShippingPanel() {
       </div>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="rounded-none p-0 sm:max-w-[700px]">
+        <DialogContent className="gap-0 overflow-hidden rounded-none p-0 sm:max-w-[700px]">
           <DialogHeader className="bg-[#f7f7f7] px-9 py-8">
             <DialogTitle className="text-base tracking-[0.18em]">
               ADD SHIPPING METHOD
@@ -9792,7 +9792,7 @@ function StoreShippingPanel() {
               </label>
             </FieldGroup>
           </div>
-          <DialogFooter className="px-12 pb-10">
+          <DialogFooter className="mx-0 mb-0 rounded-none border-0 bg-transparent px-12 pt-0 pb-10">
             <Button
               variant="outline"
               className="rounded-none border-0"
