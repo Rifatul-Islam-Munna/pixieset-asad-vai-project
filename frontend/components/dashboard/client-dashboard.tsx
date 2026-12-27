@@ -138,6 +138,7 @@ import {
 } from "recharts";
 import { Calendar } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
+import { CountryPicker } from "@/components/ui/country-picker";
 import {
   Dialog,
   DialogContent,
@@ -9475,24 +9476,19 @@ function StoreTaxesPanel() {
           <div className="px-12 py-10">
             <FieldGroup className="gap-7">
               <Field>
-                <FieldLabel className="font-bold">Country</FieldLabel>
-                <select
+                <FieldLabel htmlFor="tax-country" className="font-bold">
+                  Country
+                </FieldLabel>
+                <CountryPicker
+                  id="tax-country"
                   value={form.region}
-                  onChange={(event) =>
+                  onChange={(region) =>
                     setForm((value) => ({
                       ...value,
-                      region: event.target.value,
+                      region,
                     }))
                   }
-                  className="h-12 w-full border bg-white px-4 text-base outline-none"
-                >
-                  <option>United States</option>
-                  <option>Canada</option>
-                  <option>United Kingdom</option>
-                  <option>Bangladesh</option>
-                  <option>Australia</option>
-                  <option>Germany</option>
-                </select>
+                />
                 <p className="text-sm leading-6 text-[#7a828c]">
                   Add the country you would like to collect taxes from, then
                   enter a country-wide sales tax rate.
