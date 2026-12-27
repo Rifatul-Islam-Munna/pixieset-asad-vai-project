@@ -32,7 +32,7 @@ const plans = [
   plan(inactiveId, "Inactive", "client-gallery", { active: false }),
   plan(freeId, "Free", "client-gallery", { yearlyEnabled: false, priceMonthly: 0, priceYearly: 0 }),
 ];
-const fixture = { methods: { stripe: true, paypal: true }, mode: "success", plansError: false, calls: [], confirmations: [] };
+const fixture = { methods: { stripe: true, paypal: true }, mode: "success", plansError: false, calls: [], confirmations: [], adminPurchases: [], historyRequests: [] };
 let apiOrigin;
 let appOrigin;
 let next;
@@ -51,6 +51,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/browser-state") return json({ data: { authenticated: true, account: user._id, entries: [], saved: true } });
     if (url.pathname === "/billing/capabilities") return json({ data: {} });
     if (url.pathname === "/billing/purchases") return json({ data: [] });
+    if (url.pathname === "/admin/purchase-history") {
+      fixture.historyRequests.push(Object.fromEntries(url.searchParams));
+      const search = (url.searchParams.get("search") || "").toLowerCase();
+      const items = fixture.adminPurchases.filter((item) => (!search || JSON.stringify(item.details).toLowerCase().includes(search)) && url.searchParams.get("type") !== "store");
+      return json({ data: { items, page: 1, limit: 25, total: items.length, totalPages: 1, stats: { totalRecords: fixture.adminPurchases.length, totalPlanPurchases: fixture.adminPurchases.length, totalStoreOrders: 0, totalPaidRevenue: 120, paidPlanRevenue: 120, paidStoreRevenue: 0 } } });
+    }
     if (url.pathname === "/billing/studio-subscription") return json({ data: {
       planId: studioId, planName: "Studio Pro", expiresAt: null, previousExpiresAt: null, activatedAt: null, billingInterval: "month", status: "active", limits: {}, usage: {}, gallery: { planName: "Free", expiresAt: null, planId: null },
     } });
@@ -130,6 +136,7 @@ async function waitForServer() {
     assert.equal(response.status(), 200, `Unexpected route response: ${response.status()}\n${nextLog.slice(-5000)}`);
     await page.waitForSelector("h1");
     if (await page.$("form[aria-busy]")) await page.waitForFunction(() => document.querySelector("form")?.getAttribute("aria-busy") !== "true");
+    await page.evaluate(() => [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Reject optional")?.click());
   };
   const checkout = (id = galleryId, interval = "month", provider = "stripe", source = "plans") => `/plans/checkout/${id}?billingInterval=${interval}&paymentProvider=${provider}&source=${source}`;
   const fill = async () => {
@@ -142,6 +149,22 @@ async function waitForServer() {
   };
   const submit = async () => { await fill(); await page.click('button[type="submit"]'); };
   const waitForPayment = () => page.waitForFunction((origin) => window.location.origin === origin && window.location.pathname.startsWith("/payment/"), {}, apiOrigin);
+
+  await check("required and optional fields are visibly separated for both customer types", async () => {
+    await visit(checkout());
+    for (const type of ["individual", "business"]) {
+      await page.click(`input[name="customerType"][value="${type}"]`);
+      const groups = await page.evaluate(() => Object.fromEntries(["required", "optional"].map((kind) => {
+        const section = document.querySelector(`[data-checkout-section="${kind}"]`);
+        return [kind, [...section.querySelectorAll("input")].filter((input) => !input.matches(":disabled")).map((input) => ({ name: input.name, required: input.required }))];
+      })));
+      assert.ok(groups.required.length >= 6);
+      assert.ok(groups.required.every((input) => input.required), JSON.stringify(groups));
+      assert.ok(groups.optional.every((input) => !input.required), JSON.stringify(groups));
+      assert.equal(groups.required.some((input) => input.name === "companyName"), type === "business");
+      assert.equal(groups.optional.some((input) => input.name === "taxOffice"), type === "business");
+    }
+  });
 
   await check("server-rendered form cannot expose billing fields through a native GET submission", async () => {
     const noJavaScript = await browser.newPage();
@@ -188,7 +211,7 @@ async function waitForServer() {
           assert.equal(call.token, "checkout-test-token");
           assert.equal(call.body.billingInterval, interval);
           assert.equal(call.body.paymentProvider, provider);
-          assert.deepEqual(call.body.customer, { name: "Checkout Buyer", email: "buyer@example.test", phone: "+8801700123456", address: { country: "Bangladesh", street: "12 Main Road", apartment: "Suite 2", city: "Dhaka", state: "Dhaka", postalCode: "1207" } });
+          assert.deepEqual(call.body.customer, { customerType: "individual", invoiceEmail: "buyer@example.test", name: "Checkout Buyer", email: "buyer@example.test", phone: "+8801700123456", address: { country: "Bangladesh", street: "12 Main Road", apartment: "Suite 2", city: "Dhaka", state: "Dhaka", postalCode: "1207" } });
           const destination = product === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
           assert.equal(call.body.cancelUrl, `${appOrigin}${destination}?plan=cancel`);
           assert.equal(call.body.successUrl, `${appOrigin}${destination}?plan=success&${provider === "paypal" ? "provider=paypal" : "session_id={CHECKOUT_SESSION_ID}"}`);
@@ -196,6 +219,119 @@ async function waitForServer() {
       }
     }
   }
+
+  await check("business checkout requires company and VAT details and sends invoice fields", async () => {
+    await visit(checkout(studioId, "year", "paypal"));
+    await fill();
+    await page.click('input[name="customerType"][value="business"]');
+    const before = fixture.calls.length;
+    await page.click('button[type="submit"]');
+    assert.equal(await page.$eval("form", (form) => form.checkValidity()), false);
+    assert.equal(fixture.calls.length, before);
+    await page.evaluate(() => {
+      const values = { companyName: " ABC Photography IKE ", vatNumber: "EL123456789", taxOffice: " Thessaloniki ", businessActivity: " Photography Services ", invoiceEmail: "invoices@example.test" };
+      for (const [name, value] of Object.entries(values)) document.querySelector(`input[name="${name}"]`).value = value;
+    });
+    await page.click('button[type="submit"]'); await waitForPayment();
+    assert.equal(fixture.calls.at(-1).body.customer.customerType, "business");
+    assert.equal(fixture.calls.at(-1).body.customer.invoiceEmail, "invoices@example.test");
+    assert.deepEqual(fixture.calls.at(-1).body.customer.business, { companyName: "ABC Photography IKE", vatNumber: "EL123456789", taxOffice: "Thessaloniki", businessActivity: "Photography Services" });
+  });
+
+  await check("switching back to Individual excludes business fields and their validation", async () => {
+    await visit(checkout()); await fill();
+    await page.click('input[name="customerType"][value="business"]');
+    await page.$eval('input[name="vatNumber"]', (input) => { input.value = "invalid"; });
+    await page.click('input[name="customerType"][value="individual"]');
+    await page.click('button[type="submit"]'); await waitForPayment();
+    assert.equal(fixture.calls.at(-1).body.customer.customerType, "individual");
+    assert.equal(fixture.calls.at(-1).body.customer.business, undefined);
+  });
+
+  for (const [customerType, provider] of [["individual", "stripe"], ["business", "paypal"]]) {
+    await check(`${customerType} submitted billing fields all appear in admin purchase details`, async () => {
+      await visit(checkout(studioId, "year", provider)); await fill();
+      if (customerType === "business") {
+        await page.click('input[name="customerType"][value="business"]');
+        await page.evaluate(() => {
+          const values = { companyName: "ABC Photography IKE", vatNumber: "EL123456789", taxOffice: "Thessaloniki", businessActivity: "Photography Services", invoiceEmail: "invoices@example.test" };
+          for (const [name, value] of Object.entries(values)) document.querySelector(`input[name="${name}"]`).value = value;
+        });
+      } else {
+        await page.evaluate(() => { for (const name of ["apartment", "state", "postalCode", "invoiceEmail"]) document.querySelector(`input[name="${name}"]`).value = ""; });
+      }
+      if (process.env.CHECKOUT_SCREENSHOT_DIR && customerType === "business") {
+        fs.mkdirSync(process.env.CHECKOUT_SCREENSHOT_DIR, { recursive: true });
+        await page.setViewport({ width: 390, height: 900 });
+        await page.screenshot({ path: path.join(process.env.CHECKOUT_SCREENSHOT_DIR, "business-checkout.png"), fullPage: true });
+        await page.setViewport({ width: 1440, height: 1000 });
+      }
+      await page.click('button[type="submit"]'); await waitForPayment();
+      const saved = fixture.calls.at(-1).body.customer;
+      fixture.adminPurchases = [{
+        id: `purchase-${customerType}`, recordType: "plan", userId: "test-owner", createdAt: "2026-12-27T12:00:00Z", amount: 120,
+        currency: "EUR", status: "paid", paymentStatus: "paid", paymentProvider: provider, source: "checkout",
+        user: { ...user, name: "Changed account name", email: "changed@example.test" },
+        details: { planName: "Studio Pro", productType: "studio-manager", billingInterval: "year", billingCustomer: saved },
+      }];
+      await page.setCookie({ name: "user", value: encodeURIComponent(JSON.stringify({ ...user, role: "admin" })), url: appOrigin, httpOnly: true });
+      try {
+        await visit("/admin/purchase-history");
+        await page.select('select[aria-label="Purchase type"]', "plans");
+        const requestsBefore = fixture.historyRequests.length;
+        await page.click('button[type="submit"]');
+        const deadline = Date.now() + 30000;
+        while (fixture.historyRequests.length <= requestsBefore && Date.now() < deadline) await delay(25);
+        await page.waitForFunction(() => !document.querySelector('button[type="submit"]')?.disabled);
+        assert.equal(fixture.historyRequests.at(-1).type, "plans");
+        assert.ok(fixture.historyRequests.length > requestsBefore);
+        const row = await page.waitForSelector("tbody tr");
+        assert.match(await row.evaluate((node) => node.textContent), /Checkout Buyer/);
+        if (customerType === "business") assert.match(await row.evaluate((node) => node.textContent), /ABC Photography IKE/);
+        await row.$eval("button", (button) => button.click());
+        await page.waitForSelector('[aria-label="Saved billing details"]');
+        const shown = await page.$eval('[aria-label="Saved billing details"]', (node) => Object.fromEntries([...node.querySelectorAll("dl > div")].map((line) => [line.querySelector("dt").textContent, line.querySelector("dd").textContent])));
+        const expected = {
+          [customerType === "business" ? "Contact person" : "Full name"]: saved.name,
+          "Contact email": saved.email, "Phone number": saved.phone, "Invoice email": saved.invoiceEmail,
+          Country: saved.address.country, "Street and number": saved.address.street, "Apartment / suite": saved.address.apartment || "Not provided",
+          City: saved.address.city, "State / region": saved.address.state || "Not provided", "Postal code": saved.address.postalCode || "Not provided",
+          ...(customerType === "business" ? { "Company / business name": saved.business.companyName, "VAT / tax number (ΑΦΜ)": saved.business.vatNumber, "Tax office (ΔΟΥ)": saved.business.taxOffice, "Business activity": saved.business.businessActivity } : {}),
+        };
+        assert.deepEqual(shown, expected);
+        assert.match(await page.$eval('[aria-label="Saved billing details"]', (node) => node.textContent), new RegExp(customerType === "business" ? "Business" : "Individual"));
+        if (process.env.CHECKOUT_SCREENSHOT_DIR && customerType === "business") await page.screenshot({ path: path.join(process.env.CHECKOUT_SCREENSHOT_DIR, "admin-billing-details.png"), fullPage: true });
+      } finally {
+        await page.setCookie({ name: "user", value: encodeURIComponent(JSON.stringify(user)), url: appOrigin, httpOnly: true });
+      }
+    });
+  }
+
+  await check("invalid invoice email blocks checkout without making optional email mandatory", async () => {
+    await visit(checkout()); await fill();
+    const before = fixture.calls.length;
+    await page.$eval('input[name="invoiceEmail"]', (input) => { input.value = "bad-email"; });
+    await page.click('button[type="submit"]');
+    assert.equal(await page.$eval('input[name="invoiceEmail"]', (input) => input.validity.typeMismatch), true);
+    assert.equal(fixture.calls.length, before);
+    await page.$eval('input[name="invoiceEmail"]', (input) => { input.value = ""; });
+    await page.click('button[type="submit"]'); await waitForPayment();
+    assert.equal(fixture.calls.at(-1).body.customer.invoiceEmail, "buyer@example.test");
+  });
+
+  await check("invalid VAT blocks business checkout, while formatted tax numbers are accepted", async () => {
+    await visit(checkout()); await fill();
+    await page.click('input[name="customerType"][value="business"]');
+    await page.$eval('input[name="companyName"]', (input) => { input.value = "Photo Studio"; });
+    await page.$eval('input[name="vatNumber"]', (input) => { input.value = "not-a-number"; });
+    const before = fixture.calls.length;
+    await page.click('button[type="submit"]');
+    assert.equal(await page.$eval('input[name="vatNumber"]', (input) => input.validity.patternMismatch), true);
+    assert.equal(fixture.calls.length, before);
+    await page.$eval('input[name="vatNumber"]', (input) => { input.value = "12-3456789"; });
+    await page.click('button[type="submit"]'); await waitForPayment();
+    assert.equal(fixture.calls.at(-1).body.customer.business.vatNumber, "12-3456789");
+  });
 
   await check("required fields and invalid email block payment creation", async () => {
     await visit(checkout());
@@ -234,7 +370,7 @@ async function waitForServer() {
     await visit(checkout());
     const before = fixture.calls.length;
     await submit();
-    await page.waitForSelector("fieldset[disabled]");
+    await page.waitForSelector("form > fieldset[disabled]");
     assert.equal(await page.$eval('button[type="submit"]', (button) => button.disabled), true);
     await page.$eval("form", (form) => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await waitForPayment();

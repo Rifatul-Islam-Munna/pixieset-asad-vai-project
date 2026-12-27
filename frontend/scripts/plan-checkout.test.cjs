@@ -6,8 +6,13 @@ const vm = require("node:vm");
 const ts = require("typescript");
 
 const customer = {
+  customerType: "individual", invoiceEmail: "invoices@example.com",
   name: "Plan Buyer", email: "buyer@example.com", phone: "+880 1700 123456",
   address: { country: "Bangladesh", street: "12 Main Road", apartment: "", city: "Dhaka", state: "", postalCode: "1207" },
+};
+const businessCustomer = {
+  ...customer, customerType: "business",
+  business: { companyName: "ABC Photography IKE", vatNumber: "EL123456789", taxOffice: "Thessaloniki", businessActivity: "Photography Services" },
 };
 
 function fixture(options = {}) {
@@ -43,24 +48,26 @@ function fixture(options = {}) {
 for (const product of ["client-gallery", "studio-manager"]) {
   for (const interval of ["month", "year"]) {
     for (const provider of ["stripe", "paypal"]) {
-      test(`${product} ${interval} ${provider} forwards contact details with owner auth and correct return URLs`, async () => {
-        const { api, calls } = fixture();
-        const result = await api.checkoutPlan("plan-id", interval, provider, product, customer);
-        assert.equal(result.checkoutUrl, "https://payment.example.test/checkout");
-        assert.equal(calls.length, 1);
-        const { url, init } = calls[0];
-        const body = JSON.parse(init.body);
-        const destination = product === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
-        assert.equal(url, "https://backend.example.test/billing/plans/plan-id/checkout");
-        assert.equal(init.method, "POST");
-        assert.equal(init.headers.access_token, "owner-token");
-        assert.equal(init.cache, "no-store");
-        assert.deepEqual(body.customer, customer);
-        assert.equal(body.billingInterval, interval);
-        assert.equal(body.paymentProvider, provider);
-        assert.equal(body.cancelUrl, `https://photos.example.test${destination}?plan=cancel`);
-        assert.equal(body.successUrl, `https://photos.example.test${destination}?plan=success&${provider === "paypal" ? "provider=paypal" : "session_id={CHECKOUT_SESSION_ID}"}`);
-      });
+      for (const billingCustomer of [customer, businessCustomer]) {
+        test(`${product} ${interval} ${provider} ${billingCustomer.customerType} forwards billing details with owner auth and correct return URLs`, async () => {
+          const { api, calls } = fixture();
+          const result = await api.checkoutPlan("plan-id", interval, provider, product, billingCustomer);
+          assert.equal(result.checkoutUrl, "https://payment.example.test/checkout");
+          assert.equal(calls.length, 1);
+          const { url, init } = calls[0];
+          const body = JSON.parse(init.body);
+          const destination = product === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
+          assert.equal(url, "https://backend.example.test/billing/plans/plan-id/checkout");
+          assert.equal(init.method, "POST");
+          assert.equal(init.headers.access_token, "owner-token");
+          assert.equal(init.cache, "no-store");
+          assert.deepEqual(body.customer, billingCustomer);
+          assert.equal(body.billingInterval, interval);
+          assert.equal(body.paymentProvider, provider);
+          assert.equal(body.cancelUrl, `https://photos.example.test${destination}?plan=cancel`);
+          assert.equal(body.successUrl, `https://photos.example.test${destination}?plan=success&${provider === "paypal" ? "provider=paypal" : "session_id={CHECKOUT_SESSION_ID}"}`);
+        });
+      }
     }
   }
 }

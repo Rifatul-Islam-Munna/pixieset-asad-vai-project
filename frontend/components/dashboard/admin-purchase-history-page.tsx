@@ -23,6 +23,7 @@ import {
   type AdminPurchaseRecord,
 } from "@/actions/admin";
 import { AdminResourceShell } from "@/components/dashboard/admin-resource-shell";
+import { PlanBillingDetails } from "@/components/dashboard/plan-billing-details";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -113,7 +114,7 @@ export function AdminPurchaseHistoryPage({ initialData }: { initialData: AdminPu
         <div className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_170px_180px_170px_auto]">
           <label className="flex h-11 items-center gap-2 rounded-xl border border-[#e4e0e9] bg-[#fbfafc] px-3">
             <Search className="size-4 shrink-0 text-[#8b8495]" />
-            <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search user, email, order, plan or payment ID" className="h-10 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+            <Input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search purchase history" placeholder="Search name, company, VAT, email, plan or payment ID" className="h-10 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
           </label>
           <FilterSelect value={type} onChange={setType} ariaLabel="Purchase type">
             <option value="all">All purchases</option>
@@ -188,6 +189,7 @@ export function AdminPurchaseHistoryPage({ initialData }: { initialData: AdminPu
                   </td>
                   <td className="px-5 py-4">
                     <p className="font-semibold text-[#393340]">{item.details.billingCustomer?.name || item.user?.name || item.details.customer?.name || "Unknown user"}</p>
+                    {item.details.billingCustomer && <p className="mt-1 text-xs text-[#6337d8]">{item.details.billingCustomer.customerType === "business" ? `Business${item.details.billingCustomer.business?.companyName ? ` · ${item.details.billingCustomer.business.companyName}` : ""}` : item.details.billingCustomer.customerType === "individual" ? "Individual" : "Billing details saved"}</p>}
                     <p className="mt-1 text-xs text-[#817b89]">
                       {item.recordType === "store-order" && item.details.customer?.name
                         ? `Buyer: ${item.details.customer.name} · ${item.details.customer.email || "No buyer email"}`
@@ -282,6 +284,7 @@ function PurchaseDetails({ item, onClose }: { item: AdminPurchaseRecord; onClose
           <button type="button" onClick={onClose} aria-label="Close details" className="grid size-9 shrink-0 place-items-center rounded-lg bg-[#f5f3f8] text-[#625c6a] hover:bg-[#ebe7f2]"><X className="size-4" /></button>
         </header>
         <div className="grid gap-5 p-5 sm:p-7 lg:grid-cols-2">
+          {item.recordType === "plan" && <div className="lg:col-span-2"><PlanBillingDetails customer={billing} /></div>}
           <div className="space-y-4">
             <DetailCard title="User account" icon={UserRound}>
               <DetailLine label="Name" value={item.user?.name || details.customer?.name || "Unknown"} />
@@ -315,21 +318,6 @@ function PurchaseDetails({ item, onClose }: { item: AdminPurchaseRecord; onClose
             </DetailCard>
           </div>
           <div className="space-y-4">
-            {item.recordType === "plan" && (
-              <DetailCard title="Checkout contact & billing" icon={UserRound}>
-                {billing ? <>
-                  <DetailLine label="Full name" value={billing.name} />
-                  <DetailLine label="Email" value={billing.email} />
-                  <DetailLine label="Phone" value={billing.phone} />
-                  <DetailLine label="Country" value={billing.address.country} />
-                  <DetailLine label="Street address" value={billing.address.street} />
-                  <DetailLine label="Apartment / suite" value={billing.address.apartment} />
-                  <DetailLine label="City" value={billing.address.city} />
-                  <DetailLine label="State / region" value={billing.address.state} />
-                  <DetailLine label="Postal code" value={billing.address.postalCode} />
-                </> : <p className="py-2 text-sm text-[#817b89]">No checkout billing details were recorded for this purchase.</p>}
-              </DetailCard>
-            )}
             {item.recordType === "plan" ? (
               <DetailCard title="Subscription details" icon={BadgeCheck}>
                 <DetailLine label="Product" value={labelize(details.productType)} />

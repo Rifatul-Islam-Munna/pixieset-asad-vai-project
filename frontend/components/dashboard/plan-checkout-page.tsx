@@ -6,6 +6,7 @@ import { ArrowLeft, CreditCard, Loader2, LockKeyhole } from "lucide-react";
 import type { AdminPlan } from "@/actions/admin";
 import { checkoutPlan } from "@/actions/billing";
 import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
+import { billingCountries } from "@/lib/billing-countries";
 import { Input } from "@/components/ui/input";
 
 const subscribeToHydration = () => () => {};
@@ -24,6 +25,7 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
+  const [customerType, setCustomerType] = useState<PlanCheckoutCustomer["customerType"]>("individual");
   const amount = Number(billingInterval === "year" ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0);
   const total = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(amount);
   const provider = paymentProvider === "paypal" ? "PayPal" : "Stripe";
@@ -33,7 +35,15 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
     const data = new FormData(event.currentTarget);
     const text = (key: string) => String(data.get(key) ?? "").trim();
     const customer: PlanCheckoutCustomer = {
+      customerType,
       name: text("name"), email: text("email"), phone: text("phone"),
+      invoiceEmail: text("invoiceEmail") || text("email"),
+      ...(customerType === "business" ? {
+        business: {
+          companyName: text("companyName"), vatNumber: text("vatNumber"),
+          taxOffice: text("taxOffice"), businessActivity: text("businessActivity"),
+        },
+      } : {}),
       address: {
         country: text("country"), street: text("street"), apartment: text("apartment"),
         city: text("city"), state: text("state"), postalCode: text("postalCode"),
@@ -75,23 +85,64 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
           <form method="post" onSubmit={submit} aria-busy={!hydrated || pending} className="min-w-0 border border-[#e8e5ed] bg-white p-5 sm:p-6">
             <noscript><p className="mb-4 text-sm text-amber-800">Enable JavaScript to continue to secure payment.</p></noscript>
             <fieldset disabled={!hydrated || pending} className="min-w-0 space-y-5">
-              <legend className="mb-4 text-lg font-semibold">Contact &amp; billing</legend>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Full name" name="name" autoComplete="name" maxLength={160} defaultValue={initialContact?.name} required />
-                <Field label="Email address" name="email" type="email" autoComplete="email" maxLength={240} defaultValue={initialContact?.email} required />
-                <Field label="Phone number" name="phone" type="tel" autoComplete="tel" maxLength={40} defaultValue={initialContact?.phoneNumber} required className="sm:col-span-2" />
-              </div>
-              <section className="border-t border-[#eeeaf3] pt-5">
-                <h3 className="mb-4 font-semibold">Billing address</h3>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Country" name="country" autoComplete="billing country-name" maxLength={100} required className="sm:col-span-2" />
-                  <Field label="Street address" name="street" autoComplete="billing address-line1" maxLength={240} required className="sm:col-span-2" />
-                  <Field label="Apartment, suite (optional)" name="apartment" autoComplete="billing address-line2" maxLength={160} className="sm:col-span-2" />
-                  <Field label="City" name="city" autoComplete="billing address-level2" maxLength={120} required />
-                  <Field label="State / region (optional)" name="state" autoComplete="billing address-level1" maxLength={120} />
-                  <Field label="Postal code (optional)" name="postalCode" autoComplete="billing postal-code" maxLength={32} />
+              <legend className="mb-4 text-lg font-semibold">Billing information</legend>
+              <p className="text-sm text-[#777]">Choose who you are buying for, then enter your billing details.</p>
+              <fieldset>
+                <legend className="mb-2 text-sm font-medium">Who is this purchase for?</legend>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(["individual", "business"] as const).map((type) => (
+                    <label key={type} className={`flex min-h-11 flex-1 cursor-pointer items-center gap-2 border px-4 py-3 text-sm ${customerType === type ? "border-[#6337d8] bg-[#f7f4ff] text-[#6337d8]" : "border-[#e8e5ed] text-[#666]"}`}>
+                      <input type="radio" name="customerType" value={type} checked={customerType === type} onChange={() => { setCustomerType(type); setError(""); }} className="size-4 accent-[#6337d8]" />
+                      <span><span className="block font-semibold">{type === "business" ? "Business" : "Individual"}</span><span className="mt-1 block text-xs text-[#777]">{type === "business" ? "Invoice in your company’s name" : "Invoice in your own name"}</span></span>
+                    </label>
+                  ))}
                 </div>
-              </section>
+              </fieldset>
+              <fieldset data-checkout-section="required" className="min-w-0 space-y-5 border-t border-[#eeeaf3] pt-5">
+                <legend className="pr-2 text-base font-semibold">Required details</legend>
+                <p className="text-xs text-[#777]">Complete these fields to continue to payment.</p>
+                <fieldset hidden={customerType !== "business"} disabled={customerType !== "business"} className="min-w-0">
+                  <legend className="mb-3 text-sm font-semibold">Business details</legend>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Company / business name" name="companyName" autoComplete="organization" maxLength={200} required={customerType === "business"} className="sm:col-span-2" />
+                    <Field label="VAT / tax number (ΑΦΜ)" name="vatNumber" minLength={2} maxLength={32} pattern="(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9 .\u002f\u002d]{1,31}" title="Enter 2–32 characters: letters, numbers, spaces, dots, slashes or hyphens, including at least one number." required={customerType === "business"} description="Enter your business VAT or tax registration number." className="sm:col-span-2" />
+                  </div>
+                </fieldset>
+                <section>
+                  <h3 className="mb-3 text-sm font-semibold">Contact details</h3>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label={customerType === "business" ? "Contact person’s full name" : "Full name"} name="name" autoComplete="name" maxLength={160} defaultValue={initialContact?.name} required className="sm:col-span-2" />
+                    <Field label="Email address" name="email" type="email" autoComplete="email" maxLength={240} defaultValue={initialContact?.email} required />
+                    <Field label="Phone number" name="phone" type="tel" autoComplete="tel" maxLength={40} defaultValue={initialContact?.phoneNumber} required />
+                  </div>
+                </section>
+                <section>
+                  <h3 className="mb-3 text-sm font-semibold">Billing address</h3>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Country" name="country" list="billing-countries" autoComplete="billing country-name" maxLength={100} required className="sm:col-span-2" />
+                    <datalist id="billing-countries">{billingCountries.map((country) => <option key={country} value={country} />)}</datalist>
+                    <Field label="Street and number" name="street" autoComplete="billing address-line1" maxLength={240} required className="sm:col-span-2" />
+                    <Field label="City" name="city" autoComplete="billing address-level2" maxLength={120} required className="sm:col-span-2" />
+                  </div>
+                </section>
+              </fieldset>
+              <fieldset data-checkout-section="optional" className="min-w-0 space-y-4 rounded-lg border border-[#eeeaf3] bg-[#fbfafc] p-4">
+                <legend className="px-2 text-base font-semibold">Optional details</legend>
+                <p className="text-xs text-[#777]">You can leave all fields in this section blank.</p>
+                <fieldset hidden={customerType !== "business"} disabled={customerType !== "business"} className="min-w-0">
+                  <legend className="mb-3 text-sm font-semibold">Additional business details</legend>
+                  <div className="grid gap-4">
+                    <Field label="Tax office (ΔΟΥ)" name="taxOffice" maxLength={160} />
+                    <Field label="Business activity" name="businessActivity" maxLength={200} />
+                  </div>
+                </fieldset>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Apartment / suite" name="apartment" autoComplete="billing address-line2" maxLength={160} className="sm:col-span-2" />
+                  <Field label="State / region" name="state" autoComplete="billing address-level1" maxLength={120} />
+                  <Field label="Postal code" name="postalCode" autoComplete="billing postal-code" maxLength={32} />
+                  <Field label="Invoice email address" name="invoiceEmail" type="email" maxLength={240} placeholder="Same as contact email" description="Leave blank to use your contact email address." className="sm:col-span-2" />
+                </div>
+              </fieldset>
               {error && <p role="alert" className="bg-red-50 p-3 text-sm text-red-700">{error}</p>}
               {!paymentAvailable && <p role="alert" className="bg-amber-50 p-3 text-sm text-amber-800">No paid checkout provider is enabled right now. Please try again later.</p>}
               <button type="submit" disabled={!hydrated || pending || !paymentAvailable} className="flex min-h-11 w-full items-center justify-center gap-2 bg-[#6337d8] px-4 py-3 text-sm font-semibold text-white hover:bg-[#532ac2] disabled:cursor-not-allowed disabled:opacity-60">
@@ -106,6 +157,13 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
   );
 }
 
-function Field({ label, className, ...props }: React.ComponentProps<typeof Input> & { label: string }) {
-  return <label className={`block text-xs text-[#666] ${className ?? ""}`}><span>{label}{props.required ? " *" : ""}</span><Input {...props} className="mt-1.5 h-10 rounded-none bg-white text-sm text-[#222]" /></label>;
+function Field({ label, description, className, ...props }: React.ComponentProps<typeof Input> & { label: string; description?: string }) {
+  const id = props.id ?? `checkout-${props.name}`;
+  return (
+    <label htmlFor={id} className={`block min-w-0 text-xs text-[#666] ${className ?? ""}`}>
+      <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"><span>{label}</span><span className={`text-[10px] ${props.required ? "font-medium text-[#6337d8]" : "text-[#666]"}`}>{props.required ? "Required" : "Optional"}</span></span>
+      <Input {...props} id={id} aria-describedby={description ? `${id}-description` : undefined} className="mt-1.5 h-11 rounded-md bg-white text-sm text-[#222]" />
+      {description && <span id={`${id}-description`} className="mt-1.5 block leading-relaxed text-[#777]">{description}</span>}
+    </label>
+  );
 }

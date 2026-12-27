@@ -21,6 +21,10 @@ const contact = {
   name: 'Billing Buyer', email: 'BUYER@example.com', phone: '+880 1700 123456',
   address: { country: 'Bangladesh', street: '12 Main Road', apartment: 'Suite 2', city: 'Dhaka', state: 'Dhaka', postalCode: '1207' },
 };
+const business = {
+  companyName: 'ABC Photography IKE', vatNumber: 'EL123456789',
+  taxOffice: 'Thessaloniki', businessActivity: 'Photography Services',
+};
 
 function setup(productType = 'client-gallery') {
   const plan = { _id: '507f1f77bcf86cd799439011', name: 'Pro', productType, active: true, priceMonthly: 25, priceYearly: 240, yearlyEnabled: true };
@@ -114,15 +118,16 @@ describe('plan checkout customer snapshots', () => {
     expect(userModel.updateOne).not.toHaveBeenCalled();
   });
 
-  it.each([
+  it.each(([
     ['stripe', 'client-gallery', 'month'], ['stripe', 'client-gallery', 'year'],
     ['stripe', 'studio-manager', 'month'], ['stripe', 'studio-manager', 'year'],
     ['paypal', 'client-gallery', 'month'], ['paypal', 'client-gallery', 'year'],
     ['paypal', 'studio-manager', 'month'], ['paypal', 'studio-manager', 'year'],
-  ] as const)('preserves %s %s %s details through payment confirmation and retries', async (provider, product, interval) => {
+  ] as const).flatMap(([provider, product, interval]) => (['individual', 'business'] as const).map((customerType) => [provider, product, interval, customerType] as const)))('preserves %s %s %s %s details through payment confirmation and retries', async (provider, product, interval, customerType) => {
     const { service, plan, snapshots, purchases, createSession, userModel } = setup(product);
-    await service.createPlanCheckout('owner', plan._id, interval, undefined, undefined, provider, contact);
-    expect(snapshots[0].customer).toEqual(normalizePlanCheckoutCustomer(contact));
+    const customerInput = { ...contact, customerType, business, invoiceEmail: 'invoices@example.com' };
+    await service.createPlanCheckout('owner', plan._id, interval, undefined, undefined, provider, customerInput);
+    expect(snapshots[0].customer).toEqual(normalizePlanCheckoutCustomer(customerInput));
     expect(purchases).toHaveLength(0);
     const confirm = () => provider === 'stripe'
       ? service.confirmPlanCheckout('cs_test', 'owner')
@@ -131,7 +136,7 @@ describe('plan checkout customer snapshots', () => {
     await confirm();
     expect(purchases).toHaveLength(1);
     expect(purchases[0]).toEqual(expect.objectContaining({
-      customer: normalizePlanCheckoutCustomer(contact), productType: product, paymentProvider: provider,
+      customer: normalizePlanCheckoutCustomer(customerInput), productType: product, paymentProvider: provider,
       amount: interval === 'year' ? 240 : 25, billingInterval: interval, status: 'paid',
     }));
     expect(userModel.updateOne).toHaveBeenCalledTimes(1);
@@ -207,28 +212,59 @@ describe('plan checkout customer snapshots', () => {
     expect(purchases[0].customer).toBeUndefined();
   });
 
-  it('returns saved billing details to admin and searches them independently of the current account profile', async () => {
+  it.each(['all', 'plans'])('returns saved billing details in the %s admin view independently of the account profile', async (type) => {
     const { service, purchaseModel, userModel } = setup();
-    const customer = normalizePlanCheckoutCustomer(contact);
+    const customer = normalizePlanCheckoutCustomer({ ...contact, customerType: 'business', business, invoiceEmail: 'invoices@example.com' });
     const chain = (rows: any[]) => ({
       sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(), lean: async () => rows,
     });
-    const purchaseFind = jest.fn(() => chain([{
+    const purchaseFind = jest.fn((_filter: unknown) => chain([{
       _id: 'purchase', userId: 'owner', planId: 'plan', planName: 'Pro', customer,
       amount: 25, source: 'checkout', status: 'paid', paymentProvider: 'stripe', createdAt: new Date(),
     }]));
     Object.assign(purchaseModel, { find: purchaseFind, countDocuments: async () => 1, aggregate: async () => [] });
     Object.assign(userModel, { find: () => chain([]) });
     Object.assign(service, { orderModel: { find: () => chain([]), countDocuments: async () => 0, aggregate: async () => [] } });
-    const result = await service.adminPurchaseHistory({ type: 'plans', search: 'buyer@example.com' });
+    const result = await service.adminPurchaseHistory({ type, search: 'buyer@example.com' });
     expect(result.items[0]).toMatchObject({ recordType: 'plan', user: null, details: { billingCustomer: customer } });
+    expect(purchaseFind.mock.calls[0][0]).not.toHaveProperty('_id');
     expect(purchaseFind).toHaveBeenCalledWith(expect.objectContaining({
       $or: expect.arrayContaining([
         { 'customer.name': expect.any(RegExp) }, { 'customer.email': expect.any(RegExp) },
         { 'customer.phone': expect.any(RegExp) }, { 'customer.address.city': expect.any(RegExp) },
+        { 'customer.invoiceEmail': expect.any(RegExp) }, { 'customer.business.companyName': expect.any(RegExp) },
+        { 'customer.business.vatNumber': expect.any(RegExp) },
       ]),
     }));
+  });
+
+  it.each(['all', 'plans', 'store'])('keeps purchases visible when filtering admin history by %s', async (type) => {
+    const { service, purchaseModel, userModel } = setup();
+    const customer = normalizePlanCheckoutCustomer({ ...contact, customerType: 'business', business });
+    const chain = (rows: any[]) => ({
+      sort: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(), lean: async () => rows,
+    });
+    const planRows = [{ _id: 'plan-purchase', userId: 'owner', planName: 'Pro', customer, status: 'paid', amount: 25 }];
+    const storeRows = [{ _id: 'store-order', userId: 'owner', orderNumber: 'ORD-1', total: 10, paymentStatus: 'paid' }];
+    // Every persisted Mongo document has an _id. An impossible existence filter must hide it.
+    const visible = (rows: any[], filter: any) => filter._id?.$exists === false ? [] : rows;
+    const planFind = jest.fn((filter) => chain(visible(planRows, filter)));
+    const orderFind = jest.fn((filter) => chain(visible(storeRows, filter)));
+    Object.assign(purchaseModel, {
+      find: planFind, countDocuments: async (filter) => visible(planRows, filter).length, aggregate: async () => [],
+    });
+    Object.assign(userModel, { find: () => chain([]) });
+    Object.assign(service, { orderModel: {
+      find: orderFind, countDocuments: async (filter) => visible(storeRows, filter).length, aggregate: async () => [],
+    } });
+    const result = await service.adminPurchaseHistory({ type });
+    expect(result.items.map((item) => item.id).sort()).toEqual(type === 'plans' ? ['plan-purchase'] : type === 'store' ? ['store-order'] : ['plan-purchase', 'store-order']);
+    expect(result.total).toBe(type === 'all' ? 2 : 1);
+    if (type === 'store') expect(planFind).not.toHaveBeenCalled();
+    else expect(result.items.find((item) => item.recordType === 'plan')?.details).toMatchObject({ billingCustomer: customer });
+    if (type === 'plans') expect(orderFind).not.toHaveBeenCalled();
   });
 });
 

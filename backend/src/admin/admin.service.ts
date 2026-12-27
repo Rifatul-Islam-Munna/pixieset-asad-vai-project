@@ -790,9 +790,6 @@ export class AdminService implements OnModuleInit {
 
     const planFilter: Record<string, any> = {};
     const orderFilter: Record<string, any> = {};
-    if (type === 'store') orderFilter._id = { $exists: false };
-    if (type === 'plans') planFilter._id = { $exists: false };
-
     if (status !== 'all') {
       if (status === 'paid' || status === 'active') planFilter.status = status;
       else planFilter._id = { $exists: false };
@@ -819,6 +816,11 @@ export class AdminService implements OnModuleInit {
         { 'customer.name': regex },
         { 'customer.email': regex },
         { 'customer.phone': regex },
+        { 'customer.invoiceEmail': regex },
+        { 'customer.business.companyName': regex },
+        { 'customer.business.vatNumber': regex },
+        { 'customer.business.taxOffice': regex },
+        { 'customer.business.businessActivity': regex },
         { 'customer.address.country': regex },
         { 'customer.address.city': regex },
         { 'customer.address.postalCode': regex },

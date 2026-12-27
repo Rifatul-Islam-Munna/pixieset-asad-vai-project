@@ -1,7 +1,15 @@
 export type PlanCheckoutCustomer = {
+  customerType: "individual" | "business";
   name: string;
   email: string;
+  invoiceEmail: string;
   phone: string;
+  business?: {
+    companyName: string;
+    vatNumber: string;
+    taxOffice: string;
+    businessActivity: string;
+  };
   address: {
     country: string;
     street: string;
