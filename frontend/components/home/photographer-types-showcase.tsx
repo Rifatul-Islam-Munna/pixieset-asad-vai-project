@@ -34,7 +34,7 @@ export function PhotographerTypesShowcase({ section }: Props) {
           <div className="relative flex flex-col justify-center gap-1">
             {tabs.map((tab, index) => {
               const selected = index === activeIndex;
-              return <motion.button key={tab.value} type="button" onClick={() => setActiveIndex(index)} whileHover={reduceMotion ? undefined : { x: 8 }} whileTap={reduceMotion ? undefined : { scale: .98 }} className={`group relative w-full overflow-hidden px-0 py-3 text-left text-lg font-semibold transition sm:text-xl ${selected ? "text-[#6337d8]" : "text-[#b2acba] hover:text-[#7a63c9]"}`}>
+              return <motion.button key={tab.value} type="button" onMouseEnter={() => setActiveIndex(index)} onFocus={() => setActiveIndex(index)} onClick={() => setActiveIndex(index)} whileHover={reduceMotion ? undefined : { x: 8 }} whileTap={reduceMotion ? undefined : { scale: .98 }} className={`group relative w-full overflow-hidden px-0 py-3 text-left text-lg font-semibold transition sm:text-xl ${selected ? "text-[#6337d8]" : "text-[#b2acba] hover:text-[#7a63c9]"}`}>
                 {selected && <motion.span layoutId="photographer-active-line" className="absolute bottom-1 left-0 h-[2px] bg-[#6337d8]" initial={{ width: 0 }} animate={{ width: "100%" }} transition={{ duration: .55, ease }} />}
                 <span className="mr-3 text-xs tabular-nums opacity-45">{String(index + 1).padStart(2, "0")}</span>{tab.label}
               </motion.button>;
