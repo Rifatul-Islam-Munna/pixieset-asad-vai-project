@@ -186,6 +186,10 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
   const filteredUsers = useMemo(() => {
     const term = query.trim().toLowerCase();
     if (!term) return users;
+    if (/^#?\d+$/.test(term)) {
+      const exact = users.filter(user => user.customerId === Number(term.replace(/^#/, "")));
+      if (exact.length || term.startsWith("#")) return exact;
+    }
     return users.filter((user) =>
       [user.name, user.email, user.phoneNumber, user.role].some((value) => value?.toLowerCase().includes(term)),
     );
@@ -670,7 +674,7 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={tab === "overview" ? "Dashboard overview" : tab === "users" ? "Search users" : tab === "plans" ? "Search plans" : tab === "free-plan" ? "Free plan limits" : tab === "stripe" ? "Payment settings" : tab === "cms" ? "Homepage editor" : tab === "terms" ? "Terms editor" : tab === "privacy" ? "Privacy editor" : tab === "cookies" ? "Cookie policy editor" : "Search collections"}
+                placeholder={tab === "overview" ? "Dashboard overview" : tab === "users" ? "Search customer ID, name or email" : tab === "plans" ? "Search plans" : tab === "free-plan" ? "Free plan limits" : tab === "stripe" ? "Payment settings" : tab === "cms" ? "Homepage editor" : tab === "terms" ? "Terms editor" : tab === "privacy" ? "Privacy editor" : tab === "cookies" ? "Cookie policy editor" : "Search collections"}
                 className="h-10 rounded-none border-0 px-0 shadow-none focus-visible:ring-0"
               />
             </div>
@@ -826,6 +830,7 @@ export function AdminDashboard({ initialData, initialTab }: { initialData: Admin
               <div>
                 <p className="text-xs font-bold uppercase tracking-[.18em] text-[#6337d8]">User details</p>
                 <h2 className="mt-2 text-2xl font-semibold">{userDetails.name}</h2>
+                {userDetails.customerId !== undefined && <p className="mt-1 text-sm font-semibold text-[#6337d8]">Customer ID: {userDetails.customerId}</p>}
                 <p className="mt-1 text-sm text-[#777]">{userDetails.email || userDetails.phoneNumber}</p>
               </div>
               <button className="p-2 hover:bg-[#f3f3f3]" onClick={() => setUserDetailsOpen(false)} aria-label="Close user details"><X className="size-5" /></button>
@@ -1052,9 +1057,10 @@ function UserTable({ users, onView, onEdit, onImpersonate, onSendLogin, onDelete
 }) {
   return (
     <div className="overflow-x-auto bg-white">
-      <table className="w-full min-w-[820px] text-sm">
+      <table className="w-full min-w-[900px] text-sm">
         <thead className="border-b text-left text-xs uppercase tracking-[0.14em] text-[#777]">
           <tr>
+            <th className="px-4 py-3 whitespace-nowrap">Customer ID</th>
             <th className="px-4 py-3">User</th>
             <th className="px-4 py-3">Login</th>
             <th className="px-4 py-3">Role</th>
@@ -1066,6 +1072,7 @@ function UserTable({ users, onView, onEdit, onImpersonate, onSendLogin, onDelete
         <tbody>
           {users.map((user) => (
             <tr key={user._id} className="border-b last:border-0">
+              <td className="px-4 py-4 font-semibold tabular-nums text-[#6337d8]">{user.customerId ?? "-"}</td>
               <td className="px-4 py-4">
                 <p className="font-bold">{user.name}</p>
                 <p className="mt-1 text-xs text-[#777]">{user.email || "No email"}</p>
@@ -1200,6 +1207,7 @@ function AdminOverview({ data }: { data: AdminDashboardData }) {
           <table className="w-full min-w-[620px] text-sm">
             <thead className="text-left text-xs uppercase tracking-[0.14em] text-[#777]">
               <tr>
+                <th className="py-3 pr-4 whitespace-nowrap">Customer ID</th>
                 <th className="py-3">User</th>
                 <th className="py-3">Role</th>
                 <th className="py-3">Plan</th>
@@ -1209,6 +1217,7 @@ function AdminOverview({ data }: { data: AdminDashboardData }) {
             <tbody>
               {recentUsers.map((user) => (
                 <tr key={user._id} className="border-t">
+                  <td className="py-4 pr-4 font-semibold tabular-nums text-[#6337d8]">{user.customerId ?? "-"}</td>
                   <td className="py-4">
                     <p className="font-bold">{user.name || "Unnamed"}</p>
                     <p className="mt-1 text-xs text-[#777]">{user.email || user.phoneNumber}</p>

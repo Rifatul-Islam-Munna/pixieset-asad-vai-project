@@ -12,6 +12,7 @@ import { MobileGalleryImage, MobileGalleryImageDocument } from 'src/mobile-galle
 import { CreateUserDto } from './dto/create-user.dto';
 import { LoginDto } from './dto/update-user.dto';
 import { User, UserDocument, UserType } from './entities/user.entity';
+import { allocateCustomerId, backfillCustomerIds } from './customer-id';
 import { FreePlanSettingService } from 'src/admin/free-plan-setting.service';
 import { HomepageService } from 'src/homepage/homepage.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -46,6 +47,7 @@ export class UserService implements OnModuleInit {
 
   async onModuleInit() {
     if (runtimeRole() === "worker") return;
+    await backfillCustomerIds(this.userModel);
     const adminEmail = this.configService.get<string>('ADMIN_EMAIL') ?? 'test@gmail.com';
     const adminPassword = this.configService.get<string>('ADMIN_PASSWORD') ?? '11111111';
 
@@ -65,6 +67,7 @@ export class UserService implements OnModuleInit {
     }
 
     await this.userModel.create({
+      customerId: await allocateCustomerId(this.userModel),
       name: 'admin',
       email: adminEmail,
       phoneNumber: adminEmail,
@@ -89,6 +92,7 @@ export class UserService implements OnModuleInit {
     const username = await this.generateUsername(dto.name);
     const user = await this.userModel.create({
       ...dto,
+      customerId: await allocateCustomerId(this.userModel),
       username,
       businessName: dto.name,
       email: dto.email?.trim().toLowerCase(),
@@ -317,6 +321,7 @@ export class UserService implements OnModuleInit {
     const user =
       existing ??
       (await this.userModel.create({
+        customerId: await allocateCustomerId(this.userModel),
         name: payload.name || email.split('@')[0],
         username: await this.generateUsername(payload.name || email.split('@')[0]),
         businessName: payload.name || email.split('@')[0],

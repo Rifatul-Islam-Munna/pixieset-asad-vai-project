@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils";
 
 type PlanEditorForm = {
   productType: "client-gallery"|"studio-manager";
+  studioOfferPlanId: string;
+  studioDiscountPercent: string;
   studioContactLimit: string;
   studioProjectLimit: string;
   studioProductLimit: string;
@@ -80,6 +82,8 @@ function makeInitial(plan?: AdminPlan | null): PlanEditorForm {
   return {
     name: plan?.name ?? "",
     productType: plan?.productType ?? "client-gallery",
+    studioOfferPlanId: plan?.studioOfferPlanId ?? "",
+    studioDiscountPercent: String(plan?.studioDiscountPercent ?? 0),
     studioContactLimit: String(plan?.studioContactLimit ?? 0),
     studioProjectLimit: String(plan?.studioProjectLimit ?? 0),
     studioProductLimit: String(plan?.studioProductLimit ?? 0),
@@ -102,7 +106,7 @@ function makeInitial(plan?: AdminPlan | null): PlanEditorForm {
   };
 }
 
-export function AdminPlanEditor({ plan }: { plan?: AdminPlan | null }) {
+export function AdminPlanEditor({ plan, studioPlans = [] }: { plan?: AdminPlan | null; studioPlans?: AdminPlan[] }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [form, setForm] = useState<PlanEditorForm>(() => makeInitial(plan));
@@ -113,6 +117,8 @@ export function AdminPlanEditor({ plan }: { plan?: AdminPlan | null }) {
     const payload = {
       name: form.name.trim(),
       productType: form.productType,
+      studioOfferPlanId: form.productType === "client-gallery" && Number(form.studioDiscountPercent) > 0 ? form.studioOfferPlanId : "",
+      studioDiscountPercent: form.productType === "client-gallery" ? Number(form.studioDiscountPercent || 0) : 0,
       studioContactLimit: Math.max(0, Math.floor(Number(form.studioContactLimit || 0))),
       studioProjectLimit: Math.max(0, Math.floor(Number(form.studioProjectLimit || 0))),
       studioProductLimit: Math.max(0, Math.floor(Number(form.studioProductLimit || 0))),
@@ -206,6 +212,15 @@ export function AdminPlanEditor({ plan }: { plan?: AdminPlan | null }) {
             </div>
           </section>
 
+          {form.productType === "client-gallery" && <section className="border border-emerald-200 bg-white p-5 sm:p-7">
+            <h2 className="text-xl font-semibold">Studio Manager offer</h2>
+            <p className="mt-1 text-sm text-[#6d6d68]">Reward customers who hold this Client Gallery plan. 100% includes Studio Manager automatically.</p>
+            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <label className="grid gap-2 text-sm font-semibold">Discount (%)<input type="number" min="0" max="100" step="1" required value={form.studioDiscountPercent} onChange={e=>setForm({...form,studioDiscountPercent:e.target.value})} className="h-12 border px-3"/></label>
+              <label className="grid gap-2 text-sm font-semibold">Studio Manager plan<select required={Number(form.studioDiscountPercent)>0} value={form.studioOfferPlanId} onChange={e=>setForm({...form,studioOfferPlanId:e.target.value})} className="h-12 border px-3"><option value="">Select plan</option>{studioPlans.map(p=><option key={p._id} value={p._id}>{p.name} - EUR {p.priceMonthly}/mo</option>)}</select></label>
+            </div>
+            {Number(form.studioDiscountPercent)>0 && <div className="mt-4 bg-emerald-50 p-4 text-sm text-emerald-900"><strong>{Number(form.studioDiscountPercent)===100 ? "Included free" : form.studioDiscountPercent+"% off Studio Manager"}</strong><p className="mt-1">Available while the Gallery plan is active. Partial discounts apply at Studio checkout.</p></div>}
+          </section>}
           {form.productType === "client-gallery" && featureGroups.map((group) => (
             <section key={group.title} className="border border-[#e3e3df] bg-white p-5 sm:p-7">
               <div className="mb-5">

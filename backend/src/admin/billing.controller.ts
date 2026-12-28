@@ -15,6 +15,13 @@ export class BillingController {
     return {data:await this.studioSubscriptions.dashboardDestination(req.user.id)};
   }
 
+  @Get('studio-offer')
+  @UseGuards(AuthGuard)
+  @Header('Cache-Control', 'private, no-store')
+  async studioOffer(@Req() req: ExpressRequest) {
+    return { data: await this.adminService.getStudioOffer(req.user.id) };
+  }
+
   @Get('studio-subscription')
   @UseGuards(AuthGuard)
   async studioSubscription(@Req() req: ExpressRequest) {
@@ -58,7 +65,7 @@ export class BillingController {
   @Post('plans/:id/checkout')
   @UseGuards(AuthGuard)
   async checkout(@Param('id') id: string, @Body() dto: any, @Req() req: ExpressRequest) {
-    const data = await this.adminService.createPlanCheckout(req.user.id, id, dto.billingInterval, dto.successUrl, dto.cancelUrl, dto.paymentProvider, dto.customer);
+    const data = await this.adminService.createPlanCheckout(req.user.id, id, dto.billingInterval, dto.successUrl, dto.cancelUrl, dto.paymentProvider, dto.customer, dto.expectedAmount);
     return { data };
   }
 

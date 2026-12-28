@@ -114,7 +114,7 @@ export function AdminPurchaseHistoryPage({ initialData }: { initialData: AdminPu
         <div className="grid gap-3 lg:grid-cols-[minmax(220px,1fr)_170px_180px_170px_auto]">
           <label className="flex h-11 items-center gap-2 rounded-xl border border-[#e4e0e9] bg-[#fbfafc] px-3">
             <Search className="size-4 shrink-0 text-[#8b8495]" />
-            <Input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search purchase history" placeholder="Search name, company, VAT, email, plan or payment ID" className="h-10 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
+            <Input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search purchase history" placeholder="Search customer ID, name, VAT, email or payment ID" className="h-10 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" />
           </label>
           <FilterSelect value={type} onChange={setType} ariaLabel="Purchase type">
             <option value="all">All purchases</option>
@@ -188,7 +188,7 @@ export function AdminPurchaseHistoryPage({ initialData }: { initialData: AdminPu
                     </div>
                   </td>
                   <td className="px-5 py-4">
-                    <p className="font-semibold text-[#393340]">{item.details.billingCustomer?.name || item.user?.name || item.details.customer?.name || "Unknown user"}</p>
+                    <p className="font-semibold text-[#393340]">{item.details.billingCustomer?.name || item.user?.name || item.details.customer?.name || "Unknown user"}</p>{item.user?.customerId !== undefined && <p className="mt-1 text-xs font-medium text-[#6337d8]">Customer ID: {item.user.customerId}</p>}
                     {item.details.billingCustomer && <p className="mt-1 text-xs text-[#6337d8]">{item.details.billingCustomer.customerType === "business" ? `Business${item.details.billingCustomer.business?.companyName ? ` · ${item.details.billingCustomer.business.companyName}` : ""}` : item.details.billingCustomer.customerType === "individual" ? "Individual" : "Billing details saved"}</p>}
                     <p className="mt-1 text-xs text-[#817b89]">
                       {item.recordType === "store-order" && item.details.customer?.name
@@ -302,7 +302,8 @@ function PurchaseDetails({ item, onClose }: { item: AdminPurchaseRecord; onClose
               <DetailLine label="Storage used" value={`${(Number(item.user?.storageUsedBytes ?? 0) / 1024 / 1024 / 1024).toFixed(2)} GB`} />
               <DetailLine label="Storage limit" value={`${Number(item.user?.storageLimitGb ?? 0)} GB`} />
               <DetailLine label="Gallery limit" value={item.user?.galleryLimit} />
-              <DetailLine label="User ID" value={item.user?._id || item.userId} />
+              <DetailLine label="Customer ID" value={item.user?.customerId} />
+              <DetailLine label="Internal user ID" value={item.user?._id || item.userId} />
               <DetailLine label="Account created" value={dateTime(item.user?.createdAt)} />
             </DetailCard>
             <DetailCard title="Payment" icon={CreditCard}>

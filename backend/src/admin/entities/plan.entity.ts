@@ -6,6 +6,8 @@ export type PlanDocument = HydratedDocument<Plan>;
 @Schema({ timestamps: true, autoIndex: true })
 export class Plan {
   @Prop({type:String,enum:['client-gallery','studio-manager'],default:'client-gallery',index:true}) productType: 'client-gallery' | 'studio-manager';
+  @Prop({ type: String, default: '' }) studioOfferPlanId: string;
+  @Prop({ default: 0, min: 0, max: 100 }) studioDiscountPercent: number;
   @Prop({default:0,min:0}) studioContactLimit:number;
   @Prop({default:0,min:0}) studioProjectLimit:number;
   @Prop({default:0,min:0}) studioProductLimit:number;

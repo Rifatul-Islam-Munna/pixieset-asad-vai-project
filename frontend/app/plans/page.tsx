@@ -1,7 +1,7 @@
-import { getPublicPlans, getPublicFreePlan } from "@/actions/billing";
+import { getPublicPlans, getPublicFreePlan, getStudioOffer } from "@/actions/billing";
 import { PlansPage } from "@/components/dashboard/plans-page";
 
 export default async function PlansRoute() {
-  const [{plans,error},freePlan] = await Promise.all([getPublicPlans(),getPublicFreePlan()]);
-  return <PlansPage plans={plans} loadError={error} freePlan={freePlan} />;
+  const [{plans,error},freePlan,offer] = await Promise.all([getPublicPlans(),getPublicFreePlan(),getStudioOffer()]);
+  return <PlansPage plans={plans} loadError={error} freePlan={freePlan} offer={offer} />;
 }

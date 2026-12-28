@@ -1,7 +1,9 @@
-import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class AdminCreatePlanDto {
   @IsOptional() @IsIn(['client-gallery','studio-manager']) productType?:'client-gallery'|'studio-manager';
+  @IsOptional() @IsString() @MaxLength(24) studioOfferPlanId?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(100) studioDiscountPercent?: number;
   @IsOptional() @IsInt() @Min(0) studioContactLimit?:number;
   @IsOptional() @IsInt() @Min(0) studioProjectLimit?:number;
   @IsOptional() @IsInt() @Min(0) studioProductLimit?:number;
@@ -77,6 +79,8 @@ export class AdminCreatePlanDto {
 
 export class AdminUpdatePlanDto {
   @IsOptional() @IsIn(['client-gallery','studio-manager']) productType?:'client-gallery'|'studio-manager';
+  @IsOptional() @IsString() @MaxLength(24) studioOfferPlanId?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(100) studioDiscountPercent?: number;
   @IsOptional() @IsInt() @Min(0) studioContactLimit?:number;
   @IsOptional() @IsInt() @Min(0) studioProjectLimit?:number;
   @IsOptional() @IsInt() @Min(0) studioProductLimit?:number;

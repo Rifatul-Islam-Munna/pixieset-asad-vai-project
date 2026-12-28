@@ -4,7 +4,8 @@ import { useState, useSyncExternalStore, useTransition, type FormEvent } from "r
 import Link from "next/link";
 import { ArrowLeft, CreditCard, Loader2, LockKeyhole } from "lucide-react";
 import type { AdminPlan } from "@/actions/admin";
-import { checkoutPlan } from "@/actions/billing";
+import { planAmount } from "@/lib/studio-offer";
+import { checkoutPlan, type StudioOffer } from "@/actions/billing";
 import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
 import { CountryPicker } from "@/components/ui/country-picker";
 import { Field as FormField, FieldLabel } from "@/components/ui/field";
@@ -14,6 +15,7 @@ const subscribeToHydration = () => () => {};
 
 type Props = {
   plan: AdminPlan;
+  offer?: StudioOffer | null;
   billingInterval: "month" | "year";
   paymentProvider: "stripe" | "paypal";
   backHref: string;
@@ -21,14 +23,14 @@ type Props = {
   initialContact?: { name?: string; email?: string; phoneNumber?: string };
 };
 
-export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backHref, paymentAvailable, initialContact }: Props) {
+export function PlanCheckoutPage({ plan, offer, billingInterval, paymentProvider, backHref, paymentAvailable, initialContact }: Props) {
   // Keep the server-rendered form inert until React can intercept submission.
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
   const [customerType, setCustomerType] = useState<PlanCheckoutCustomer["customerType"]>("individual");
   const [country, setCountry] = useState("");
-  const amount = Number(billingInterval === "year" ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0);
+  const amount = planAmount(plan,billingInterval,offer);
   const total = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(amount);
   const provider = paymentProvider === "paypal" ? "PayPal" : "Stripe";
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -54,7 +56,7 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
     setError("");
     startTransition(async () => {
       try {
-        const result = await checkoutPlan(plan._id, billingInterval, paymentProvider, plan.productType ?? "client-gallery", customer);
+        const result = await checkoutPlan(plan._id, billingInterval, paymentProvider, plan.productType ?? "client-gallery", customer, amount);
         if (result.checkoutUrl) window.location.href = result.checkoutUrl;
         else if (result.activated) window.location.href = plan.productType === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
         else setError("Checkout URL missing.");
@@ -80,6 +82,7 @@ export function PlanCheckoutPage({ plan, billingInterval, paymentProvider, backH
             <p className="mt-5 text-xs text-[#777]">{plan.productType === "studio-manager" ? "Studio Manager" : "Client Gallery"}</p>
             <p className="mt-1 text-xl font-semibold">{plan.name}</p>
             <p className="mt-2 text-sm text-[#777]">{billingInterval === "year" ? "Yearly · 365-day access" : "Monthly · 30-day access"}</p>
+            {plan.productType==="studio-manager"&&offer?.studioPlanId===plan._id&&<p className="mt-4 bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">{offer.discountPercent}% discount from {offer.galleryPlanName}<span className="mt-1 block text-xs font-normal">Regular price: <s>{new Intl.NumberFormat("en-IE",{style:"currency",currency:"EUR"}).format(Number(billingInterval==="year"?plan.priceYearly:plan.priceMonthly))}</s></span></p>}
             <div className="mt-6 flex items-center justify-between border-t border-[#eeeaf3] pt-5"><span>Total</span><strong className="text-2xl">{total}</strong></div>
             <p className="mt-3 text-xs text-[#777]">One-time payment. No automatic renewal.</p>
             <p className="mt-5 flex items-center gap-2 text-xs text-[#6337d8]"><LockKeyhole className="size-3.5" />Secure payment with {provider}</p>

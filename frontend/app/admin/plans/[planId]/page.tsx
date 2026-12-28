@@ -10,5 +10,5 @@ export default async function EditAdminPlanPage({ params }: { params: Promise<{ 
   const data = await getAdminDashboard();
   const plan = data.plans.find((item) => item._id === planId);
   if (!plan) notFound();
-  return <AdminPlanEditor plan={plan} />;
+  return <AdminPlanEditor plan={plan} studioPlans={data.plans.filter(p=>p.productType==="studio-manager"&&p.active)} />;
 }

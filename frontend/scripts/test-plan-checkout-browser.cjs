@@ -32,7 +32,7 @@ const plans = [
   plan(inactiveId, "Inactive", "client-gallery", { active: false }),
   plan(freeId, "Free", "client-gallery", { yearlyEnabled: false, priceMonthly: 0, priceYearly: 0 }),
 ];
-const fixture = { methods: { stripe: true, paypal: true }, mode: "success", plansError: false, calls: [], confirmations: [], adminPurchases: [], historyRequests: [] };
+const fixture = { offer: null, methods: { stripe: true, paypal: true }, mode: "success", plansError: false, calls: [], confirmations: [], adminPurchases: [], historyRequests: [] };
 let apiOrigin;
 let appOrigin;
 let next;
@@ -45,6 +45,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/home-cms" || url.pathname.startsWith("/home-cms/")) return json({ data: {} });
     if (url.pathname === "/billing/public/plans") return fixture.plansError ? json({ message: "Plans temporarily unavailable" }, 503) : json({ data: plans });
     if (url.pathname === "/billing/public/payment-methods") return json({ data: fixture.methods });
+    if (url.pathname === "/billing/studio-offer") return json({ data: fixture.offer });
     if (url.pathname === "/billing/public/free-plan") return json({ data: null });
     if (url.pathname === "/billing/plans") return json({ data: plans.filter((p) => p.active) });
     if (url.pathname === "/user/get-my-profile") return json({ data: user });
@@ -127,7 +128,8 @@ async function waitForServer() {
   let passed = 0;
   let failed = 0;
   const check = async (name, action) => {
-    fixture.methods = { stripe: true, paypal: true }; fixture.mode = "success"; fixture.plansError = false;
+    if (process.env.CHECKOUT_TEST_FILTER && !new RegExp(process.env.CHECKOUT_TEST_FILTER,"i").test(name)) return;
+    fixture.offer = null; fixture.methods = { stripe: true, paypal: true }; fixture.mode = "success"; fixture.plansError = false;
     try { await action(); passed++; console.log(`PASS ${name}`); }
     catch (error) { failed++; console.error(`FAIL ${name}: ${error.stack}\nCurrent URL: ${page.url()}`); }
   };
@@ -153,6 +155,46 @@ async function waitForServer() {
   const submit = async () => { await fill(); await page.click('button[type="submit"]'); };
   const waitForPayment = () => page.waitForFunction((origin) => window.location.origin === origin && window.location.pathname.startsWith("/payment/"), {}, apiOrigin);
 
+  await check("dedicated Studio pricing shows only Studio plans and preserves checkout navigation", async () => {
+    await visit("/pricing/studio-manager?interval=year&provider=paypal");
+    assert.match(await page.$eval("main h1", el=>el.textContent), /Studio Manager pricing/i);
+    assert.equal(await page.$('[role="tablist"][aria-label="Products"]'),null);
+    assert.ok(await page.evaluate(()=>[...document.querySelectorAll("main article h2")].every(el=>el.textContent==="Studio Pro")));
+    await page.waitForFunction(()=>[...document.querySelectorAll("main article")].some(el=>el.offsetParent!==null&&!el.querySelector("button").disabled));
+    assert.equal(await page.$eval('select[aria-label="Payment method"]',el=>el.value),"paypal");
+    await page.evaluate(()=>[...document.querySelectorAll("main article")].find(el=>el.offsetParent!==null).querySelector("button").click());
+    await page.waitForSelector('form input[name="name"]');
+    assert.equal(new URL(page.url()).searchParams.get("source"),"studio-pricing");
+    assert.equal(new URL(page.url()).searchParams.get("billingInterval"),"year");
+    await page.click('main a[href^="/pricing/studio-manager?"]');
+    await page.waitForFunction(()=>location.pathname==="/pricing/studio-manager");
+    await page.waitForFunction(()=>document.querySelector('select[aria-label="Payment method"]')?.value==="paypal");
+    assert.equal(new URL(page.url()).searchParams.get("interval"),"year");
+  });
+  await check("dedicated Studio pricing honors Gallery offers in the checkout summary", async () => {
+    fixture.offer={galleryPlanId:galleryId,galleryPlanName:"Grow",studioPlanId:studioId,studioPlanName:"Studio Pro",discountPercent:88,expiresAt:null};
+    await visit("/pricing/studio-manager");
+    assert.match(await page.$eval("main",el=>el.textContent),/88% off/);
+    await page.waitForFunction(()=>[...document.querySelectorAll("main article")].some(el=>el.offsetParent!==null&&!el.querySelector("button").disabled));
+    await page.evaluate(()=>[...document.querySelectorAll("main article")].find(el=>el.offsetParent!==null).querySelector("button").click());
+    await page.waitForSelector('section[aria-label="Order summary"]');
+    assert.match(await page.$eval('section[aria-label="Order summary"]',el=>el.textContent),/1\.44/);
+  });
+  await check("dedicated Studio pricing displays full inclusion without a paid checkout",async()=>{
+    fixture.offer={galleryPlanId:galleryId,galleryPlanName:"Grow",studioPlanId:studioId,studioPlanName:"Studio Pro",discountPercent:100,expiresAt:null};
+    await visit("/pricing/studio-manager");
+    assert.match(await page.$eval("main",el=>el.textContent),/included free/i);
+    const label=await page.evaluate(()=>[...document.querySelectorAll("main article")].find(el=>el.offsetParent!==null).querySelector("button").textContent);
+    assert.match(label,/Open Studio Manager/);
+  });
+  await check("dedicated Studio pricing fits mobile without page overflow",async()=>{
+    await page.setViewport({width:390,height:844});
+    try {
+      await visit("/pricing/studio-manager");
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+      assert.ok(await page.evaluate(()=>[...document.querySelectorAll("article")].some(el=>el.offsetParent!==null)));
+    } finally { await page.setViewport({width:1440,height:1000}); }
+  });
   await check("required and optional fields are visibly separated for both customer types", async () => {
     await visit(checkout());
     for (const type of ["individual", "business"]) {

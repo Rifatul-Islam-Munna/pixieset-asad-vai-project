@@ -11,6 +11,8 @@ export type UserDocument = HydratedDocument<User>;
 
 @Schema({ timestamps: true, autoIndex: true })
 export class User {
+  @Prop({ type: Number, min: 1, immutable: true })
+  customerId?: number;
   @Prop({type:Object,select:false}) studioQuotaLock?: {token:string;expiresAt:Date};
   @Prop() studioPlanId?:string;
   @Prop() studioPlanActivatedAt?:Date;
@@ -171,3 +173,4 @@ export class User {
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
+UserSchema.index({ customerId: 1 }, { name: 'customerId_unique', unique: true, partialFilterExpression: { customerId: { $type: 'number' } } });

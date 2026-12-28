@@ -71,6 +71,7 @@ const LINK_PRESETS: Array<[string, string]> = [
   ["/register", "Sign up / Register"],
   ["/login", "Login"],
   ["/pricing", "Pricing"],
+  ["/pricing/studio-manager", "Studio Manager Pricing"],
   ["/plans", "Plans"],
   ["/blog", "Blog"],
   ["/dashboard/client-gallery", "App / Dashboard"],

@@ -77,3 +77,36 @@ test("backend checkout validation errors reach the form without automatically re
   await assert.rejects(api.checkoutPlan("plan-id", "month", "stripe", "client-gallery", customer), /valid phone number/);
   assert.equal(calls.length, 1);
 });
+
+test("forwards the displayed discounted amount for backend price-change validation", async () => {
+  const { api, calls } = fixture();
+  await api.checkoutPlan("studio-plan", "month", "stripe", "studio-manager", customer, 3);
+  assert.equal(JSON.parse(calls[0].init.body).expectedAmount, 3);
+});
+test("calculates matching Studio prices without discounting another product or plan", () => {
+  const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname,"../lib/studio-offer.ts"),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+  const module={exports:{}};
+  vm.runInNewContext(compiled,{module,exports:module.exports});
+  const {planAmount}=module.exports;
+  const plan={_id:"studio-1",productType:"studio-manager",priceMonthly:25,priceYearly:240};
+  const offer={studioPlanId:"studio-1",discountPercent:88};
+  assert.equal(planAmount(plan,"month",offer),3);
+  assert.equal(planAmount(plan,"year",offer),28.8);
+  assert.equal(planAmount(plan,"month",{...offer,discountPercent:100}),0);
+  assert.equal(planAmount({...plan,_id:"studio-2"},"month",offer),25);
+  assert.equal(planAmount({...plan,productType:"client-gallery"},"month",offer),25);
+});
+
+
+test("dedicated Studio Manager checkout preserves its pricing route, period and provider", () => {
+  const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname,"../lib/plan-checkout.ts"),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+  const module={exports:{}};
+  vm.runInNewContext(compiled,{module,exports:module.exports,URLSearchParams});
+  const {planCheckoutHref,planCheckoutBackHref}=module.exports;
+  assert.equal(planCheckoutHref("studio-1","year","paypal","studio-pricing"),"/plans/checkout/studio-1?billingInterval=year&paymentProvider=paypal&source=studio-pricing");
+  assert.equal(planCheckoutBackHref("studio-pricing","studio-manager","year","paypal"),"/pricing/studio-manager?interval=year&provider=paypal");
+  assert.match(planCheckoutBackHref("pricing","studio-manager","month","stripe"),/^\/pricing\?/);
+  assert.match(planCheckoutBackHref("plans","client-gallery","month","stripe"),/^\/plans\?/);
+  assert.equal(planCheckoutBackHref("storage","client-gallery","month","stripe"),"/dashboard/client-gallery/storage");
+  assert.match(planCheckoutBackHref("studio-pricing","client-gallery","month","stripe"),/^\/plans\?/);
+});

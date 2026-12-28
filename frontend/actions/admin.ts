@@ -9,6 +9,7 @@ import { apiBaseUrl } from "@/lib/api-base-url";
 import { BackendRequestError, fetchBackendJson } from "@/lib/backend-request";
 
 export type AdminUser = {
+  customerId?: number;
   studioPlanId?: string;
   studioPlanName?: string;
   studioPlanExpiresAt?: string;
@@ -74,6 +75,8 @@ export type AdminCollection = {
 };
 
 export type AdminPlan = {
+  studioOfferPlanId?: string;
+  studioDiscountPercent?: number;
   productType?: 'client-gallery'|'studio-manager';
   studioContactLimit?:number;
   studioProjectLimit?:number;
@@ -470,6 +473,7 @@ export type AdminPurchaseRecord = {
   source: string;
   user: {
     _id: string;
+    customerId?: number;
     name: string;
     email: string;
     phoneNumber: string;

@@ -10,6 +10,9 @@ export class PlanPurchase {
   @Prop() expiresAt?:Date;
   @Prop({ required: true, index: true }) userId: string;
   @Prop({ required: true }) planId: string;
+  @Prop({ min: 0 }) originalAmount?: number;
+  @Prop({ min: 0, max: 100 }) discountPercent?: number;
+  @Prop() galleryPlanId?: string;
   @Prop({ required: true }) planName: string;
   @Prop({ type: Object }) customer?: PlanCheckoutCustomer;
   @Prop({ required: true, default: 0 }) amount: number;

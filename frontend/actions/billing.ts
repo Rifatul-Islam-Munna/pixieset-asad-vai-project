@@ -52,6 +52,8 @@ function normalizePlans(value: unknown): AdminPlan[] {
     _id: String(plan?._id ?? index),
     name: String(plan?.name ?? "Untitled plan"),
     productType: plan?.productType ?? "client-gallery",
+    studioOfferPlanId: plan?.studioOfferPlanId,
+    studioDiscountPercent: Number(plan?.studioDiscountPercent ?? 0),
     studioContactLimit: Number(plan?.studioContactLimit ?? 0),
     studioProjectLimit: Number(plan?.studioProjectLimit ?? 0),
     studioProductLimit: Number(plan?.studioProductLimit ?? 0),
@@ -101,7 +103,8 @@ export async function getBillingOverview(refreshStorage = true) {
 }
 
 export type StudioQuota = "contacts" | "products" | "questionnaires" | "quotes" | "projects" | "emails";
-export type StudioSubscriptionData = {planId: string | null; planName:string; expiresAt:string|null; previousExpiresAt:string|null; activatedAt:string|null; billingInterval:"month"|"year"|null; status:"active"|"free"|"expired"; limits:Record<StudioQuota,number>; usage:Record<StudioQuota,number>; gallery:{planName:string; expiresAt:string|null; planId:string|null}};
+export type StudioOffer = {galleryPlanId:string; galleryPlanName:string; studioPlanId:string; studioPlanName:string; discountPercent:number; expiresAt:string|null};
+export type StudioSubscriptionData = {included?:boolean; offer?:StudioOffer|null;planId: string | null; planName:string; expiresAt:string|null; previousExpiresAt:string|null; activatedAt:string|null; billingInterval:"month"|"year"|null; status:"active"|"free"|"expired"; limits:Record<StudioQuota,number>; usage:Record<StudioQuota,number>; gallery:{planName:string; expiresAt:string|null; planId:string|null}};
 
 export async function getStudioSubscription() {
   return authedRequest<StudioSubscriptionData>("/billing/studio-subscription");
@@ -118,6 +121,15 @@ export async function getPublicFreePlan(): Promise<AdminFreePlanSetting | null> 
 export async function getPurchaseHistory(productType?: "client-gallery"|"studio-manager") {
   const purchases=await authedRequest<PlanPurchase[]>("/billing/purchases");
   return productType?purchases.filter(p=>(p.productType??"client-gallery")===productType):purchases;
+}
+
+export async function getStudioOffer(): Promise<StudioOffer | null> {
+  const token = (await cookies()).get("access_token")?.value;
+  if (!token) return null;
+  const response = await fetch(`${baseUrl}/billing/studio-offer`, { headers: {access_token:token}, cache:"no-store" });
+  if (response.status === 401 || response.status === 403) return null;
+  if (!response.ok) throw new Error('Could not verify your Studio Manager offer. Please refresh.');
+  return (await response.json()).data ?? null;
 }
 
 export async function getPublicPlans() {
@@ -150,7 +162,7 @@ export async function getPublicPaymentMethods(): Promise<BillingPaymentMethods> 
   }
 }
 
-export async function checkoutPlan(planId: string, billingInterval: "month" | "year" = "month", paymentProvider?: "stripe" | "paypal", productType: "client-gallery" | "studio-manager" = "client-gallery", customer?: PlanCheckoutCustomer) {
+export async function checkoutPlan(planId: string, billingInterval: "month" | "year" = "month", paymentProvider?: "stripe" | "paypal", productType: "client-gallery" | "studio-manager" = "client-gallery", customer?: PlanCheckoutCustomer, expectedAmount?: number) {
   const origin = await requestOrigin();
   const destination = productType === "studio-manager" ? "/dashboard/studio-management/subscription" : "/dashboard/client-gallery/storage";
   const successUrl = paymentProvider === "paypal"
@@ -164,6 +176,7 @@ export async function checkoutPlan(planId: string, billingInterval: "month" | "y
       billingInterval,
       paymentProvider,
       customer,
+      expectedAmount,
     }),
   });
   return data;

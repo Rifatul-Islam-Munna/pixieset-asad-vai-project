@@ -26,7 +26,7 @@ describe('independent Studio Manager subscriptions',()=>{
   ] as const)('routes %s to the correct dashboard', async (_label,user,plan,destination)=>{
     const {service,users,plans,records,products}=makeService(user,plan);
     users.findById.mockReturnValue({select:jest.fn().mockReturnValue({lean:jest.fn().mockResolvedValue(user)})});
-    plans.findOne.mockReturnValue({select:jest.fn().mockReturnValue({lean:jest.fn().mockResolvedValue(plan)})});
+    plans.findOne.mockReturnValue({lean:jest.fn().mockResolvedValue(plan),select:jest.fn().mockReturnValue({lean:jest.fn().mockResolvedValue(plan)})});
     expect(await service.dashboardDestination('user-1')).toBe(destination);
     expect(records.countDocuments).not.toHaveBeenCalled();
     expect(products.countDocuments).not.toHaveBeenCalled();
@@ -35,7 +35,7 @@ describe('independent Studio Manager subscriptions',()=>{
     const {service,plans}=makeService({planName:'Gallery Pro',planId:'gallery-1'});
     const result=await service.overview('user-1');
     expect(result).toMatchObject({planName:'Free',status:'free',gallery:{planName:'Gallery Pro'},limits:{contacts:10,emails:25}});
-    expect(plans.findOne).not.toHaveBeenCalled();
+    expect(plans.findOne).toHaveBeenCalledWith({_id:'gallery-1',productType:{$ne:'studio-manager'}});
   });
   it('resolves current paid Studio limits without changing gallery entitlements',async()=>{
     const {service,plans,free}=makeService({studioPlanId:'studio-1',studioPlanExpiresAt:new Date(Date.now()+60000),planName:'Gallery Basic'},{_id:'studio-1',name:'Studio Pro',...freeLimits,studioContactLimit:100,studioMonthlyEmails:400});
@@ -86,5 +86,22 @@ describe('independent Studio Manager subscriptions',()=>{
     expect(update.$set).not.toHaveProperty('storageLimitGb');
     expect(update.$set).not.toHaveProperty('monthlyEmailsUsed');
     expect(purchases.updateOne).toHaveBeenCalledWith({stripeSessionId:'stripe-session'},{$setOnInsert:expect.objectContaining({productType:'studio-manager',expiresAt:expect.any(Date),amount:20})},{upsert:true});
+  });
+});
+
+describe('Studio included with Gallery',()=>{
+  const gallery={_id:'gallery-1',name:'Gallery Premium',studioOfferPlanId:'studio-2',studioDiscountPercent:100};
+  const studio={_id:'studio-2',name:'Studio Pro',priceMonthly:25,...freeLimits,studioContactLimit:100,studioMonthlyEmails:400};
+  it.each([false,true])('grants included limits even with existing free Studio plan (%s)',async(existing)=>{
+    const expiresAt=new Date(Date.now()+60000);
+    const {service,plans,free}=makeService({planId:gallery._id,planName:gallery.name,planExpiresAt:expiresAt,...(existing?{studioPlanId:'free-studio'}:{})});
+    plans.findOne.mockImplementation((filter:any)=>({lean:async()=>filter._id===gallery._id?gallery:filter._id===studio._id?studio:{_id:'free-studio',name:'Free',priceMonthly:0}}) as any);
+    expect(await service.overview('user-1')).toMatchObject({planId:studio._id,included:true,expiresAt,limits:{contacts:100,emails:400}});
+    expect(free.get).not.toHaveBeenCalled();
+  });
+  it('removes included access after Gallery expiry',async()=>{
+    const {service,plans}=makeService({planId:gallery._id,planExpiresAt:new Date(Date.now()-1000)});
+    expect(await service.overview('user-1')).toMatchObject({planName:'Free',included:false,offer:null,limits:{contacts:10}});
+    expect(plans.findOne).not.toHaveBeenCalled();
   });
 });

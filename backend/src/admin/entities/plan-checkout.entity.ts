@@ -9,6 +9,9 @@ export type PlanCheckoutDocument = HydratedDocument<PlanCheckout>;
 export class PlanCheckout {
   @Prop({ required: true }) userId: string;
   @Prop({ required: true }) planId: string;
+  @Prop({ min: 0 }) originalAmount?: number;
+  @Prop({ min: 0, max: 100 }) discountPercent?: number;
+  @Prop() galleryPlanId?: string;
   @Prop({ min: 0 }) amount?: number;
   @Prop({ unique: true, sparse: true }) stripeSessionId?: string;
   @Prop({ unique: true, sparse: true }) paypalOrderId?: string;

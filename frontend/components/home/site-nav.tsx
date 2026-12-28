@@ -208,6 +208,7 @@ export function SiteNav({
                   </span>
                 </Link>
               ))}
+              <Link href="/pricing/studio-manager" className="mt-2 block border-t border-[#EEEAE5] px-4 py-3 text-sm font-bold text-[#6337d8] hover:bg-[#F8F7F4]" onClick={() => setProductsOpen(false)}>Studio Manager pricing</Link>
             </div>
           )}
         </div>
@@ -329,6 +330,7 @@ export function SiteNav({
                   </span>
                 </Link>
               ))}
+              <Link href="/pricing/studio-manager" className="text-[#6337d8]" onClick={() => setOpen(false)}>Studio Manager pricing</Link>
             </div>
             {dashboardHref ? (
               <a href={dashboardHref} onClick={() => setOpen(false)}>Dashboard</a>

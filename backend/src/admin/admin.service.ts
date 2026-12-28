@@ -11,6 +11,7 @@ import Stripe from 'stripe';
 import { Collection, CollectionDocument } from 'src/collections/entities/collection.entity';
 import { CollectionImage, CollectionImageDocument } from 'src/collections/entities/collection-image.entity';
 import { User, UserDocument, UserType } from 'src/user/entities/user.entity';
+import { allocateCustomerId } from 'src/user/customer-id';
 import { AdminCreatePlanDto, AdminUpdatePlanDto } from './dto/admin-plan.dto';
 import { AdminStripeSettingDto } from './dto/admin-stripe-setting.dto';
 import { AdminPayPalSettingDto } from './dto/admin-paypal-setting.dto';
@@ -27,6 +28,7 @@ import { FreePlanSettingService } from './free-plan-setting.service';
 import { PlanPurchase, PlanPurchaseDocument } from './entities/plan-purchase.entity';
 import { PlanCheckout, PlanCheckoutDocument } from './entities/plan-checkout.entity';
 import { normalizePlanCheckoutCustomer } from './plan-checkout-customer';
+import { discountedStudioAmount, resolveStudioOffer } from './studio-plan-offer';
 import { capturePayPalOrder, createPayPalOrder, getPayPalOrder, paypalAccessToken, paypalCaptureCompleted, verifyPayPalWebhookSignature, type PayPalConfig, type PayPalWebhookHeaders } from '../lib/paypal';
 
 @Injectable()
@@ -148,7 +150,7 @@ export class AdminService implements OnModuleInit {
         { $group: { _id: { $ifNull: ['$planName', 'Free'] }, value: { $sum: 1 } } },
         { $sort: { value: -1 } },
       ]),
-      this.userModel.find().select('name email phoneNumber role planName createdAt').sort({ createdAt: -1 }).limit(6).lean(),
+      this.userModel.find().select('customerId name email phoneNumber role planName createdAt').sort({ createdAt: -1 }).limit(6).lean(),
     ]);
 
     const userMonthMap = new Map(usersByMonth.map((item) => [item._id, item.users]));
@@ -231,6 +233,7 @@ export class AdminService implements OnModuleInit {
     const freePlan = await this.freePlanSettings.get();
     const user = await this.userModel.create({
       ...userDto,
+      customerId: await allocateCustomerId(this.userModel),
       email: userDto.email?.trim().toLowerCase(),
       role: userDto.role ?? UserType.USER,
       password: await bcrypt.hash(dto.password, 10),
@@ -322,7 +325,23 @@ export class AdminService implements OnModuleInit {
     return this.defaultProducts.update(id, dto);
   }
 
+  private async validateStudioOffer(product: string, target: string, percent: number) {
+    if (!Number.isInteger(percent) || percent < 0 || percent > 100) throw new BadRequestException('Studio discount must be between 0 and 100');
+    if (!percent) return { studioOfferPlanId: '', studioDiscountPercent: 0 };
+    if (product === 'studio-manager' || !/^[a-f\d]{24}$/i.test(target)) throw new BadRequestException('Choose a Studio Manager plan for this Gallery offer');
+    const studio = await this.planModel.findOne({_id:target, productType:'studio-manager', active:true}).lean();
+    if (!studio) throw new BadRequestException('Choose an active Studio Manager plan');
+    return { studioOfferPlanId: target, studioDiscountPercent: percent };
+  }
+
+  async getStudioOffer(userId: string) {
+    const user = await this.userModel.findById(userId).lean();
+    if (!user) throw new NotFoundException('Account not found');
+    return resolveStudioOffer(this.planModel, user);
+  }
+
   async createPlan(dto: AdminCreatePlanDto) {
+    const offer = await this.validateStudioOffer(dto.productType ?? 'client-gallery', dto.studioOfferPlanId ?? '', dto.studioDiscountPercent ?? 0);
     if (dto.recommended) await this.planModel.updateMany(dto.productType === 'studio-manager' ? {productType:'studio-manager'} : {productType:{$ne:'studio-manager'}}, { $set: { recommended: false } });
     if (dto.yearlyEnabled && Number(dto.priceYearly ?? 0) <= 0) {
       throw new BadRequestException('Yearly price must be greater than zero');
@@ -330,6 +349,7 @@ export class AdminService implements OnModuleInit {
     const plan = await this.planModel.create({
       name: dto.name.trim(),
       productType: dto.productType ?? 'client-gallery',
+      ...offer,
       studioProjectLimit: Number(dto.studioProjectLimit ?? 0),
       studioContactLimit: Number(dto.studioContactLimit ?? 0),
       studioProductLimit: Number(dto.studioProductLimit ?? 0),
@@ -366,6 +386,10 @@ export class AdminService implements OnModuleInit {
     if (!plan) throw new NotFoundException('Plan not found');
     if (dto.recommended) await this.planModel.updateMany({_id:{$ne:id}, ...(plan.productType === 'studio-manager' ? {productType:'studio-manager'} : {productType:{$ne:'studio-manager'}})}, {$set:{recommended:false}});
     if (dto.productType && dto.productType !== (plan.productType ?? 'client-gallery')) throw new BadRequestException('Plan product cannot be changed');
+    if (dto.studioOfferPlanId !== undefined || dto.studioDiscountPercent !== undefined) {
+      const offer = await this.validateStudioOffer(plan.productType ?? 'client-gallery', dto.studioOfferPlanId ?? plan.studioOfferPlanId ?? '', dto.studioDiscountPercent ?? plan.studioDiscountPercent ?? 0);
+      Object.assign(plan, offer);
+    }
     if (dto.studioProjectLimit !== undefined) plan.studioProjectLimit = Number(dto.studioProjectLimit);
     if (dto.studioContactLimit !== undefined) plan.studioContactLimit = Number(dto.studioContactLimit);
     if (dto.studioProductLimit !== undefined) plan.studioProductLimit = Number(dto.studioProductLimit);
@@ -421,6 +445,7 @@ export class AdminService implements OnModuleInit {
   }
 
   async deletePlan(id: string) {
+    if (await this.planModel.exists({studioOfferPlanId:id,studioDiscountPercent:{$gt:0}})) throw new BadRequestException('Remove Gallery bundle offers before deleting this Studio plan');
     if (await this.userModel.exists({studioPlanId:id,$or:[{studioPlanExpiresAt:{$gt:new Date()}},{studioPlanExpiresAt:{$exists:false}},{studioPlanExpiresAt:null}]})) throw new BadRequestException('Deactivate this plan instead; it has active Studio Manager subscribers');
     const plan = await this.planModel.findByIdAndDelete(id).lean();
     if (!plan) throw new NotFoundException('Plan not found');
@@ -516,7 +541,7 @@ export class AdminService implements OnModuleInit {
     return { success: true, environment: config.environment, message: `PayPal ${config.environment} credentials are valid` };
   }
 
-  async createPlanCheckout(userId: string, planId: string, requestedInterval?: string, successUrl?: string, cancelUrl?: string, paymentProvider?: string, customerInput?: unknown) {
+  async createPlanCheckout(userId: string, planId: string, requestedInterval?: string, successUrl?: string, cancelUrl?: string, paymentProvider?: string, customerInput?: unknown, expectedAmount?: unknown) {
     const [plan, stripeSettings, paypalSettings] = await Promise.all([
       this.planModel.findOne({ _id: planId, active: true }).lean(),
       this.getRawStripeSettings(),
@@ -529,7 +554,17 @@ export class AdminService implements OnModuleInit {
     if (billingInterval === 'year' && (!plan.yearlyEnabled || Number(plan.priceYearly ?? 0) <= 0)) {
       throw new BadRequestException('Yearly billing is not available for this plan');
     }
-    const amount = Number(Number(billingInterval === 'year' ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0).toFixed(2));
+    const baseAmount = Number(Number(billingInterval === 'year' ? plan.priceYearly ?? 0 : plan.priceMonthly ?? 0).toFixed(2));
+    const offer = plan.productType === 'studio-manager' ? await this.getStudioOffer(userId) : null;
+    const discount = offer?.studioPlanId === String(plan._id) ? offer.discountPercent : 0;
+    const amount = discountedStudioAmount(baseAmount, discount);
+    // A displayed quote is never authoritative, but do not silently charge a different amount.
+    if (expectedAmount !== undefined && (typeof expectedAmount !== 'number' || !Number.isFinite(expectedAmount) || expectedAmount !== amount)) {
+      throw new BadRequestException('Your plan price or discount changed. Please return to pricing and review the new total.');
+    }
+    // A fully included plan is a derived entitlement, not a permanent free purchase.
+    if (discount === 100) return { activated: true, checkoutUrl: null, sessionId: null, plan };
+    const offerSnapshot = discount && offer ? { originalAmount: baseAmount, discountPercent: discount, galleryPlanId: offer.galleryPlanId } : {};
     if (amount <= 0) {
       const activatedPlan = await this.assignPlanToUser(userId, plan._id.toString(), 'free', undefined, billingInterval);
       return { activated: true, checkoutUrl: null, sessionId: null, plan: activatedPlan };
@@ -559,7 +594,7 @@ export class AdminService implements OnModuleInit {
         cancelUrl: cancelUrl || `${frontendUrl}${checkoutDestination}?plan=cancel`,
       });
       await this.planCheckoutModel.create({
-        userId, planId: plan._id.toString(), paypalOrderId: result.order.id, amount, customer,
+        userId, planId: plan._id.toString(), paypalOrderId: result.order.id, amount, ...offerSnapshot, customer,
         expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
       });
       return { checkoutUrl: result.approveUrl, paypalOrderId: result.order.id, paymentProvider: 'paypal' };
@@ -592,7 +627,7 @@ export class AdminService implements OnModuleInit {
       },
     });
     await this.planCheckoutModel.create({
-      userId, planId: plan._id.toString(), stripeSessionId: session.id, amount, customer,
+      userId, planId: plan._id.toString(), stripeSessionId: session.id, amount, ...offerSnapshot, customer,
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
     });
     return { checkoutUrl: session.url, sessionId: session.id, paymentProvider: 'stripe' };
@@ -733,7 +768,7 @@ export class AdminService implements OnModuleInit {
     );
     const amount = checkout?.amount ?? (billingInterval === 'year' ? Number(plan.priceYearly ?? 0) : Number(plan.priceMonthly ?? 0));
     const paymentProvider = paypalOrderId ? 'paypal' : stripeSessionId ? 'stripe' : source === 'free' ? 'free' : 'admin';
-    const purchase = { productType: plan.productType ?? 'client-gallery', ...(source === 'checkout' ? {expiresAt} : {}), ...(checkout?.customer ? { customer: checkout.customer } : {}), userId, planId: plan._id.toString(), planName: plan.name, amount, billingInterval, source, stripeSessionId, paypalOrderId, paymentProvider, status: source === 'checkout' ? 'paid' : 'active' } as const;
+    const purchase = { ...(checkout?.discountPercent ? { originalAmount: checkout.originalAmount, discountPercent: checkout.discountPercent, galleryPlanId: checkout.galleryPlanId } : {}), productType: plan.productType ?? 'client-gallery', ...(source === 'checkout' ? {expiresAt} : {}), ...(checkout?.customer ? { customer: checkout.customer } : {}), userId, planId: plan._id.toString(), planName: plan.name, amount, billingInterval, source, stripeSessionId, paypalOrderId, paymentProvider, status: source === 'checkout' ? 'paid' : 'active' } as const;
     if (stripeSessionId) await this.planPurchaseModel.updateOne({ stripeSessionId }, { $setOnInsert: purchase }, { upsert: true });
     else if (paypalOrderId) await this.planPurchaseModel.updateOne({ paypalOrderId }, { $setOnInsert: purchase }, { upsert: true });
     else await this.planPurchaseModel.create(purchase);
@@ -781,9 +816,10 @@ export class AdminService implements OnModuleInit {
       ? new RegExp(search.replace(/[.*+?^$|()[\]{}\\]/g, '\\$&'), 'i')
       : undefined;
 
+    const numericSearch = /^#?\d+$/.test(search) ? Number(search.replace(/^#/, '')) : 0;
     const matchingUsers = regex
       ? await this.userModel.find({
-          $or: [{ name: regex }, { email: regex }, { phoneNumber: regex }],
+          $or: [{ name: regex }, { email: regex }, { phoneNumber: regex }, ...(Number.isSafeInteger(numericSearch) && numericSearch > 0 ? [{ customerId: numericSearch }] : [])],
         }).select('_id').limit(1000).lean()
       : [];
     const matchingUserIds = matchingUsers.map((user) => String(user._id));
@@ -942,11 +978,12 @@ export class AdminService implements OnModuleInit {
     const userIds = [...new Set(pageItems.map((item) => item.userId).filter(Boolean))];
     const users = userIds.length
       ? await this.userModel.find({ _id: { $in: userIds } })
-          .select('name email phoneNumber role planName planId planExpiresAt studioPlanName studioPlanId studioPlanExpiresAt businessName username website businessAddress avatar storageUsedBytes storageLimitGb galleryLimit createdAt')
+          .select('customerId name email phoneNumber role planName planId planExpiresAt studioPlanName studioPlanId studioPlanExpiresAt businessName username website businessAddress avatar storageUsedBytes storageLimitGb galleryLimit createdAt')
           .lean()
       : [];
     const userMap = new Map(users.map((user: any) => [String(user._id), {
       _id: String(user._id),
+      customerId: user.customerId,
       name: user.name ?? '',
       email: user.email ?? '',
       phoneNumber: user.phoneNumber ?? '',

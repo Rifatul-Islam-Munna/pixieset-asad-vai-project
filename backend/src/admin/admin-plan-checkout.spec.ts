@@ -40,7 +40,7 @@ function setup(productType = 'client-gallery') {
     updateOne: jest.fn(async (filter, update) => { if (!purchases.some((row) => match(row, filter))) purchases.push(update.$setOnInsert); }),
     create: jest.fn(async (row) => { purchases.push(row); }),
   };
-  const userModel = { updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }) };
+  const userModel = { findById: jest.fn().mockReturnValue({lean: async () => ({})}), updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }) };
   const service = Object.create(AdminService.prototype) as AdminService;
   Object.assign(service, {
     planModel: {
@@ -325,6 +325,58 @@ describe('plan checkout customer snapshots', () => {
     // A delayed retry must leave the original purchase snapshot intact.
     await checkoutModel.updateOne({}, { $set: { 'customer.name': 'Later attempt' } });
     await browserConfirmation();
-    expect((await purchaseModel.findOne().lean())?.customer.name).toBe('Billing Buyer');
+    expect((await purchaseModel.findOne().lean() as {customer?: {name: string}} | null)?.customer?.name).toBe('Billing Buyer');
+  });
+});
+
+describe('Studio Manager Gallery offers at payment', () => {
+  const galleryId = '507f1f77bcf86cd799439012';
+  function offerSetup(percent: number, expiresAt = new Date(Date.now()+60000), targetId?: string) {
+    const fixture = setup('studio-manager');
+    const gallery = {_id:galleryId, name:'Gallery Pro', studioDiscountPercent:percent, studioOfferPlanId:targetId ?? fixture.plan._id};
+    const user = {planId:galleryId, planExpiresAt:expiresAt};
+    fixture.userModel.findById.mockReturnValue({lean:async()=>user});
+    Object.assign(fixture.service, {planModel:{
+      findOne: (filter:any)=>({lean:async()=>filter._id===galleryId ? gallery : filter._id===fixture.plan._id ? fixture.plan : null}),
+      findById:()=>({lean:async()=>fixture.plan}),
+    }});
+    return fixture;
+  }
+  it.each([['stripe','month',3],['paypal','month',3],['stripe','year',28.8],['paypal','year',28.8]] as const)('charges the actual 88%% discounted amount with %s %s',async(provider,interval,amount)=>{
+    const {service,plan,createSession,snapshots,purchases}=offerSetup(88);
+    await service.createPlanCheckout('owner',plan._id,interval,undefined,undefined,provider,contact,amount);
+    if(provider==='stripe'){
+      expect(createSession).toHaveBeenCalledWith(expect.objectContaining({line_items:[expect.objectContaining({price_data:expect.objectContaining({unit_amount:Math.round(amount*100)})})]}));
+      await service.confirmPlanCheckout('cs_test','owner');
+    }else{
+      expect(createPayPalOrder).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({amount}));
+      await service.confirmPayPalPlanCheckout('paypal_order','owner');
+    }
+    expect(snapshots[0]).toMatchObject({amount,originalAmount:interval==='year'?240:25,discountPercent:88,galleryPlanId:galleryId});
+    expect(purchases[0]).toMatchObject({amount,discountPercent:88,productType:'studio-manager',status:'paid'});
+  });
+  it.each(['stripe','paypal'])('charges full price when Gallery has expired (%s)',async(provider)=>{
+    const {service,plan,snapshots}=offerSetup(88,new Date(Date.now()-1000));
+    await service.createPlanCheckout('owner',plan._id,'month',undefined,undefined,provider,contact,25);
+    expect(snapshots[0]).toMatchObject({amount:25});
+    expect(snapshots[0].discountPercent).toBeUndefined();
+  });
+  it('does not accept a stale or forged discount quote',async()=>{
+    const {service,plan,createSession,snapshots}=offerSetup(88,new Date(Date.now()-1000));
+    await expect(service.createPlanCheckout('owner',plan._id,'month',undefined,undefined,'stripe',contact,3)).rejects.toThrow('price or discount changed');
+    expect(createSession).not.toHaveBeenCalled();
+    expect(snapshots).toHaveLength(0);
+  });
+  it('does not grant a discount on an unrelated Studio plan',async()=>{
+    const {service,plan,snapshots}=offerSetup(88,undefined,'507f1f77bcf86cd799439013');
+    await service.createPlanCheckout('owner',plan._id,'month',undefined,undefined,'stripe',contact,25);
+    expect(snapshots[0].amount).toBe(25);
+  });
+  it('does not create payment or permanent independent entitlement for 100% offer',async()=>{
+    const {service,plan,createSession,userModel,purchases}=offerSetup(100);
+    await expect(service.createPlanCheckout('owner',plan._id,'month',undefined,undefined,'stripe',undefined,0)).resolves.toMatchObject({activated:true,checkoutUrl:null});
+    expect(createSession).not.toHaveBeenCalled();
+    expect(userModel.updateOne).not.toHaveBeenCalled();
+    expect(purchases).toHaveLength(0);
   });
 });
