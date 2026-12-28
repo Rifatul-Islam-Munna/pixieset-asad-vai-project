@@ -3,6 +3,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import type { ExpiryReminderSettings, ExpiryReminderOverview } from "@/lib/expiry-reminders";
 import type { PlanCheckoutCustomer } from "@/lib/plan-checkout";
 import { mergeHomeCms, type HomeCmsData } from "@/lib/home-cms";
 import { apiBaseUrl } from "@/lib/api-base-url";
@@ -815,3 +816,18 @@ export async function deleteAdminDynamicPage(id: string) {
 
 export async function getAdminStudioLanguage() { return adminRequest<Array<{key:string;value:string}>>("/admin/studio-language"); }
 export async function updateAdminStudioLanguage(changes:Array<{key:string;value:string|null}>) { return adminRequest<Array<{key:string;value:string}>>("/admin/studio-language",{method:"PATCH",body:JSON.stringify({changes})}); }
+
+
+export async function getAdminExpiryReminders() {
+  return adminRequest<ExpiryReminderOverview>("/admin/plan-expiry-reminders");
+}
+export async function saveAdminExpiryReminders(settings: ExpiryReminderSettings) {
+  return adminRequest<ExpiryReminderOverview>("/admin/plan-expiry-reminders",{
+    method:"PATCH",body:JSON.stringify(settings),
+  });
+}
+export async function previewAdminExpiryReminder(settings:ExpiryReminderSettings) {
+  return adminRequest<{subject:string;html:string;text:string}>("/admin/plan-expiry-reminders/preview",{
+    method:"POST",body:JSON.stringify(settings),
+  });
+}

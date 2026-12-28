@@ -38,8 +38,8 @@ export class PublicPrintStoreController {
   }
   @Get(':identifier/store')
   @Header('Cache-Control', 'no-store')
-  async storefront(@Param('identifier') identifier: string, @Query('siteSlug') siteSlug?: string, @Query('catalogOnly') catalogOnly?: string) {
-    return { data: await this.store.getStore(identifier, siteSlug, catalogOnly === '1') };
+  async storefront(@Param('identifier') identifier: string, @Query('siteSlug') siteSlug?: string, @Query('catalogOnly') catalogOnly?: string, @Query('prefetch') prefetch?: string) {
+    return { data: await this.store.getStore(identifier, siteSlug, catalogOnly === '1', prefetch !== '1') };
   }
 
   @Get(':identifier/store/products/:slug')

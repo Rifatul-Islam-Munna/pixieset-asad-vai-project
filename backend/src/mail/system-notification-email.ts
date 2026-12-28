@@ -16,6 +16,7 @@ export type SystemNotificationEmailInput = {
   actionUrl?: string;
   footerText?: string;
   recipientReason?: string;
+  preserveIntroFormatting?: boolean;
 };
 
 export function buildSystemNotificationEmail(input: SystemNotificationEmailInput) {
@@ -34,7 +35,7 @@ export function buildSystemNotificationEmail(input: SystemNotificationEmailInput
   const intro = escapeHtml(input.intro).replace(/[.\s]+$/, '');
   const accountLine = input.accountEmail
     ? `${intro} (<a href="mailto:${escapeHtml(input.accountEmail)}" style="color:#0b63ce">${escapeHtml(input.accountEmail)}</a>).`
-    : `${intro}.`;
+    : input.preserveIntroFormatting ? escapeHtml(input.intro).replace(/\r?\n/g, '<br>') : `${intro}.`;
 
   const rows = details
     .map(

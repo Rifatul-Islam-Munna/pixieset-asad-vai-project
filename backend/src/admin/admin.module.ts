@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { ExpiryReminderJob, ExpiryReminderJobSchema, ExpiryReminderSetting, ExpiryReminderSettingSchema } from './plan-expiry-reminder/expiry-reminder.entity';
+import { ExpiryReminderService } from './plan-expiry-reminder/expiry-reminder.service';
+import { ExpiryReminderController } from './plan-expiry-reminder/expiry-reminder.controller';
 import { StudioSubscriptionModule } from '../studio/studio-subscription.module';
 import { MongooseModule } from '@nestjs/mongoose';
 import { Collection, CollectionSchema } from 'src/collections/entities/collection.entity';
@@ -24,6 +27,8 @@ import { PlanCheckout, PlanCheckoutSchema } from './entities/plan-checkout.entit
     StudioSubscriptionModule,
     MongooseModule.forFeature([
       { name: User.name, schema: UserSchema },
+      { name: ExpiryReminderJob.name, schema: ExpiryReminderJobSchema },
+      { name: ExpiryReminderSetting.name, schema: ExpiryReminderSettingSchema },
       { name: StudioLanguageSettings.name, schema: StudioLanguageSettingsSchema },
       { name: Collection.name, schema: CollectionSchema },
       { name: CollectionImage.name, schema: CollectionImageSchema },
@@ -38,7 +43,7 @@ import { PlanCheckout, PlanCheckoutSchema } from './entities/plan-checkout.entit
     FaceSearchModule,
     StoreModule,
   ],
-  controllers: [AdminController, BillingController, StudioLanguageController, AdminStudioLanguageController],
-  providers: [AdminService, ThumbnailCleanupService, StudioLanguageService],
+  controllers: [ExpiryReminderController, AdminController, BillingController, StudioLanguageController, AdminStudioLanguageController],
+  providers: [ExpiryReminderService, AdminService, ThumbnailCleanupService, StudioLanguageService],
 })
 export class AdminModule {}

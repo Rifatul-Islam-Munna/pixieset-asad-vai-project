@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browserStorageReady } from "@/lib/browser-storage.mjs";
 import { usePathname, useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { useGalleryStoreCatalog } from "@/hooks/use-gallery-store-catalog";
 import { useStoreGalleryImages } from "@/hooks/use-store-gallery-images";
 import { useStoreCartSync } from "@/hooks/use-store-cart-sync";
 import { PublicStoreProductBuilder } from "./public-store-product-builder";
-import { ChevronRight, ShoppingBag, Store, X } from "lucide-react";
+import { ChevronRight, ImageIcon, ShoppingBag, Store, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { groupedProductOptions } from "@/lib/store-product-options";
 import { imageDisplayName } from "@/lib/image-display-name";
 import { FallbackImage } from "@/components/ui/fallback-image";
 import {
@@ -24,12 +24,10 @@ import {
   saveStoreCart,
   loadStoreCart,
   publicImageSrc,
-  stripHtml,
   storeProductImages,
   visibleVariants,
   type GalleryStorePhotoSelection,
   type PublicStoreCartItem,
-  type PublicStoreData,
   type PublicStoreImage,
   type PublicStoreProduct,
 } from "@/lib/public-store";
@@ -73,7 +71,6 @@ export function PublicGalleryStoreBridge({
   const enabled = paidStoreEnabled || printRequestsEnabled;
   const showPrintStoreNav = storeSettings.showPrintStoreNav !== false;
   const navigationWithText = collection?.design?.navigationStyle === "Icon & Text";
-  const [storeData, setStoreData] = useState<PublicStoreData | null | undefined>();
   const [navHost, setNavHost] = useState<HTMLElement | null>(null);
   const [cartHost, setCartHost] = useState<HTMLElement | null>(null);
   const [activeImageId, setActiveImageId] = useState("");
@@ -81,7 +78,6 @@ export function PublicGalleryStoreBridge({
   const [printRequestOpen, setPrintRequestOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [builder, setBuilder] = useState<{ product: PublicStoreProduct; variantId?: string }>();
-  const catalogOpen = buyOpen || printRequestOpen || cartOpen || Boolean(builder);
   const [cart, setCart] = useState<PublicStoreCartItem[]>([]);
   const [hydratedKey, setHydratedKey] = useState("");
   const [extraImages, setExtraImages] = useState<GalleryImage[]>([]);
@@ -93,11 +89,20 @@ export function PublicGalleryStoreBridge({
   const selectedImage = images.find((image) => image._id === activeImageId);
   const identifier = collection?._id ?? galary;
   const cartKey = storeCartKey(identifier);
+  const {catalog: storeData, isFetching, isError, isStale, refetch} = useGalleryStoreCatalog(identifier, name, collection?._id, enabled);
+  const refreshCatalog = useCallback(() => {
+    // A prefetch in progress is shared with the first open. Do not abort it.
+    if (isStale && !isFetching) void refetch({ cancelRefetch: false });
+  }, [isStale, isFetching, refetch]);
+  const trackStoreOpen = useCallback(() => {
+    void fetch("/api/public-print-store/" + encodeURIComponent(identifier) + "/activity?siteSlug=" + encodeURIComponent(name), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({type:"store_view",metadata:{source:"buy-photo"}}),
+    }).catch(() => null);
+  }, [identifier,name]);
   useStoreCartSync(cartKey, hydratedKey === cartKey, setCart, storeData?.products);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
-  const catalogMessage = storeData === undefined
-    ? "Loading products…"
-    : storeData === null ? "The store could not be loaded. Please refresh and try again." : "";
+  const catalogMessage = !storeData && isError ? "The store could not be loaded. Please try again." : "";
   const galleryHref = pathname.startsWith("/collection/")
     ? '/collection/' + encodeURIComponent(name) + '/' + encodeURIComponent(galary)
     : '/' + encodeURIComponent(galary);
@@ -110,16 +115,24 @@ export function PublicGalleryStoreBridge({
   }, [photoPage.images, images, builder?.product.type]);
 
   const addItems = (incoming: PublicStoreCartItem[]) => {
-    if (!storeData?.store?.enabled || !incoming.length || hydratedKey !== cartKey) return false;
+    if (!storeData?.store?.enabled || !incoming.length || hydratedKey !== cartKey) {
+      toast.error("Your cart is not ready. Please try again.");
+      return false;
+    }
+    const verified = reconcileStoreCart(incoming, storeData.products ?? []);
+    if (verified.length !== incoming.length) {
+      toast.error("This product is no longer available. Please reopen the store.");
+      return false;
+    }
     // Reconcile with the exact gallery price sheet before merging the selection.
     const existing = reconcileStoreCart(cart, storeData.products ?? []);
-    const next = mergeStoreCart(existing, incoming);
+    const next = mergeStoreCart(existing, verified);
     if (!saveStoreCart(cartKey, next)) {
       toast.error("Your cart could not be saved. Please try again.");
       return false;
     }
     setCart(next);
-    incoming.forEach((item) => {
+    verified.forEach((item) => {
       void fetch("/api/public-print-store/" + encodeURIComponent(identifier) + "/activity?siteSlug=" + encodeURIComponent(name), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -153,29 +166,6 @@ export function PublicGalleryStoreBridge({
   }, [cartKey, hydratedKey, storeData]);
 
   useEffect(() => {
-    if (!enabled || !catalogOpen) return;
-    const controller = new AbortController();
-    setStoreData(undefined);
-    fetch(`/api/public-print-store/${encodeURIComponent(identifier)}?siteSlug=${encodeURIComponent(name)}`, {
-      // The catalog response controls caching; opening the Store is the trigger.
-      signal: controller.signal,
-    })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload) => {
-        if (controller.signal.aborted) return;
-        const catalog = payload?.data as PublicStoreData | undefined;
-        // A catalog response must belong to this gallery, even when galleries
-        // have identical slugs on other sites.
-        const ownCatalog = catalog && (!collection?._id || catalog.collection?._id === collection._id) ? catalog : null;
-        setStoreData(ownCatalog);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStoreData(null);
-      });
-    return () => controller.abort();
-  }, [catalogOpen, collection?._id, enabled, identifier, name]);
-
-  useEffect(() => {
     if (!paidStoreEnabled) return;
 
     let previousNav: HTMLElement | null | undefined;
@@ -207,14 +197,15 @@ export function PublicGalleryStoreBridge({
       setExtraImages((current) => current.some((item) => item._id === image._id)
         ? current.map((item) => item._id === image._id ? image : item)
         : [...current, image]);
-      setStoreData(undefined);
+      refreshCatalog();
+      trackStoreOpen();
       setActiveImageId(image._id);
       setBuyOpen(action === "buy");
       setPrintRequestOpen(action === "request");
     };
     window.addEventListener(GALLERY_STORE_PHOTO_EVENT, openPhotoStore);
     return () => window.removeEventListener(GALLERY_STORE_PHOTO_EVENT, openPhotoStore);
-  }, [enabled]);
+  }, [enabled, refreshCatalog, trackStoreOpen]);
 
   if (!enabled) return null;
 
@@ -245,7 +236,7 @@ export function PublicGalleryStoreBridge({
               "relative inline-flex h-10 items-center justify-center text-black/70 transition hover:text-black",
               navigationWithText ? "gap-2 px-3 text-xs font-semibold" : "w-10",
             )}
-            onClick={() => setCartOpen(true)}
+            onClick={() => { refreshCatalog(); trackStoreOpen(); setCartOpen(true); }}
             aria-label="Open cart"
           >
             <ShoppingBag className="size-5" />
@@ -262,8 +253,10 @@ export function PublicGalleryStoreBridge({
       {buyOpen && paidStoreEnabled && selectedImage && (
         <BuyPhotoDialog
           image={selectedImage}
-          products={isVideo(selectedImage) ? (storeData?.products ?? []).filter((product) => product.type === "digital-download") : storeData?.products ?? []}
+          products={storeData?.store?.enabled === false ? [] : isVideo(selectedImage) ? (storeData?.products ?? []).filter((product) => product.type === "digital-download") : storeData?.products ?? []}
           catalogMessage={catalogMessage}
+          loading={!storeData && !isError}
+          onRetry={() => void refetch({cancelRefetch:false})}
           currency={storeData?.store?.currency ?? "EUR"}
           onOpenStore={() => router.push(storeHref)}
           onPickProduct={(product, variantId) => {
@@ -329,6 +322,8 @@ function BuyPhotoDialog({
   products,
   catalogMessage,
   currency,
+  loading,
+  onRetry,
   onOpenStore,
   onPickProduct,
   onClose,
@@ -337,113 +332,88 @@ function BuyPhotoDialog({
   products: PublicStoreProduct[];
   catalogMessage: string;
   currency: string;
+  loading: boolean;
+  onRetry: () => void;
   onOpenStore: () => void;
   onPickProduct: (product: PublicStoreProduct, variantId?: string) => void;
   onClose: () => void;
 }) {
   const [selectedCategory, setSelectedCategory] = useState("");
-  const availableProducts = products.filter((product) => product.active !== false);
-  const categories = categoryNames(availableProducts);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const availableProducts = useMemo(() => products.filter(product => product.active !== false), [products]);
+  const categories = useMemo(() => categoryNames(availableProducts), [availableProducts]);
   const tab = categories.includes(selectedCategory) ? selectedCategory : categories[0];
-  const activeProducts = availableProducts
-    .filter((product) => productCategory(product) === tab)
-    .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));
-  const mainPrint = activeProducts.find((product) => product.slug === "print") ?? activeProducts[0];
-  const printVariants = mainPrint ? visibleVariants(mainPrint) : [];
-  const printHasGroups = mainPrint ? groupedProductOptions(mainPrint, printVariants).length > 0 : false;
+  const activeProducts = useMemo(() => availableProducts
+    .filter(product => productCategory(product) === tab)
+    .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0)), [availableProducts,tab]);
+  const photoSrc = publicImageSrc(image.thumbnailUrl || image.url);
+  const fullSrc = publicImageSrc(image.url);
+  const video = isVideo(image);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    dialogRef.current?.querySelector<HTMLElement>("[data-buy-photo-close]")?.focus({preventScroll:true});
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault(); event.stopPropagation(); closeRef.current(); return;
+      }
+      if (event.key !== "Tab") return;
+      const elements = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled])') ?? []).filter(el=>el.getClientRects().length);
+      const first=elements[0], last=elements.at(-1);
+      if (event.shiftKey && document.activeElement===first) {event.preventDefault();last?.focus();}
+      else if(!event.shiftKey && document.activeElement===last) {event.preventDefault();first?.focus();}
+    };
+    document.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("keydown",key,true); previous?.focus({preventScroll:true}); };
+  }, []);
 
   return (
-    <div className="fixed inset-0 z-[120] bg-black/55 p-0 md:p-4" role="dialog" aria-modal="true">
-      <div className="mx-auto grid h-full max-h-[930px] w-full max-w-[1200px] overflow-hidden bg-white shadow-2xl lg:grid-cols-[minmax(300px,0.8fr)_minmax(0,1.45fr)]">
-        <div className="relative hidden items-center justify-center overflow-hidden bg-[#f3f1ee] p-10 lg:flex">
-          <div className="absolute inset-0 bg-gradient-to-b from-[#e8e5e0]/50 via-transparent to-[#e1ddd6]/40" />
-          {isVideo(image) ? (
-            <video src={publicImageSrc(image.url)} className="relative z-10 max-h-[72%] w-full object-contain shadow-xl" preload="metadata" muted />
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 sm:p-5" onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Buy this photo" data-buy-photo-dialog
+        className="relative grid h-[100dvh] w-full max-w-[1120px] overflow-hidden bg-white text-[#252522] shadow-2xl sm:h-[min(84dvh,800px)] sm:max-h-[800px] lg:grid-cols-[minmax(270px,1fr)_minmax(0,2fr)]">
+        <div className="relative hidden min-h-0 items-center justify-center overflow-hidden bg-[#e8e5df] px-8 py-10 lg:flex">
+          {!video && photoSrc && <div aria-hidden="true" className="absolute inset-[-10%] bg-cover bg-center opacity-65 blur-[34px] scale-110" style={{backgroundImage:`url(${JSON.stringify(photoSrc)})`}}/>}
+          <div className="absolute inset-0 bg-white/15"/>
+          {video ? (
+            <video src={fullSrc} className="relative z-10 max-h-[78%] w-full object-contain shadow-lg" preload="metadata" muted />
           ) : (
-            <FallbackImage
-              src={publicImageSrc(image.url)}
-              fallbackSrc={publicImageSrc(image.thumbnailUrl)}
-              alt={imageDisplayName(image, "Selected photo")}
-              className="relative z-10 max-h-[72%] w-full object-contain shadow-xl"
-            />
+            <FallbackImage src={photoSrc} fallbackSrc={fullSrc} alt={imageDisplayName(image,"Selected photo")} decoding="async"
+              className="relative z-10 max-h-[78%] w-full object-contain drop-shadow-[0_10px_22px_rgba(0,0,0,0.18)]"/>
           )}
         </div>
-
-        <div className="min-h-0 overflow-y-auto bg-white">
-          <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b bg-white px-4 py-4 md:px-10 md:py-5">
-            <h2 className="min-w-0 text-lg font-medium">Order this photo</h2>
-            <div className="flex shrink-0 items-center gap-3 sm:gap-5">
-              <button type="button" onClick={onOpenStore} className="whitespace-nowrap text-sm text-[#777] hover:text-black">
-                Visit Store <ChevronRight className="ml-1 inline size-4" />
+        <div className="flex min-h-0 min-w-0 flex-col bg-white">
+          <header className="flex shrink-0 items-center justify-between gap-3 px-5 pt-5 pb-3 sm:px-8 sm:pt-7">
+            <h2 className="min-w-0 text-lg font-medium tracking-tight">Buy this photo</h2>
+            <div className="flex shrink-0 items-center gap-2 sm:gap-5">
+              <button type="button" onClick={onOpenStore} className="inline-flex min-h-10 items-center gap-1 whitespace-nowrap text-xs text-[#73736e] transition hover:text-black sm:text-sm">
+                Visit Store <ChevronRight className="size-3.5"/>
               </button>
-              <button className="flex size-9 items-center justify-center" onClick={onClose} aria-label="Close">
-                <X className="size-5" />
+              <button type="button" data-buy-photo-close className="grid size-10 place-items-center text-[#4d4d49] hover:bg-[#f2f2ef] focus-visible:outline-2 focus-visible:outline-[#777]" onClick={onClose} aria-label="Close">
+                <X className="size-5"/>
               </button>
             </div>
           </header>
-
-          <div className="px-4 pb-10 pt-5 md:px-10">
-            <div className="mb-5 flex items-center gap-3 rounded-lg border p-3 lg:hidden">
-              {isVideo(image) ? <video src={publicImageSrc(image.url)} muted preload="metadata" className="size-12 rounded object-cover" /> : <FallbackImage src={publicImageSrc(image.thumbnailUrl || image.url)} fallbackSrc={publicImageSrc(image.url)} alt="" className="size-12 rounded object-cover" />}
-              <div className="min-w-0"><p className="text-xs font-medium">Selected photo</p><p className="truncate text-xs text-[#777]">{imageDisplayName(image, "Collection photo")}</p></div>
-            </div>
-            <div className="flex gap-5 overflow-x-auto border-b md:gap-7">
-              {categories.map((category) => (
-                <button
-                  key={category}
-                  className={`shrink-0 border-b-2 pb-3 text-sm ${
-                    tab === category
-                      ? "border-black font-semibold text-black"
-                      : "border-transparent text-[#888]"
-                  }`}
-                  onClick={() => setSelectedCategory(category)}
-                >
-                  {category}
-                </button>
-              ))}
-            </div>
-
-            {tab === "Prints" && mainPrint ? (
-              <>
-                <div className="divide-y border-b">
-                  {printHasGroups ? (
-                    <button
-                      type="button"
-                      onClick={() => onPickProduct(mainPrint)}
-                      className="flex min-h-11 w-full items-center justify-between gap-5 py-3 text-left text-sm"
-                    >
-                      <span>Choose options for {mainPrint.name}</span>
-                      <span className="flex items-center gap-5 text-[#777]">
-                        From {formatMoney(displayPrice(mainPrint), currency)}
-                        <ChevronRight className="size-4" />
-                      </span>
-                    </button>
-                  ) : printVariants.map((variant) => (
-                    <button
-                      key={variant.id}
-                      type="button"
-                      onClick={() => onPickProduct(mainPrint, variant.id)}
-                      className="flex min-h-11 w-full items-center justify-between gap-5 py-3 text-left text-sm"
-                    >
-                      <span>{variant.label}</span>
-                      <span className="flex items-center gap-5 text-[#777]">
-                        {formatMoney(variant.price, currency)}
-                        <ChevronRight className="size-4" />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <h3 className="mt-9 text-base font-medium">Shop All Prints</h3>
-                <ProductChoiceGrid products={activeProducts} currency={currency} onPickProduct={onPickProduct} />
-              </>
+          <div className="mx-5 mb-3 flex shrink-0 items-center gap-3 border-b border-[#ecebe8] pb-3 sm:mx-8 lg:hidden">
+            {video ? <video src={fullSrc} muted preload="metadata" className="size-14 object-cover"/> : <FallbackImage src={photoSrc} fallbackSrc={fullSrc} alt="" className="size-14 object-cover"/>}
+            <div className="min-w-0"><p className="text-xs font-medium">Selected photo</p><p className="mt-1 truncate text-xs text-[#777]">{imageDisplayName(image,"Collection photo")}</p></div>
+          </div>
+          <div role="group" aria-label="Product categories" className="mx-5 flex shrink-0 gap-5 overflow-x-auto border-b border-[#e6e5e2] sm:mx-8 sm:gap-7">
+            {categories.map(category=>(
+              <button key={category} type="button" aria-pressed={tab===category}
+                className={cn("shrink-0 border-b-2 px-0.5 py-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-[#777]",tab===category?"border-[#333] font-medium text-[#252522]":"border-transparent text-[#858580] hover:text-[#252522]")}
+                onClick={()=>setSelectedCategory(category)}>
+                {category==="Digital Downloads"?"Digital":category}
+              </button>
+            ))}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8 pt-5 sm:px-8">
+            {loading ? <div role="status" aria-label="Loading products" className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5">
+              {[0,1,2].map(i=><div key={i} aria-hidden="true" className="animate-pulse"><div className="aspect-square bg-[#efeeeb]"/><div className="mt-3 h-3 w-3/4 bg-[#efeeeb]"/><div className="mt-2 h-3 w-1/2 bg-[#efeeeb]"/></div>)}
+            </div> : activeProducts.length ? (
+              <ProductChoiceGrid products={activeProducts} currency={currency} onPickProduct={onPickProduct}/>
             ) : (
-              <ProductChoiceGrid products={activeProducts} currency={currency} onPickProduct={onPickProduct} />
-            )}
-
-            {!activeProducts.length && (
-              <p className="py-16 text-center text-sm text-[#777]">
-                {catalogMessage || "No products are available for this photo."}
-              </p>
+              <div className="py-14 text-center"><p className="text-sm text-[#777]">{catalogMessage||"No products are available for this photo."}</p>{catalogMessage&&<button type="button" onClick={onRetry} className="mt-4 border border-[#ddd] px-5 py-2 text-sm font-medium hover:bg-[#f7f7f5]">Try again</button>}</div>
             )}
           </div>
         </div>
@@ -452,44 +422,27 @@ function BuyPhotoDialog({
   );
 }
 
-function ProductChoiceGrid({
-  products,
-  currency,
-  onPickProduct,
-}: {
+function ProductChoiceGrid({products,currency,onPickProduct}: {
   products: PublicStoreProduct[];
   currency: string;
   onPickProduct: (product: PublicStoreProduct) => void;
 }) {
   return (
-    <div className="mt-5 grid gap-x-5 gap-y-8 sm:grid-cols-2 xl:grid-cols-3">
-      {products.map((product) => {
-        const images = storeProductImages(product);
-        const preview = images[0];
-        const description = stripHtml(product.description);
+    <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 sm:gap-x-5">
+      {products.map((product,index)=>{
+        const images=storeProductImages(product).map(publicImageSrc);
+        const preview=images[0];
         return (
-          <button
-            key={product._id}
-            type="button"
-            className="group text-left"
-            onClick={() => onPickProduct(product)}
-          >
-            <div className="aspect-square overflow-hidden bg-[#f2f2f0]">
-              {preview && (
-                <FallbackImage
-                  src={publicImageSrc(preview)}
-                  fallbackSources={images.map(publicImageSrc)}
-                  alt={product.name}
-                  className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.025]"
-                />
-              )}
+          <button key={product._id} type="button" data-buy-photo-product={product._id}
+            className="group min-w-0 text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#777]" onClick={()=>onPickProduct(product)}>
+            <div className="relative aspect-square overflow-hidden bg-[#f2f1ef]">
+              {preview ? <FallbackImage src={preview} fallbackSources={images.slice(1)} alt={product.name} loading={index<6?"eager":"lazy"} decoding="async"
+                className="h-full w-full object-cover transition-transform duration-300 motion-reduce:transition-none group-hover:scale-[1.035]"/>
+                : <div className="flex h-full flex-col items-center justify-center gap-2 text-[#8a8984]"><ImageIcon className="size-7"/><span className="px-2 text-center text-[10px]">No preview</span></div>}
+              <span aria-hidden="true" className="absolute bottom-2 right-2 grid size-7 place-items-center bg-white/95 text-[#333] opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"><ChevronRight className="size-4"/></span>
             </div>
-            <p className="mt-3 text-sm font-medium">{product.name}</p>
-            {description && <p className="mt-1 line-clamp-2 break-words text-sm text-[#666]">{description}</p>}
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <p className="text-sm font-semibold">{visibleVariants(product).length > 1 ? "From " : ""}{formatMoney(displayPrice(product), currency)}</p>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#6337d8]">{product.type === "digital-download" ? "Buy" : "Choose"} <ChevronRight className="size-3.5" /></span>
-            </div>
+            <h3 className="mt-3 break-words text-sm font-medium leading-5">{product.name}</h3>
+            <p className="mt-1 text-xs text-[#777]">{visibleVariants(product).length>1?"From ":""}{formatMoney(displayPrice(product),currency)}</p>
           </button>
         );
       })}

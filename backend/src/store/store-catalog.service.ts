@@ -69,8 +69,8 @@ export class StoreCatalogService {
 
   async getPublicStore(identifier: string, logView = true, siteSlug?: string) {
     const resolved = await this.resolve(identifier, false, siteSlug);
-    const products = resolved.config.paidStoreEnabled && resolved.sheet
-      ? await this.productModel
+    const productQuery = resolved.config.paidStoreEnabled && resolved.sheet
+      ? this.productModel
           .find({
             userId: resolved.userId,
             priceSheetId: resolved.sheet._id.toString(),
@@ -79,7 +79,8 @@ export class StoreCatalogService {
           .sort({ category: 1, sortOrder: 1, createdAt: 1 })
           .lean()
       : [];
-    const [shipping, taxes, coupons, owner, marketing] = await Promise.all([
+    const [products, shipping, taxes, coupons, owner, marketing] = await Promise.all([
+      productQuery,
       this.shippingModel.find({ userId: resolved.userId, active: true }).sort({ createdAt: -1 }).lean(),
       this.taxModel.find({ userId: resolved.userId, active: true }).sort({ createdAt: -1 }).lean(),
       this.couponModel
@@ -203,14 +204,14 @@ export class StoreCatalogService {
       if (!siteId || !allowed) throw new NotFoundException('Collection not found');
     }
     const userId = String(collection.userId);
-    const settings = await this.settingModel.findOne({ userId }).lean();
     const raw = ((collection.settings as any)?.store ?? {}) as Record<string, any>;
     const paidStoreEnabled = Boolean(raw.enabled || raw.storeStatus);
     const printRequestsEnabled = Boolean(raw.printRequestsEnabled);
     const enabled = paidStoreEnabled || printRequestsEnabled;
-    const sheet = enabled
-      ? await resolveCollectionPriceSheet(this.priceSheetModel, userId, collection._id.toString(), raw, paidStoreEnabled)
-      : null;
+    const [settings, sheet] = await Promise.all([
+      this.settingModel.findOne({ userId }).lean(),
+      enabled ? resolveCollectionPriceSheet(this.priceSheetModel, userId, collection._id.toString(), raw, paidStoreEnabled) : null,
+    ]);
 
     const config: CollectionStoreConfig = {
       enabled,

@@ -15,6 +15,14 @@ describe('PublicStoreService catalog-only mode', () => {
     expect(catalog.getPublicStore).toHaveBeenCalledWith('event', true, 'studio');
     expect(imageModel.find).not.toHaveBeenCalled();
   });
+  it('does not log a store view or fetch gallery images when preloading', async () => {
+    const catalog = { getPublicStore: jest.fn().mockResolvedValue({ collection: { _id: 'gallery' }, products: [] }) };
+    const imageModel = { find: jest.fn() };
+    const service = new PublicStoreService(catalog as any, {} as any, {} as any, {} as any, imageModel as any);
+    await service.getStore('event', 'studio', true, false);
+    expect(catalog.getPublicStore).toHaveBeenCalledWith('event', false, 'studio');
+    expect(imageModel.find).not.toHaveBeenCalled();
+  });
   it('preserves the existing web response', async () => {
     const catalog = { getPublicStore: jest.fn().mockResolvedValue({ collection: { _id: 'gallery' }, products: [] }) };
     const images = [{ _id: 'photo' }];

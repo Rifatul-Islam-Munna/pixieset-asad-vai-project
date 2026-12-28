@@ -74,6 +74,7 @@ const groups: { id: string; label: string; items: Item[] }[] = [
     label: "Communication",
     items: [
       { label: "Email Templates", icon: Mail, href: "/admin/email-templates" },
+      { label: "Plan Expiry Reminders", icon: Mail, href: "/admin/plan-expiry-reminders" },
       { label: "System Testing", icon: FlaskConical, href: "/admin/system-testing" },
       { label: "VIP Support", icon: MessageCircle, tab: "vip-support" },
     ],

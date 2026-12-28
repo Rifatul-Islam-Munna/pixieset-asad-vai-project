@@ -138,7 +138,7 @@ export type PublicStoreCartItem = {
   quantity: number;
 };
 
-export const STORE_CATEGORY_ORDER = ["Prints", "Wall Art", "Packages", "Digital Downloads"];
+export const STORE_CATEGORY_ORDER = ["Prints", "Wall Art", "Packages", "Gifts", "Digital Downloads"];
 
 export function visibleVariants(product: PublicStoreProduct) {
   return (product.variants ?? [])

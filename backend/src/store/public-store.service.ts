@@ -18,8 +18,8 @@ export class PublicStoreService {
     private readonly imageModel: Model<CollectionImageDocument>,
   ) {}
 
-  async getStore(identifier: string, siteSlug?: string, catalogOnly = false) {
-    const data = await this.catalog.getPublicStore(identifier, true, siteSlug);
+  async getStore(identifier: string, siteSlug?: string, catalogOnly = false, logView = true) {
+    const data = await this.catalog.getPublicStore(identifier, logView, siteSlug);
     // Native galleries already have an access-checked, paginated photo API.
     // Do not query or transfer every collection image just to open a catalog.
     if (catalogOnly) return { ...data, collection: { ...data.collection, images: [] } };

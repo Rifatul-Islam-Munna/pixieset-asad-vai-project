@@ -8,12 +8,13 @@ export async function GET(
   const { identifier } = await params;
   const scope = publicStoreScope(request, true);
   const headers = { "Cache-Control": "no-store" };
+  const prefetch = new URL(request.url).searchParams.get("prefetch") === "1" ? "&prefetch=1" : "";
   if (!scope || !/^[a-z0-9-]+$/i.test(identifier)) {
     return Response.json({ message: "Invalid gallery address." }, { status: 400, headers });
   }
 
   const response = await fetch(
-    `${apiBaseUrl()}/public/collections/${encodeURIComponent(identifier)}/store${scope}&catalogOnly=1`,
+    `${apiBaseUrl()}/public/collections/${encodeURIComponent(identifier)}/store${scope}&catalogOnly=1${prefetch}`,
     { cache: "no-store", signal: AbortSignal.timeout(8000) },
   ).catch(() => null);
   const payload = response?.ok ? await response.json().catch(() => null) : null;

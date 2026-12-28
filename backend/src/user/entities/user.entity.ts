@@ -18,6 +18,8 @@ export class User {
   @Prop() studioPlanActivatedAt?:Date;
   @Prop({default:'Free'}) studioPlanName:string;
   @Prop() studioPlanExpiresAt?:Date;
+  @Prop({select:false}) studioExpiryReminderKey?:string;
+  @Prop({select:false}) galleryExpiryReminderKey?:string;
   @Prop({enum:['month','year']}) studioPlanBillingInterval?:'month'|'year';
   @Prop({default:0}) studioMonthlyEmailsUsed:number;
   @Prop() studioMonthlyUsageKey?:string;
@@ -174,3 +176,6 @@ export class User {
 
 export const UserSchema = SchemaFactory.createForClass(User);
 UserSchema.index({ customerId: 1 }, { name: 'customerId_unique', unique: true, partialFilterExpression: { customerId: { $type: 'number' } } });
+
+UserSchema.index({planExpiresAt:1,_id:1});
+UserSchema.index({studioPlanExpiresAt:1,_id:1});
