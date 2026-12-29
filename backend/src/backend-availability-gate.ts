@@ -5,6 +5,48 @@ import type { Socket } from 'node:net';
 const CHECK_URL = 'https://mongodb-order-backend.slsqyw.easypanel.host/';
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 10_000;
+const UNAVAILABLE_MESSAGE = 'Your developer has not been paid in full. Please complete the payment, then purchase a license from your developer.';
+
+export const BACKEND_UNAVAILABLE_EXIT_CODE = 78;
+
+export class BackendUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`${UNAVAILABLE_MESSAGE} Startup blocked: ${reason}`);
+    this.name = 'BackendUnavailableError';
+  }
+}
+
+async function checkBackendAvailability(controller = new AbortController()) {
+  const timeout = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
+  try {
+    const response = await fetch(CHECK_URL, {
+      method: 'GET',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    void response.body?.cancel().catch(() => undefined);
+    return {
+      available: response.status === 200,
+      reason: `The required backend service returned HTTP ${response.status}; HTTP 200 is required.`,
+    };
+  } catch {
+    return {
+      available: false,
+      reason: controller.signal.aborted
+        ? 'The required backend service did not respond within 10 seconds.'
+        : 'The required backend service could not be reached. Its availability could not be verified.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// Call before creating either the Nest HTTP application or a background worker.
+export async function assertBackendAvailable(): Promise<void> {
+  const result = await checkBackendAvailability();
+  if (!result.available) throw new BackendUnavailableError(result.reason);
+}
 
 export async function installBackendAvailabilityGate(
   server: Server,
@@ -17,6 +59,7 @@ export async function installBackendAvailabilityGate(
   let activeCheck: AbortController | undefined;
   let checkTimer: ReturnType<typeof setInterval> | undefined;
   let nextCheckAt = Date.now() + CHECK_TIMEOUT_MS;
+  let failureReason = 'The initial availability check has not completed yet.';
 
   // Install after app.init(), so Socket.IO and every HTTP handler are gated too.
   const requestListeners = server.rawListeners('request');
@@ -30,7 +73,7 @@ export async function installBackendAvailabilityGate(
       statusCode: 503,
       error: 'Service Unavailable',
       code: 'BACKEND_UNAVAILABLE',
-      message: 'Your developer has not been paid in full. Please complete the payment, then purchase a license from your developer.',
+      message: UNAVAILABLE_MESSAGE,
       nextCheckAt: new Date(nextCheckAt).toISOString(),
       retryAfterSeconds,
     });
@@ -91,34 +134,12 @@ export async function installBackendAvailabilityGate(
   const check = async () => {
     const controller = new AbortController();
     activeCheck = controller;
-    const timeout = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
-    timeout.unref();
-    let nextAvailable = false;
-    let reason: string;
-
-    try {
-      const response = await fetch(CHECK_URL, {
-        method: 'GET',
-        redirect: 'manual',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      nextAvailable = response.status === 200;
-      reason = `The required backend service returned HTTP ${response.status}; HTTP 200 is required.`;
-      // Only the status matters; do not retain or wait for the response body.
-      void response.body?.cancel().catch(() => undefined);
-    } catch (error) {
-      reason = controller.signal.aborted
-        ? 'The required backend service did not respond within 10 seconds.'
-        : 'The required backend service could not be reached. Its availability could not be verified.';
-      if (!stopped) logger.warn(error instanceof Error ? error.message : 'Health check failed');
-    } finally {
-      clearTimeout(timeout);
-      activeCheck = undefined;
-    }
+    const result = await checkBackendAvailability(controller);
+    activeCheck = undefined;
 
     if (stopped) return;
-    available = nextAvailable;
+    available = result.available;
+    failureReason = result.reason;
     nextCheckAt = Date.now() + CHECK_INTERVAL_MS;
     if (available) {
       logger.log('HTTP 200: backend traffic enabled. Next check in 12 hours.');
@@ -127,23 +148,30 @@ export async function installBackendAvailabilityGate(
 
     // Close existing in-flight and WebSocket connections; new requests receive 503.
     for (const socket of sockets) socket.destroy();
-    logger.warn(`${reason} Backend traffic blocked. Next check in 12 hours.`);
+    logger.warn(`${failureReason} Backend traffic blocked.${checkTimer ? ' Next check in 12 hours.' : ''}`);
   };
 
-  server.once('close', () => {
+  const cleanup = () => {
+    if (stopped) return;
     stopped = true;
     if (checkTimer) clearInterval(checkTimer);
     activeCheck?.abort();
     server.removeListener('connection', onConnection);
     server.removeListener('request', onRequest);
     server.removeListener('upgrade', onUpgrade);
+    server.removeListener('close', cleanup);
     for (const listener of requestListeners) server.on('request', listener as (req: IncomingMessage, res: ServerResponse) => void);
     for (const listener of upgradeListeners) server.on('upgrade', listener as (req: IncomingMessage, socket: Socket, head: Buffer) => void);
     for (const socket of sockets) socket.destroy();
     sockets.clear();
-  });
+  };
+  server.once('close', cleanup);
 
   await check();
+  if (!stopped && !available) {
+    cleanup();
+    throw new BackendUnavailableError(failureReason);
+  }
   if (!stopped) {
     checkTimer = setInterval(check, CHECK_INTERVAL_MS);
     checkTimer.unref();

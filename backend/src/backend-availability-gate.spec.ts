@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { Server as SocketIoServer } from 'socket.io';
-import { installBackendAvailabilityGate } from './backend-availability-gate';
+import { assertBackendAvailable, BackendUnavailableError, installBackendAvailabilityGate } from './backend-availability-gate';
 
 const intervalMs = 12 * 60 * 60 * 1000;
 const unavailableMessage = 'Your developer has not been paid in full. Please complete the payment, then purchase a license from your developer.';
@@ -96,14 +96,51 @@ describe('backend availability gate', () => {
     await expect(request('/api/test', 'OPTIONS')).resolves.toMatchObject({ status: 200, body: 'ok' });
   });
 
-  it.each([201, 204, 301, 302, 401, 403, 404, 500, 503])('returns the developer payment and license message on health-check status %s without calling application handlers or stopping the listener', async (status) => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+  it.each([201, 204, 301, 302, 401, 403, 404, 500, 503])('refuses startup on HTTP %s without opening a listener or scheduling retries', async (status) => {
+    fetchMock.mockResolvedValue(new Response(null, { status }));
+    await expect(assertBackendAvailable()).rejects.toThrow(BackendUnavailableError);
+    await expect(start()).rejects.toThrow(`returned HTTP ${status}; HTTP 200 is required`);
+    expect(server.listening).toBe(false);
+    expect(intervalSpy).not.toHaveBeenCalled();
+    expect(server.listenerCount('request')).toBe(1);
+    expect(server.listenerCount('upgrade')).toBe(0);
+    expect(handled).toBe(0);
+  });
+
+  it.each([201, 204, 301, 302, 401, 403, 404, 500, 503])('blocks running endpoints with the payment/license message after periodic status %s', async (status) => {
     await start();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    await recheck();
     for (const [path, method] of [['/', 'GET'], ['/api/test', 'POST'], ['/uploads/example.jpg', 'GET'], ['/api/test', 'OPTIONS']]) {
       await expectUnavailable(path, method, `returned HTTP ${status}; HTTP 200 is required`);
     }
     expect(handled).toBe(0);
     expect(server.listening).toBe(true);
+  });
+
+  it('refuses startup on connection failure', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(assertBackendAvailable()).rejects.toThrow('could not be reached');
+    await expect(start()).rejects.toThrow(BackendUnavailableError);
+    expect(server.listening).toBe(false);
+    expect(intervalSpy).not.toHaveBeenCalled();
+  });
+
+  it('refuses startup when the 10-second deadline expires', async () => {
+    const timeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    for (const startup of [assertBackendAvailable, start]) {
+      fetchMock.mockImplementationOnce((_url, options: RequestInit) => new Promise((_resolve, reject) => {
+        options.signal!.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
+      }));
+      const starting = startup();
+      const rejected = expect(starting).rejects.toThrow('did not respond within 10 seconds');
+      const deadline = timeoutSpy.mock.calls.filter(([, delay]) => delay === 10_000).at(-1);
+      expect(deadline).toBeDefined();
+      (deadline![0] as () => void)();
+      await rejected;
+    }
+    expect(server.listening).toBe(false);
+    expect(intervalSpy).not.toHaveBeenCalled();
   });
 
   it('keeps traffic blocked until the startup check completes', async () => {
@@ -118,25 +155,26 @@ describe('backend availability gate', () => {
   });
 
   it('fails closed on network errors and recovers on the next successful check', async () => {
-    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
     await start();
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await recheck();
     await expectUnavailable('/', 'GET', 'The required backend service could not be reached.');
     await recheck();
     await expect(request()).resolves.toMatchObject({ status: 200, body: 'ok' });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('aborts a hanging health check after 10 seconds and keeps the server available for recovery', async () => {
+    await start();
     const timeoutSpy = jest.spyOn(globalThis, 'setTimeout');
     fetchMock.mockImplementationOnce((_url, options: RequestInit) => new Promise((_resolve, reject) => {
       options.signal!.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
     }));
-    const installing = installBackendAvailabilityGate(server);
+    const checking = recheck();
     const deadline = timeoutSpy.mock.calls.find(([, delay]) => delay === 10_000);
     expect(deadline).toBeDefined();
     (deadline![0] as () => void)();
-    await installing;
-    await listen();
+    await checking;
     await expectUnavailable('/', 'GET', 'The required backend service did not respond within 10 seconds.');
     expect(server.listening).toBe(true);
     await recheck();
@@ -187,8 +225,9 @@ describe('backend availability gate', () => {
   it('returns the explanatory 503 for new WebSocket upgrade requests too', async () => {
     const upgraded = jest.fn();
     server.on('upgrade', upgraded);
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await start();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await recheck();
     const socket = connect((server.address() as AddressInfo).port, '127.0.0.1');
     try {
       let response = '';
@@ -209,8 +248,9 @@ describe('backend availability gate', () => {
   it('gates the real Socket.IO HTTP handler and restores it after recovery', async () => {
     const io = new SocketIoServer(server, { serveClient: false, transports: ['websocket'] });
     try {
-      fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
       await start();
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      await recheck();
       await expectUnavailable('/socket.io/?EIO=4&transport=polling');
       expect(handled).toBe(0);
       await recheck();
@@ -223,8 +263,9 @@ describe('backend availability gate', () => {
   });
 
   it('preserves allowed browser preflights so frontend code can read the error JSON', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
     await start((origin) => origin === 'https://gallerista.app');
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    await recheck();
     const preflight = await request('/api/test', 'OPTIONS', {
       Origin: 'https://gallerista.app',
       'Access-Control-Request-Method': 'POST',
@@ -248,8 +289,9 @@ describe('backend availability gate', () => {
   });
 
   it('counts down retry timing until the next scheduled check', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
     await start();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    await recheck();
     const initial = await expectUnavailable();
     jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60 * 1000);
     const later = await expectUnavailable();

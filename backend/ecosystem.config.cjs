@@ -21,6 +21,8 @@ const combined = {
       exec_mode: "fork",
       instances: 1,
       autorestart: true,
+      // Availability failures must stay stopped until an explicit restart.
+      stop_exit_codes: [78],
       max_memory_restart: process.env.BACKEND_MAX_MEMORY_RESTART || `${restartMb}M`,
       kill_timeout: 10000,
       listen_timeout: 10000,

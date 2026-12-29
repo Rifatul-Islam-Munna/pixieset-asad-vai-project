@@ -28,6 +28,7 @@ test('container limits govern heap and RSS instead of host RAM', () => {
     assert.ok(restart > heap);
     assert.ok(restart <= limit * 0.85);
     assert.equal(app.instances, 1);
+    assert.ok(Array.from(app.stop_exit_codes).includes(78));
   }
   assert.equal(Number(config(4096).node_args.split('=')[1]), 1024);
 });

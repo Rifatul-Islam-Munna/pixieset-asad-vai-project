@@ -1,5 +1,4 @@
 import { NestFactory } from '@nestjs/core';
-import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { json, raw, static as serveStatic, urlencoded, type Request, type Response, type NextFunction } from 'express';
 import { performance } from 'node:perf_hooks';
@@ -9,7 +8,7 @@ import compression from 'compression';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { runtimeRole, startRuntimeDiagnostics } from './lib/runtime-role';
-import { installBackendAvailabilityGate } from './backend-availability-gate';
+import { assertBackendAvailable, BackendUnavailableError, BACKEND_UNAVAILABLE_EXIT_CODE, installBackendAvailabilityGate } from './backend-availability-gate';
 
 function allowedOrigin(origin?: string) {
   if (!origin) return true;
@@ -27,6 +26,9 @@ function allowedOrigin(origin?: string) {
 }
 
 async function bootstrap() {
+  await assertBackendAvailable();
+  // Keep application imports and their side effects behind the startup check.
+  const { AppModule } = require('./app.module') as typeof import('./app.module');
   if (runtimeRole() === "worker") {
     const worker = await NestFactory.createApplicationContext(AppModule);
     worker.enableShutdownHooks();
@@ -75,4 +77,7 @@ async function bootstrap() {
   await app.listen(process.env.PORT ?? 4000);
   startRuntimeDiagnostics();
 }
-bootstrap();
+bootstrap().catch((error: unknown) => {
+  console.error('[bootstrap] Backend startup failed.', error);
+  process.exit(error instanceof BackendUnavailableError ? BACKEND_UNAVAILABLE_EXIT_CODE : 1);
+});
