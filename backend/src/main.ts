@@ -9,6 +9,7 @@ import compression from 'compression';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { runtimeRole, startRuntimeDiagnostics } from './lib/runtime-role';
+import { installBackendAvailabilityGate } from './backend-availability-gate';
 
 function allowedOrigin(origin?: string) {
   if (!origin) return true;
@@ -69,6 +70,8 @@ async function bootstrap() {
   app.use(json({ limit: '20mb' }));
   app.use(urlencoded({ extended: true, limit: '20mb' }));
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  await app.init();
+  await installBackendAvailabilityGate(app.getHttpServer(), allowedOrigin);
   await app.listen(process.env.PORT ?? 4000);
   startRuntimeDiagnostics();
 }
